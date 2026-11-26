@@ -126,7 +126,6 @@ def main(cfg: DictConfig):
         batch_size=cfg.loss.mini_batch_size,
     )
 
-    # One GAE for the reward and one for the cost, each with its own critic.
     reward_gae = GAE(
         gamma=cfg.loss.gamma, lmbda=cfg.loss.gae_lambda, value_network=critic
     )
@@ -183,7 +182,6 @@ def main(cfg: DictConfig):
         if episode_cost.numel():
             metrics["episode_reward"] = data["next", "episode_reward"][done].mean()
             metrics["episode_cost"] = episode_cost.mean()
-        # Lambda moves once per batch, from the costs of the episodes it finished.
         metrics["lagrange_multiplier"] = loss_module.update_lagrange_multiplier(
             episode_cost
         )

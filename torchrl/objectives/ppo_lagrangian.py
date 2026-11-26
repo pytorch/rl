@@ -174,7 +174,6 @@ class PPOLagrangianLoss(ClipPPOLoss):
         else:
             self.cost_critic_network = cost_critic_network
             self.cost_critic_network_params = None
-        # Created next to the other coefficient buffers of the loss.
         device = self.entropy_coeff.device
         self.register_buffer(
             "cost_limit", torch.tensor(float(cost_limit), device=device)
@@ -260,8 +259,6 @@ class PPOLagrangianLoss(ClipPPOLoss):
         cost_advantage = self._get_required_advantage(
             tensordict, self.tensor_keys.cost_advantage
         ).to(reward_advantage.dtype)
-        # The multiplier is a fixed weight for the policy update; it only
-        # changes through update_lagrange_multiplier.
         penalty = self.lagrange_multiplier.detach()
         combined_advantage = (reward_advantage - penalty * cost_advantage) / (
             1 + penalty

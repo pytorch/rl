@@ -24,7 +24,6 @@ loss:
   entropy_coeff: 0.0
   critic_coeff: 0.5
   loss_critic_type: l2
-  # The constraint: expected episode cost at most cost_limit.
   cost_limit: 25.0
   lagrange_multiplier_init: 0.001
   lagrange_multiplier_lr: 0.035
