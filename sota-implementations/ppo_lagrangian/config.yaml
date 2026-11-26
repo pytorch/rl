@@ -1,0 +1,37 @@
+seed: 0
+
+env:
+  env_name: SafetyPointGoal1-v0
+
+network:
+  num_cells: [64, 64]
+
+collector:
+  frames_per_batch: 20_000
+  total_frames: 10_000_000
+
+optim:
+  lr: 3e-4
+  max_grad_norm: 40.0
+  device:
+
+loss:
+  gamma: 0.99
+  gae_lambda: 0.95
+  mini_batch_size: 64
+  ppo_epochs: 10
+  clip_epsilon: 0.2
+  entropy_coeff: 0.0
+  critic_coeff: 0.5
+  loss_critic_type: l2
+  # The constraint: expected episode cost at most cost_limit.
+  cost_limit: 25.0
+  lagrange_multiplier_init: 0.001
+  lagrange_multiplier_lr: 0.035
+
+logger:
+  backend: csv
+
+hydra:
+  job:
+    chdir: true
