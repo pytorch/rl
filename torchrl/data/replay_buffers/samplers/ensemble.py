@@ -157,7 +157,7 @@ class SamplerEnsemble(Sampler):
             raise ValueError("fractions must be non-negative.")
         if not math.isclose(float(value.sum()), 1.0, abs_tol=1e-6):
             raise ValueError(f"fractions must sum to 1, got {float(value.sum())}.")
-        self._fractions = value
+        self._fractions = value / value.sum()
 
     def _slice_unit(self) -> int:
         units = set()

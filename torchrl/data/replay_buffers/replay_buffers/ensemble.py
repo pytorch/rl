@@ -56,7 +56,7 @@ else:
     Self = T
 
 
-from torchrl.data.replay_buffers.utils import _reduce
+from torchrl.data.replay_buffers.utils import _reduce, pin_memory_output
 
 from .base import _storage_index, ConditionalUpdateResult, ReplayBuffer
 
@@ -922,13 +922,14 @@ class ReplayBufferEnsemble(ReplayBuffer):
             flat_buffer_ids = flat_buffer_ids[keep]
             flat_local_index = flat_local_index[keep]
             priority = priority[keep]
-        for member_buffer, rows in self._group_rows(flat_buffer_ids):
-            if not hasattr(member_buffer.sampler, "update_priority"):
-                continue
-            member_buffer.update_priority(
-                flat_local_index[rows.to(flat_local_index.device)],
-                priority[rows.to(priority.device)],
-            )
+        with self._replay_lock, self._write_lock:
+            for member_buffer, rows in self._group_rows(flat_buffer_ids):
+                if not isinstance(member_buffer.sampler, PrioritizedSampler):
+                    continue
+                member_buffer.update_priority(
+                    flat_local_index[rows.to(flat_local_index.device)],
+                    priority[rows.to(priority.device)],
+                )
 
     def update_tensordict_priority(self, data: TensorDictBase) -> None:
         """Updates each member's priorities from a sampled batch.
@@ -981,30 +982,31 @@ class ReplayBufferEnsemble(ReplayBuffer):
             for key in ("anchor_index", "validity_mask")
             if (value := flat_entry(key)) is not None
         }
-        for member_buffer, rows in self._group_rows(flat_buffer_ids):
-            sampler = member_buffer.sampler
-            if not isinstance(sampler, PrioritizedSampler):
-                continue
-            priority_key = getattr(member_buffer, "priority_key", "td_error")
-            priority = flat_entry(priority_key)
-            update = getattr(member_buffer, "update_tensordict_priority", None)
-            if update is None:
+        with self._replay_lock, self._write_lock:
+            for member_buffer, rows in self._group_rows(flat_buffer_ids):
+                sampler = member_buffer.sampler
+                if not isinstance(sampler, PrioritizedSampler):
+                    continue
+                priority_key = getattr(member_buffer, "priority_key", "td_error")
+                priority = flat_entry(priority_key)
+                update = getattr(member_buffer, "update_tensordict_priority", None)
+                if update is None:
+                    if priority is not None:
+                        member_buffer.update_priority(
+                            flat_local_index[rows],
+                            _reduce(
+                                priority[rows].reshape(rows.numel(), -1),
+                                sampler.reduction,
+                                dim=1,
+                            ),
+                        )
+                    continue
+                entries = {"index": flat_local_index[rows]}
                 if priority is not None:
-                    member_buffer.update_priority(
-                        flat_local_index[rows],
-                        _reduce(
-                            priority[rows].reshape(rows.numel(), -1),
-                            sampler.reduction,
-                            dim=1,
-                        ),
-                    )
-                continue
-            entries = {"index": flat_local_index[rows]}
-            if priority is not None:
-                entries[priority_key] = priority[rows]
-            for key, value in extras.items():
-                entries[key] = value[rows]
-            update(TensorDict(entries, batch_size=[rows.numel()]))
+                    entries[priority_key] = priority[rows]
+                for key, value in extras.items():
+                    entries[key] = value[rows]
+                update(TensorDict(entries, batch_size=[rows.numel()]))
 
     def end_streams(
         self,
@@ -1194,6 +1196,7 @@ class ReplayBufferEnsemble(ReplayBuffer):
         with self._replay_lock:
             self._sampler.fractions = value
 
+    @pin_memory_output
     def _sample_flat(self, batch_size: int) -> tuple[TensorDictBase, TensorDictBase]:
         with self._replay_lock, self._write_lock:
             index, info = self._sampler.sample(self._storage, batch_size)

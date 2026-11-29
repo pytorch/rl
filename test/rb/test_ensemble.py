@@ -655,6 +655,62 @@ class TestEnsemble:
         counts = torch.bincount(sample["index", "buffer_ids"], minlength=2)
         assert counts.tolist() == expected
 
+    @pytest.mark.parametrize(
+        "fractions,zero_member",
+        [([0.5 + 9e-7, 0.5], None), ([0.5 - 9e-7, 0.5, 0.0], 2)],
+    )
+    def test_fractions_near_one_sum_counts_add_up(self, fractions, zero_member):
+        sampler = SamplerEnsemble(
+            *[RandomSampler() for _ in fractions], fractions=fractions
+        )
+
+        counts = sampler.quota_counts(10**7)
+
+        assert sum(counts) == 10**7
+        if zero_member is not None:
+            assert counts[zero_member] == 0
+
+    @pytest.mark.parametrize(
+        "update", ["update_priority", "update_tensordict_priority"]
+    )
+    def test_priority_update_waits_for_a_running_sample(self, monkeypatch, update):
+        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=4)
+        batch = rb.sample()
+        batch.set("td_error", torch.ones(4))
+        entered, release = threading.Event(), threading.Event()
+        original_sample = demo.sampler.sample
+
+        def delayed_sample(*args, **kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("The test did not release the sample.")
+            return original_sample(*args, **kwargs)
+
+        monkeypatch.setattr(demo.sampler, "sample", delayed_sample)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            sampled = executor.submit(rb.sample)
+            assert entered.wait(5)
+            if update == "update_priority":
+                updated = executor.submit(
+                    rb.update_priority, batch["index"], torch.ones(4)
+                )
+            else:
+                updated = executor.submit(rb.update_tensordict_priority, batch)
+            with pytest.raises(FuturesTimeoutError):
+                updated.result(timeout=0.05)
+            release.set()
+            sampled.result(timeout=10)
+            updated.result(timeout=10)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_fractions_pin_memory(self):
+        demo, online, rb = self._make_demo_online(
+            fractions=[0.5, 0.5], batch_size=4, pin_memory=True
+        )
+
+        assert rb.sample()["value"].is_pinned()
+
     def test_fractions_empty_member_blocks_sampling(self):
         demo, online, rb = self._make_demo_online(
             online_size=0, fractions=[0.5, 0.5], batch_size=4
