@@ -3743,9 +3743,17 @@ class TestGRPOTrainer:
         assert stepper.optimizer_step_count == 2
         assert sender.update_calls == 1
 
-    def test_gradient_accumulation_within_a_batch(self):
-        # Two micro-steps per collected batch: only the second one steps the
-        # optimizer and reports grad_norm, so the first step has no grad_norm.
+    @pytest.mark.parametrize(
+        "micro_steps, expected_loss, expected_norm, expected_weight",
+        [(2, 10.0, 10.0, 0.05), (4, 9.753125, 9.875, 0.1)],
+    )
+    def test_gradient_accumulation_within_a_batch(
+        self, micro_steps, expected_loss, expected_norm, expected_weight
+    ):
+        # Every second micro-step steps the optimizer and reports grad_norm; the
+        # others don't report it. Four micro-steps report two different norms
+        # (10 and 9.75), so they also check that each key is averaged over the
+        # steps that reported it.
         model = nn.Linear(1, 1, bias=False)
         nn.init.zeros_(model.weight)
         collector = MockingIterableCollector([_make_grpo_batch()])
@@ -3755,7 +3763,7 @@ class TestGRPOTrainer:
                 collector=collector,
                 total_frames=2,
                 frame_skip=1,
-                optim_steps_per_batch=2,
+                optim_steps_per_batch=micro_steps,
                 loss_module=_GRPORegressionLoss(model),
                 optimizer=torch.optim.SGD(model.parameters(), lr=0.05),
                 gradient_accumulation_steps=2,
@@ -3770,12 +3778,10 @@ class TestGRPOTrainer:
 
         trainer.train()
 
-        assert trainer.optimization_stepper.optimizer_step_count == 1
-        # Both micro-steps use the initial zero weight: mean(2**2, 4**2) = 10.
-        assert reported["loss_objective"] == pytest.approx(10.0)
-        # grad_norm comes from the one step that reported it: the accumulated
-        # gradient is d/dw mean((w * x - y) ** 2) = -10 at w = 0.
-        assert reported["grad_norm"] == pytest.approx(10.0)
+        assert trainer.optimization_stepper.optimizer_step_count == micro_steps // 2
+        assert reported["loss_objective"] == pytest.approx(expected_loss)
+        assert reported["grad_norm"] == pytest.approx(expected_norm)
+        assert model.weight.item() == pytest.approx(expected_weight)
 
     def test_buffer_writing_collector_trains_from_replay_buffer(self):
         # LLM collectors created with a replay_buffer write to it directly and
