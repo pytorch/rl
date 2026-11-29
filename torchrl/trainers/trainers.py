@@ -3607,6 +3607,15 @@ class TargetNetUpdaterHook(TrainerHookBase):
         return tensordict
 
     def register(self, trainer: Trainer, name: str = "target_net_updater"):
+        # TODO: remove this warning in v0.17.
+        warnings.warn(
+            "From v0.16, TargetNetUpdaterHook.register() registers the hook at "
+            "'post_optim', so the target network is updated after every optimizer "
+            "step. It was previously registered at 'post_steps' and updated once "
+            "per batch. To keep the previous behavior, use "
+            "trainer.register_op('post_steps', hook) instead.",
+            stacklevel=2,
+        )
         trainer.register_op("post_optim", self)
 
 

@@ -2775,8 +2775,8 @@ class TestOnPolicyTargetNetUpdater:
         )
 
 
-class TestTargetNetUpdaterHook:
-    def test_register_steps_after_every_optim_step(self):
+class TestTrainerHookRegistration:
+    def test_target_net_updater_steps_after_every_optim_step(self):
         loss_module = DQNLoss(
             TensorDictModule(nn.Linear(3, 2), ["observation"], ["action_value"]),
             action_space="one-hot",
@@ -2792,7 +2792,9 @@ class TestTargetNetUpdaterHook:
             optimization_stepper=_CountingStepper(),
         )
         trainer._pbar_str = OrderedDict()
-        TargetNetUpdaterHook(updater).register(trainer, "target_net_updater")
+        hook = TargetNetUpdaterHook(updater)
+        with pytest.warns(UserWarning, match="registers the hook at 'post_optim'"):
+            hook.register(trainer, "target_net_updater")
 
         trainer.optim_steps(TensorDict())
 
