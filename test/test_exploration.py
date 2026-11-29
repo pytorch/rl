@@ -308,7 +308,57 @@ class TestInterventionModule:
         assert out["intervention"].tolist() == [[True], [False], [True], [False]]
         assert out["action"].squeeze(-1).tolist() == [0.0, 7.0, 0.0, 7.0]
         assert torch.equal(out["policy_action"], policy_action)
-        assert out["action"][1].data_ptr() != policy_action.data_ptr()
+        out["action"].add_(1.0)
+        assert torch.equal(out["policy_action"], policy_action)
+
+    @pytest.mark.parametrize(
+        "mode", [ExplorationType.RANDOM, ExplorationType.DETERMINISTIC]
+    )
+    def test_scalar_discrete_action(self, mode):
+        class TakeOverFirst(nn.Module):
+            def forward(self, observation):
+                active = torch.zeros(observation.shape[:-1], dtype=torch.bool)
+                active[0] = True
+                return torch.full(observation.shape[:-1], 2), active
+
+        intervener = TensorDictModule(
+            TakeOverFirst(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        td = TensorDict(
+            {
+                "observation": torch.zeros(3, 4),
+                "action": torch.zeros(3, dtype=torch.long),
+            },
+            [3],
+        )
+
+        with set_exploration_type(mode):
+            out = InterventionModule(intervener)(td)
+
+        expected = [2, 0, 0] if mode == ExplorationType.RANDOM else [0, 0, 0]
+        assert out["action"].tolist() == expected
+        assert out["intervention"].tolist() == [[e == 2] for e in expected]
+        out["action"].add_(1)
+        assert out["policy_action"].tolist() == [0, 0, 0]
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_cpu_intervener_with_cuda_policy(self):
+        td = TensorDict(
+            {
+                "observation": torch.tensor([[3.0], [4.0]]),
+                "action": torch.full((2, 1), 7.0, device="cuda"),
+            },
+            batch_size=[2],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = InterventionModule(self._intervener())(td)
+
+        assert out["action"].device.type == "cuda"
+        assert out["action"].squeeze(-1).tolist() == [0.0, 7.0]
 
     def test_intervener_action_takes_policy_dtype(self):
         class DoubleAction(nn.Module):

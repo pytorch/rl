@@ -217,9 +217,10 @@ class InterventionModule(TensorDictModuleBase):
     flag are saved too, so a replay buffer can send intervened steps where it
     needs to, for example to both a demo and an online buffer.
 
-    Like EGreedyModule, it only acts during exploration. In deterministic
-    mode the intervener is not called and the policy acts alone, so
-    evaluation never includes help.
+    Like EGreedyModule, it acts when the exploration type is ``RANDOM`` or
+    unset. Under ``DETERMINISTIC``, ``MODE`` or ``MEAN`` the intervener is not
+    called and the policy acts alone, so evaluation run under one of those
+    types never includes help.
 
     Reference: Luo et al., "Precise and Dexterous Robotic Manipulation via
     Human-in-the-Loop Reinforcement Learning" (HIL-SERL),
@@ -242,7 +243,8 @@ class InterventionModule(TensorDictModuleBase):
         policy_action_key (NestedKey, optional): where the policy's action is
             saved. Defaults to "policy_action".
         intervention_key (NestedKey, optional): where the take-over flag is
-            saved, shaped like the action with a last dimension of 1.
+            saved, one value per action with a trailing dimension of 1 (for
+            a scalar discrete action of shape ``[B]`` the flag is ``[B, 1]``).
             Defaults to "intervention".
         intervener_action_key (NestedKey, optional): where the intervener
             writes its action, shaped like the policy's action. Defaults to
@@ -324,9 +326,10 @@ class InterventionModule(TensorDictModuleBase):
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         policy_action = tensordict.get(self.action_key)
-        action_batch_shape = policy_action.shape[:-1]
+        event_dims = 1 if policy_action.ndim > tensordict.batch_dims else 0
+        action_batch_shape = policy_action.shape[: policy_action.ndim - event_dims]
         if exploration_type() not in (ExplorationType.RANDOM, None):
-            tensordict.set(self.policy_action_key, policy_action)
+            tensordict.set(self.policy_action_key, policy_action.clone())
             tensordict.set(
                 self.intervention_key,
                 torch.zeros(
@@ -338,7 +341,9 @@ class InterventionModule(TensorDictModuleBase):
             return tensordict
         tensordict = self.intervener(tensordict)
         active = tensordict.get(self.intervener_active_key)
-        active = active.to(torch.bool).reshape(action_batch_shape)
+        active = active.to(device=policy_action.device, dtype=torch.bool).reshape(
+            action_batch_shape
+        )
         intervener_action = tensordict.get(self.intervener_action_key)
         if self.spec is not None:
             intervener_action = self.spec.project(intervener_action)
