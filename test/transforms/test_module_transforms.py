@@ -135,10 +135,11 @@ class TestModuleTransform(TransformBase):
         finally:
             env.close(raise_if_closed=False)
 
-    def test_new_observation_entry_is_present_at_reset(self):
+    @pytest.mark.parametrize("feature_key", ["feature", ("nested", "feature")])
+    def test_new_observation_entry_is_present_at_reset(self, feature_key):
         def add_feature(spec):
             spec = spec.clone()
-            spec["feature"] = Unbounded(shape=(*spec.shape, 2))
+            spec[feature_key] = Unbounded(shape=(*spec.shape, 2))
             return spec
 
         env = ContinuousActionVecMockEnv().append_transform(
@@ -146,7 +147,7 @@ class TestModuleTransform(TransformBase):
                 module=TensorDictModule(
                     lambda obs: obs[..., :2] * 2,
                     in_keys=["observation"],
-                    out_keys=["feature"],
+                    out_keys=[feature_key],
                 ),
                 observation_spec_transform=add_feature,
             )
@@ -155,14 +156,22 @@ class TestModuleTransform(TransformBase):
         reset = env.reset()
         rollout = env.rollout(3)
 
-        torch.testing.assert_close(reset["feature"], reset["observation"][..., :2] * 2)
-        assert rollout["feature"].shape == (3, 2)
+        torch.testing.assert_close(
+            reset[feature_key], reset["observation"][..., :2] * 2
+        )
+        assert rollout[feature_key].shape == (3, 2)
         env.check_env_specs()
 
-    def test_reset_keeps_reward_out_of_the_reset_data(self):
+    @pytest.mark.parametrize("reward_key", ["reward", "shaped_reward"])
+    def test_reset_keeps_reward_out_of_the_reset_data(self, reward_key):
         def add_feature(spec):
             spec = spec.clone()
             spec["feature"] = Unbounded(shape=(*spec.shape, 2))
+            return spec
+
+        def add_reward(spec):
+            spec = spec.clone()
+            spec[reward_key] = spec["reward"].clone()
             return spec
 
         env = ContinuousActionVecMockEnv().append_transform(
@@ -170,20 +179,20 @@ class TestModuleTransform(TransformBase):
                 module=TensorDictModule(
                     lambda obs: (obs[..., :2] * 2, obs[..., :1]),
                     in_keys=["observation"],
-                    out_keys=["feature", "reward"],
+                    out_keys=["feature", reward_key],
                 ),
                 observation_spec_transform=add_feature,
-                reward_spec_transform=lambda spec: spec,
+                reward_spec_transform=add_reward,
             )
         )
 
         reset = env.reset()
         rollout = env.rollout(3)
 
-        assert "reward" not in reset.keys()
+        assert reward_key not in reset.keys()
         torch.testing.assert_close(reset["feature"], reset["observation"][..., :2] * 2)
         torch.testing.assert_close(
-            rollout["next", "reward"], rollout["next", "observation"][..., :1]
+            rollout["next", reward_key], rollout["next", "observation"][..., :1]
         )
         env.check_env_specs()
 

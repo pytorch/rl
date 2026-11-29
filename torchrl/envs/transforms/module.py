@@ -11,6 +11,7 @@ from typing import overload, TYPE_CHECKING
 import torch
 from tensordict import TensorDictBase, unravel_key
 from tensordict.nn import TensorDictModuleBase
+from tensordict.utils import NestedKey
 from torchrl._utils import _RayServiceMetaClass, logger as torchrl_logger
 
 from torchrl.data.tensor_specs import TensorSpec
@@ -147,9 +148,11 @@ class ModuleTransform(Transform, metaclass=_RayServiceMetaClass):
             after it has been transformed by the module, or a function that modifies the existing spec.
             When set, the module also runs at reset if every key it reads is
             in the reset output, so the observations it adds exist from the
-            first step. Its reward and done outputs are not written at reset.
-            A module that reads step-only keys such as "reward" still runs
-            only after steps. Defaults to None (specs unchanged, and the
+            first step. Only the outputs present in the transformed
+            observation spec are written at reset, so reward and done outputs
+            never are. A module that reads step-only keys such as ``"reward"``
+            still runs only after steps. With :class:`RayModuleTransform`
+            nothing is written at reset, since the actor has no parent env. Defaults to None (specs unchanged, and the
             module only runs after steps).
         done_spec_transform (TensorSpec or Callable[[TensorSpec], TensorSpec]): either a new spec for the done
             after it has been transformed by the module, or a function that modifies the existing spec.
@@ -303,19 +306,35 @@ class ModuleTransform(Transform, metaclass=_RayServiceMetaClass):
     ) -> TensorDictBase:
         if self.inverse or self.observation_spec_transform is None:
             return tensordict_reset
+        keys = self._observation_out_keys()
         available = tensordict_reset.keys(include_nested=True)
-        if any(key not in available for key in self.in_keys):
+        if not keys or any(key not in available for key in self.in_keys):
             return tensordict_reset
         out = self._call(tensordict_reset.select(*self.in_keys))
-        parent = self.parent
-        step_only = (
-            {*parent.reward_keys, *parent.done_keys} if parent is not None else set()
-        )
-        for key in self.module.out_keys:
-            key = unravel_key(key)
-            if key not in step_only:
-                tensordict_reset.set(key, out.get(key))
+        for key in keys:
+            tensordict_reset.set(key, out.get(key))
         return tensordict_reset
+
+    def _observation_out_keys(self) -> list[NestedKey]:
+        """The outputs this transform declares as observations, the only ones written at reset.
+
+        Without a parent env (for example inside the Ray actor of a
+        :class:`RayModuleTransform`) the declared observations are unknown, so
+        nothing is written at reset.
+        """
+        parent = self.parent
+        if parent is None:
+            return []
+        observation_keys = set(
+            self.transform_observation_spec(parent.full_observation_spec.clone()).keys(
+                True, True
+            )
+        )
+        return [
+            key
+            for key in (unravel_key(key) for key in self.out_keys)
+            if key in observation_keys
+        ]
 
     def _inv_call(self, tensordict: TensorDictBase) -> TensorDictBase:
         if not self.inverse:
