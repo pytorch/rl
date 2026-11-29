@@ -235,6 +235,19 @@ class DQNTrainer(Trainer):
         self.action_key = action_key
         self.observation_key = observation_key
 
+        # Register reward aggregation before replay buffer extension so
+        # aggregated reward keys are present in transitions stored in the buffer.
+        if self.mixing_strategy in ("qmix", "vdn"):
+            if (
+                self.aggregated_reward_key is None
+                or self.aggregated_episode_reward_key is None
+            ):
+                raise ValueError(
+                    "aggregated_reward_key and aggregated_episode_reward_key must be "
+                    f"provided when mixing_strategy is {self.mixing_strategy}."
+                )
+            self.register_op("batch_process", self._aggregate_agent_rewards)
+
         if replay_buffer is not None and learner_backend == "local":
             rb_trainer = ReplayBufferTrainer(
                 replay_buffer,
@@ -245,7 +258,7 @@ class DQNTrainer(Trainer):
                 iterate=True,
             )
             if not self.async_collection:
-                self.register_op("pre_epoch", rb_trainer.extend)
+                self.register_op("batch_process", rb_trainer.extend)
             self.register_op("process_optim_batch", rb_trainer.sample)
             self.register_op("post_loss", rb_trainer.update_priority)
 
@@ -279,16 +292,6 @@ class DQNTrainer(Trainer):
         self.enable_logging = enable_logging
         self.log_rewards = log_rewards
         self.log_observations = log_observations
-        if self.mixing_strategy in ("qmix", "vdn"):
-            if (
-                self.aggregated_reward_key is None
-                or self.aggregated_episode_reward_key is None
-            ):
-                raise ValueError(
-                    "aggregated_reward_key and aggregated_episode_reward_key must be "
-                    f"provided when mixing_strategy is {self.mixing_strategy}."
-                )
-            self.register_op("batch_process", self._aggregate_agent_rewards)
 
         if self.enable_logging:
             self._setup_dqn_logging()

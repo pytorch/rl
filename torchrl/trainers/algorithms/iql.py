@@ -154,7 +154,7 @@ class IQLTrainer(Trainer):
                 iterate=True,
             )
             if not self.async_collection:
-                self.register_op("pre_epoch", rb_trainer.extend)
+                self.register_op("batch_process", rb_trainer.extend)
             self.register_op("process_optim_batch", rb_trainer.sample)
             self.register_op("post_loss", rb_trainer.update_priority)
 
