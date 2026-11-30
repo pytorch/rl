@@ -3606,7 +3606,7 @@ class TargetNetUpdaterHook(TrainerHookBase):
         self.target_params_updater.step()
         return tensordict
 
-    def register(self, trainer: Trainer, name: str):
+    def register(self, trainer: Trainer, name: str = "target_net_updater"):
         trainer.register_op("post_steps", self)
 
 
