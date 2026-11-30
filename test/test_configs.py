@@ -3743,10 +3743,11 @@ class TestTrainerConfigs:
             progress_bar=False,
         )
         hook = TargetNetUpdaterHook(updater)
-        if name is None:
-            hook.register(trainer)
-        else:
-            hook.register(trainer, name=name)
+        with pytest.warns(UserWarning, match="From v0.15.1"):
+            if name is None:
+                hook.register(trainer)
+            else:
+                hook.register(trainer, name=name)
         trainer.train()
         for target in loss.target_value_network_params.values(True, True):
             torch.testing.assert_close(target, torch.full_like(target, 0.5))
