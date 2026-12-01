@@ -10,13 +10,14 @@ import pathlib
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+import torch
 from tensordict import TensorDict, TensorDictBase
-from tensordict.utils import NestedKey
+from tensordict.utils import NestedKey, unravel_key
 from torch import optim
 
 from torchrl.checkpoint import Checkpoint, CheckpointRotation
 from torchrl.collectors import BaseCollector
-from torchrl.data import ReplayBuffer
+from torchrl.data import ReplayBuffer, ReplayBufferEnsemble
 from torchrl.data.replay_buffers.offline_to_online import OfflineToOnlineReplayBuffer
 from torchrl.data.utils import DEVICE_TYPING
 from torchrl.objectives.common import LossModule
@@ -33,7 +34,7 @@ __all__ = [
 
 
 class OfflineToOnlineReplayBufferHook(TrainerHookBase):
-    """Trainer hook driving an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`.
+    """Trainer hook driving an offline/online replay buffer.
 
     Routes freshly collected experience to the online buffer on ``pre_epoch`` and
     draws a mixed offline/online batch on ``process_optim_batch``. Online
@@ -43,34 +44,82 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     outputs (``loc``/``scale``/``log_prob``) and ``collector`` subtree the
     offline dataset lacks.
 
+    The buffer is an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, a
+    :class:`~torchrl.data.ReplayBufferEnsemble` of an offline member followed
+    by an online member, or a regular replay buffer. With an ensemble in mask
+    routing mode, ``offline_copy_key`` marks the collected transitions that are
+    written to the offline member as well, which is how HIL-SERL stores human
+    interventions in both buffers (Luo et al., https://arxiv.org/abs/2410.21845).
+    The returned batch then holds, under ``address_key``, where each record was
+    written, so later hooks in ``pre_epoch`` can revise stored records with
+    :meth:`~torchrl.data.ReplayBufferEnsemble.update_if_present`.
+
     Keyword Args:
         batch_size (int, optional): batch size for :meth:`sample`; falls back to
             the buffer's configured ``batch_size``.
         device (device, optional): device the sampled batch is moved to.
         align_to_offline_keys (bool, optional): project stored online
             transitions onto the offline schema (default ``True``).
+        offline_copy_key (NestedKey, optional): boolean entry of the collected
+            batch, one value per transition, marking transitions written to the
+            offline member too. Requires a two-member ensemble in mask routing
+            mode or an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`.
+            Defaults to ``None`` (online buffer only).
+        address_key (NestedKey, optional): entry of the returned batch holding the
+            ensemble's write addresses. Defaults to ``"replay_address"``.
     """
 
     def __init__(
         self,
-        replay_buffer: ReplayBuffer | OfflineToOnlineReplayBuffer,
+        replay_buffer: ReplayBuffer
+        | OfflineToOnlineReplayBuffer
+        | ReplayBufferEnsemble,
         *,
         batch_size: int | None = None,
         device: DEVICE_TYPING | None = None,
         align_to_offline_keys: bool = True,
+        offline_copy_key: NestedKey | None = None,
+        address_key: NestedKey = "replay_address",
     ) -> None:
+        ensemble = isinstance(replay_buffer, ReplayBufferEnsemble)
+        if ensemble and len(replay_buffer._rbs) != 2:
+            raise ValueError(
+                "An ensemble replay buffer must hold an offline and an online member, "
+                f"got {len(replay_buffer._rbs)} members."
+            )
+        if offline_copy_key is not None:
+            if ensemble and replay_buffer.routing_mode != "mask":
+                raise ValueError(
+                    "offline_copy_key requires an ensemble with routing_mode='mask'."
+                )
+            if not ensemble and not isinstance(
+                replay_buffer, OfflineToOnlineReplayBuffer
+            ):
+                raise TypeError(
+                    "offline_copy_key requires a ReplayBufferEnsemble or an "
+                    "OfflineToOnlineReplayBuffer."
+                )
+            offline_copy_key = unravel_key(offline_copy_key)
         self.replay_buffer = replay_buffer
         self.batch_size = batch_size
         self.device = device
         self.align_to_offline_keys = align_to_offline_keys
+        self.offline_copy_key = offline_copy_key
+        self.address_key = unravel_key(address_key)
         self._offline_keys = None
+
+    def _offline_member(self) -> ReplayBuffer:
+        if isinstance(self.replay_buffer, OfflineToOnlineReplayBuffer):
+            return self.replay_buffer.offline_buffer
+        if isinstance(self.replay_buffer, ReplayBufferEnsemble):
+            return self.replay_buffer[0]
+        return self.replay_buffer
 
     def aligned_keys(self) -> list | None:
         if not self.align_to_offline_keys:
             return None
         if self._offline_keys is None:
-            mixed = isinstance(self.replay_buffer, OfflineToOnlineReplayBuffer)
-            offline = self.replay_buffer.offline_buffer if mixed else self.replay_buffer
+            offline = self._offline_member()
             if not len(offline):
                 return None
             probe = offline[0]
@@ -86,13 +135,32 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
             batch = batch[batch.get(("collector", "mask"))]
         else:
             batch = batch.reshape(-1)
+        copy = None
+        if self.offline_copy_key is not None:
+            copy = batch.get(self.offline_copy_key).reshape(-1).bool().cpu()
         keys = self.aligned_keys()
         if keys is not None:
             batch = batch.select(*keys, strict=False)
         elif "collector" in batch.keys():
             batch = batch.exclude("collector")
         batch = batch.cpu()
+        if isinstance(self.replay_buffer, ReplayBufferEnsemble):
+            if self.replay_buffer.routing_mode == "mask":
+                online = torch.ones(batch.shape[0], dtype=torch.bool)
+                offline = copy if copy is not None else torch.zeros_like(online)
+                routed = batch.clone(False)
+                routed.set(
+                    self.replay_buffer.routing_key, torch.stack([offline, online], -1)
+                )
+                addresses = self.replay_buffer.extend(routed)
+            else:
+                addresses = self.replay_buffer[1].extend(batch)
+            if isinstance(addresses, TensorDictBase):
+                batch.set(self.address_key, addresses)
+            return batch
         self.replay_buffer.extend(batch)
+        if copy is not None and copy.any():
+            self.replay_buffer.offline_buffer.extend(batch[copy])
         return batch
 
     def sample(self, batch: TensorDictBase) -> TensorDictBase:
@@ -263,14 +331,20 @@ class OfflineToOnlineTrainer(SACTrainer):
         frame_skip (int): frames skipped between policy updates. Defaults to one.
         optim_steps_per_batch (int): updates per collected batch. Defaults to one.
         loss_module (LossModule): actor-critic objective with an ``actor_network``.
-        replay_buffer (ReplayBuffer or OfflineToOnlineReplayBuffer): regular
-            replay storage or independently sampled offline and online buffers.
+        replay_buffer (ReplayBuffer, OfflineToOnlineReplayBuffer or ReplayBufferEnsemble):
+            regular replay storage, independently sampled offline and online
+            buffers, or an ensemble of an offline and an online member sampled
+            in fixed fractions.
 
     Keyword Args:
         anneal_frames (int, optional): frames over which ``offline_fraction``
             decays to 0. Defaults to ``total_frames``; pass ``<= 0`` to keep the
             fraction fixed.
         batch_size (int, optional): replay-buffer sampling batch size.
+        offline_copy_key (NestedKey, optional): boolean entry marking collected
+            transitions that are stored in the offline buffer as well, such as
+            human interventions. See :class:`OfflineToOnlineReplayBufferHook`.
+            Defaults to ``None``.
         offline_steps (int): gradient updates before online collection (default zero).
         device (device, optional): device for sampled training batches.
         compile_loss (bool): compile the loss module, retaining its checkpoint keys.
@@ -296,12 +370,15 @@ class OfflineToOnlineTrainer(SACTrainer):
         frame_skip: int = 1,
         optim_steps_per_batch: int = 1,
         loss_module: LossModule | Callable[[TensorDictBase], TensorDictBase],
-        replay_buffer: ReplayBuffer | OfflineToOnlineReplayBuffer,
+        replay_buffer: ReplayBuffer
+        | OfflineToOnlineReplayBuffer
+        | ReplayBufferEnsemble,
         offline_steps: int = 0,
         device: DEVICE_TYPING | None = None,
         compile_loss: bool = False,
         anneal_frames: int | None = None,
         batch_size: int | None = None,
+        offline_copy_key: NestedKey | None = None,
         optimizer: optim.Optimizer | None = None,
         logger: Logger | None = None,
         clip_grad_norm: bool = True,
@@ -387,9 +464,13 @@ class OfflineToOnlineTrainer(SACTrainer):
             device = getattr(replay_buffer.online_buffer.storage, "device", "cpu")
         self.device = device
         self.batch_size = batch_size
-        OfflineToOnlineReplayBufferHook(
-            replay_buffer, batch_size=batch_size, device=device
-        ).register(self)
+        self.replay_hook = OfflineToOnlineReplayBufferHook(
+            replay_buffer,
+            batch_size=batch_size,
+            device=device,
+            offline_copy_key=offline_copy_key,
+        )
+        self.replay_hook.register(self)
 
         if (
             isinstance(replay_buffer, OfflineToOnlineReplayBuffer)

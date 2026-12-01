@@ -320,6 +320,7 @@ class OfflineToOnlineTrainerConfig(SACTrainerConfig):
     offline_steps: int = 0
     device: str | None = None
     compile_loss: bool = False
+    offline_copy_key: Any = None
 
     _target_: str = (
         "torchrl.trainers.algorithms.configs.trainers._make_offline_to_online_trainer"
@@ -367,6 +368,9 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     offline_steps = kwargs.pop("offline_steps", 0)
     device = kwargs.pop("device", None)
     compile_loss = kwargs.pop("compile_loss", False)
+    offline_copy_key = kwargs.pop("offline_copy_key", None)
+    if offline_copy_key is not None:
+        offline_copy_key = _normalize_hydra_key(offline_copy_key)
     enable_logging = kwargs.pop("enable_logging", True)
     log_rewards = kwargs.pop("log_rewards", True)
     log_actions = kwargs.pop("log_actions", True)
@@ -438,6 +442,7 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         device=device,
         compile_loss=compile_loss,
         batch_size=batch_size,
+        offline_copy_key=offline_copy_key,
         optimizer=optimizer,
         logger=logger,
         clip_grad_norm=clip_grad_norm,

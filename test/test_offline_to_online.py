@@ -17,8 +17,10 @@ from torchrl.data import (
     ListStorage,
     OfflineToOnlineReplayBuffer,
     ReplayBuffer,
+    ReplayBufferEnsemble,
     TensorDictMaxValueWriter,
     TensorDictReplayBuffer,
+    TensorDictRoundRobinWriter,
 )
 from torchrl.data.datasets import utils as dataset_utils
 from torchrl.data.datasets.utils import load_dataset, register_dataset
@@ -26,6 +28,9 @@ from torchrl.data.replay_buffers.offline_to_online import prefill_replay_buffer
 from torchrl.data.replay_buffers.samplers import ConsumingSampler, SliceSampler
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.testing.gym_helpers import PENDULUM_VERSIONED
+from torchrl.trainers.algorithms.offline_to_online import (
+    OfflineToOnlineReplayBufferHook,
+)
 
 # Running a SAC loss requires a tensordict new enough to support
 # ``to_module(preserve_module_state=...)``; the offline-to-online wiring itself
@@ -709,6 +714,63 @@ class TestOfflineToOnlineReplayBufferHook:
 
         rb2.anneal(step=50, total_steps=100)
         assert rb2.offline_fraction == pytest.approx(0.25)
+
+    def test_offline_copy_key_writes_flagged_transitions_to_both_members(self):
+        members = [
+            TensorDictReplayBuffer(
+                storage=LazyTensorStorage(16),
+                writer=TensorDictRoundRobinWriter(track_generations=True),
+            )
+            for _ in range(2)
+        ]
+        replay = ReplayBufferEnsemble(
+            *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+        )
+        replay[0].extend(_make_online_data(2))
+        hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
+        batch = _make_online_data(4)
+        batch["observation"] = torch.arange(4.0).unsqueeze(-1).expand(4, 4)
+        batch.set("intervention", torch.tensor([[True], [False], [True], [False]]))
+        batch.set("loc", torch.zeros(4, 2))
+        out = hook.extend(batch)
+        assert len(replay[1]) == 4
+        assert len(replay[0]) == 4
+        assert replay[0][2:4]["observation"][:, 0].tolist() == [0.0, 2.0]
+        assert out["replay_address", "present"].tolist() == [
+            [True, True],
+            [False, True],
+            [True, True],
+            [False, True],
+        ]
+        assert "loc" not in replay[1][0].keys()
+
+    def test_offline_copy_key_with_offline_to_online_buffer(self):
+        offline = ReplayBuffer(storage=LazyTensorStorage(8))
+        offline.extend(_make_online_data(4))
+        replay = OfflineToOnlineReplayBuffer(
+            offline_dataset=offline,
+            online_capacity=8,
+            offline_fraction=0.5,
+            batch_size=4,
+        )
+        hook = OfflineToOnlineReplayBufferHook(
+            replay, offline_copy_key=("collector", "human")
+        )
+        batch = _make_online_data(3)
+        batch.set(("collector", "human"), torch.tensor([False, True, False]))
+        hook.extend(batch)
+        assert len(replay.online_buffer) == 3
+        assert len(replay.offline_buffer) == 5
+
+    def test_offline_copy_key_requires_mask_routing(self):
+        members = [
+            TensorDictReplayBuffer(storage=LazyTensorStorage(4)) for _ in range(2)
+        ]
+        with pytest.raises(ValueError, match="routing_mode='mask'"):
+            OfflineToOnlineReplayBufferHook(
+                ReplayBufferEnsemble(*members, routing_key="route"),
+                offline_copy_key="intervention",
+            )
 
 
 class TestOfflineToOnlineAnnealHook:
