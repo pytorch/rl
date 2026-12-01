@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796111801657,
+  "lastUpdate": 1796111819786,
   "repoUrl": "https://github.com/pytorch/rl",
   "entries": {
     "CPU Benchmark Results": [
@@ -432097,1073 +432097,6 @@ window.BENCHMARK_DATA = {
       {
         "commit": {
           "author": {
-            "email": "66203600+LTluttmann@users.noreply.github.com",
-            "name": "Laurin Luttmann",
-            "username": "LTluttmann"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "58516528bf12abe469b68baf0e4a0cf3ea58001d",
-          "message": "[Feature] Add scheduler for alpha/beta parameters of PrioritizedSampler (#2452)\n\nCo-authored-by: Vincent Moens <vincentmoens@gmail.com>",
-          "timestamp": "2024-09-30T17:35:01+01:00",
-          "tree_id": "3756cd36319ec21e0d42afb812733b7198498eec",
-          "url": "https://github.com/pytorch/rl/commit/58516528bf12abe469b68baf0e4a0cf3ea58001d"
-        },
-        "date": 1727715265121,
-        "tool": "pytest",
-        "benches": [
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_single",
-            "value": 9.928288665947083,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00032577326264436894",
-            "extra": "mean: 100.7222929999898 msec\nrounds: 10"
-          },
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_sync",
-            "value": 11.12999300934115,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0021054715898873",
-            "extra": "mean: 89.84731609091962 msec\nrounds: 11"
-          },
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_async",
-            "value": 11.802061062532724,
-            "unit": "iter/sec",
-            "range": "stddev: 0.07281527861617831",
-            "extra": "mean: 84.73096306666623 msec\nrounds: 75"
-          },
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_single_pixels",
-            "value": 9.249262656181543,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00037052460288632615",
-            "extra": "mean: 108.11672639998733 msec\nrounds: 10"
-          },
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_sync_pixels",
-            "value": 14.046669596191306,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0015671874018081252",
-            "extra": "mean: 71.19125235715273 msec\nrounds: 14"
-          },
-          {
-            "name": "benchmarks/test_collectors_benchmark.py::test_async_pixels",
-            "value": 14.837396951270936,
-            "unit": "iter/sec",
-            "range": "stddev: 0.06262688662828984",
-            "extra": "mean: 67.39726673649062 msec\nrounds: 148"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_simple",
-            "value": 1.3042212498269399,
-            "unit": "iter/sec",
-            "range": "stddev: 0.046451864982860004",
-            "extra": "mean: 766.7410725999844 msec\nrounds: 5"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_transformed",
-            "value": 1.0403527825965055,
-            "unit": "iter/sec",
-            "range": "stddev: 0.01605921639426027",
-            "extra": "mean: 961.2124048000396 msec\nrounds: 5"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_serial",
-            "value": 0.4910165078050892,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0438823366925419",
-            "extra": "mean: 2.036591406000048 sec\nrounds: 5"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_parallel",
-            "value": 0.5420769108025256,
-            "unit": "iter/sec",
-            "range": "stddev: 0.057307118349162633",
-            "extra": "mean: 1.8447566757999994 sec\nrounds: 5"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-True-True]",
-            "value": 26168.004272945425,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000018735907964159188",
-            "extra": "mean: 38.2146070280904 usec\nrounds: 15309"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-True-False]",
-            "value": 46776.69737795724,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000001020437612855579",
-            "extra": "mean: 21.37816596840874 usec\nrounds: 30542"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-False-True]",
-            "value": 46554.26521978638,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000001070348030732243",
-            "extra": "mean: 21.48030895298037 usec\nrounds: 30571"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-False-False]",
-            "value": 81680.81596302109,
-            "unit": "iter/sec",
-            "range": "stddev: 7.324704619265292e-7",
-            "extra": "mean: 12.242776816195427 usec\nrounds: 46316"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-True-True]",
-            "value": 25349.171107006667,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000014754755369043098",
-            "extra": "mean: 39.44902165750082 usec\nrounds: 19208"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-True-False]",
-            "value": 42859.91108212424,
-            "unit": "iter/sec",
-            "range": "stddev: 9.926105166104916e-7",
-            "extra": "mean: 23.331826285964322 usec\nrounds: 29681"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-False-True]",
-            "value": 42699.8200466424,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000010254343278244122",
-            "extra": "mean: 23.419302444545842 usec\nrounds: 28759"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-False-False]",
-            "value": 70016.37557694298,
-            "unit": "iter/sec",
-            "range": "stddev: 7.965303670380585e-7",
-            "extra": "mean: 14.282373112859457 usec\nrounds: 41998"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-True-True]",
-            "value": 23781.49878824502,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000015593111591233394",
-            "extra": "mean: 42.0494943949576 usec\nrounds: 18198"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-True-False]",
-            "value": 38493.639243021804,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000010719580739979949",
-            "extra": "mean: 25.97831796798173 usec\nrounds: 26075"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-False-True]",
-            "value": 42077.26509924696,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000010641951988862894",
-            "extra": "mean: 23.765803163330993 usec\nrounds: 28892"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-False-False]",
-            "value": 69749.58385101457,
-            "unit": "iter/sec",
-            "range": "stddev: 7.934156755830945e-7",
-            "extra": "mean: 14.337003101495265 usec\nrounds: 36113"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-True-True]",
-            "value": 22688.251887188933,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000015925163891049201",
-            "extra": "mean: 44.07567427284499 usec\nrounds: 17091"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-True-False]",
-            "value": 36212.51807288774,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000011773734382615444",
-            "extra": "mean: 27.614760122099838 usec\nrounds: 26476"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-False-True]",
-            "value": 39776.15228038486,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000011159778204281622",
-            "extra": "mean: 25.140692165268543 usec\nrounds: 28002"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-False-False]",
-            "value": 60896.64711769187,
-            "unit": "iter/sec",
-            "range": "stddev: 9.018539586055654e-7",
-            "extra": "mean: 16.42126532955666 usec\nrounds: 38684"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-True-True]",
-            "value": 23700.687592217284,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000015154051144602631",
-            "extra": "mean: 42.19286871358007 usec\nrounds: 18570"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-True-False]",
-            "value": 38792.47456618291,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000010632901577951617",
-            "extra": "mean: 25.778195672821134 usec\nrounds: 28425"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-False-True]",
-            "value": 37069.33276958617,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000001179554261676073",
-            "extra": "mean: 26.976476922737007 usec\nrounds: 24981"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-False-False]",
-            "value": 62125.59741094851,
-            "unit": "iter/sec",
-            "range": "stddev: 8.266184150548474e-7",
-            "extra": "mean: 16.096424689250043 usec\nrounds: 38195"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-True-True]",
-            "value": 22666.41430080297,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000015086717533142018",
-            "extra": "mean: 44.11813826082648 usec\nrounds: 17995"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-True-False]",
-            "value": 35757.33744679144,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000011596199576597795",
-            "extra": "mean: 27.966288079699613 usec\nrounds: 26392"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-False-True]",
-            "value": 34407.950495211204,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000021410288961154697",
-            "extra": "mean: 29.063050417349817 usec\nrounds: 24912"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-False-False]",
-            "value": 55149.81279864398,
-            "unit": "iter/sec",
-            "range": "stddev: 9.879826376228262e-7",
-            "extra": "mean: 18.13242782257618 usec\nrounds: 34720"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-True-True]",
-            "value": 21411.311048697055,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000015882497172359539",
-            "extra": "mean: 46.70428624037261 usec\nrounds: 16025"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-True-False]",
-            "value": 33529.90961789409,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000012122329070461394",
-            "extra": "mean: 29.82411856745133 usec\nrounds: 25496"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-False-True]",
-            "value": 34761.768152681645,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000012911159918540564",
-            "extra": "mean: 28.76723633872049 usec\nrounds: 24431"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-False-False]",
-            "value": 56048.21695070481,
-            "unit": "iter/sec",
-            "range": "stddev: 8.43782039147686e-7",
-            "extra": "mean: 17.841780780992803 usec\nrounds: 35663"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-True-True]",
-            "value": 20983.985982042228,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000016438199576679538",
-            "extra": "mean: 47.65538829733229 usec\nrounds: 16714"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-True-False]",
-            "value": 31465.911080199967,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000001160292370629594",
-            "extra": "mean: 31.78042413744865 usec\nrounds: 24195"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-False-True]",
-            "value": 33066.228803899656,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000012362158095913565",
-            "extra": "mean: 30.24233594736589 usec\nrounds: 23849"
-          },
-          {
-            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-False-False]",
-            "value": 49318.29555016903,
-            "unit": "iter/sec",
-            "range": "stddev: 9.063578751938956e-7",
-            "extra": "mean: 20.27645093660526 usec\nrounds: 33681"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[generalized_advantage_estimate-True-True]",
-            "value": 41.77908230491479,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00010796853064108836",
-            "extra": "mean: 23.935422820006806 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_generalized_advantage_estimate-True-True]",
-            "value": 339.22103452534554,
-            "unit": "iter/sec",
-            "range": "stddev: 0.014507834985004938",
-            "extra": "mean: 2.9479304000096818 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td0_return_estimate-False-False]",
-            "value": 15284.826634002036,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000004188597499592953",
-            "extra": "mean: 65.42435998426299 usec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td1_return_estimate-False-False]",
-            "value": 18.556504439112622,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0001577198137742554",
-            "extra": "mean: 53.88945979999562 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_td1_return_estimate-False-False]",
-            "value": 943.6642270593314,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000029672519149118232",
-            "extra": "mean: 1.0596989599957851 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td_lambda_return_estimate-True-False]",
-            "value": 11.640410919364442,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00017361260152652433",
-            "extra": "mean: 85.90762018000987 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_td_lambda_return_estimate-True-False]",
-            "value": 949.5675014409527,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000022806916105963473",
-            "extra": "mean: 1.053111019998596 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[generalized_advantage_estimate-False-1-512]",
-            "value": 41.80315076061126,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00007698939328612356",
-            "extra": "mean: 23.921641833329062 msec\nrounds: 42"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-True-1-512]",
-            "value": 1419.9580441910982,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00004926727014753391",
-            "extra": "mean: 704.2461600121896 usec\nrounds: 25"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-False-1-512]",
-            "value": 1548.8673639483588,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00000970433594987333",
-            "extra": "mean: 645.6330756758985 usec\nrounds: 185"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-True-32-512]",
-            "value": 690.0222653854361,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000007998836934717475",
-            "extra": "mean: 1.449228597632882 msec\nrounds: 507"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-False-32-512]",
-            "value": 1509.9833240023133,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000007669479858942577",
-            "extra": "mean: 662.2589694232066 usec\nrounds: 556"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[False-None]",
-            "value": 768.5809600443101,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00021148425583993475",
-            "extra": "mean: 1.3010991059970416 msec\nrounds: 717"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[False-backward]",
-            "value": 557.0259307158638,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000221075809057157",
-            "extra": "mean: 1.795248559999436 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[True-None]",
-            "value": 1737.9240409403556,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000033541405098138014",
-            "extra": "mean: 575.3991408386986 usec\nrounds: 1555"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[True-backward]",
-            "value": 843.7888902333066,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000015546758242948402",
-            "extra": "mean: 1.1851305599952866 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[reduce-overhead-None]",
-            "value": 1788.9587997266235,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000014910217124705193",
-            "extra": "mean: 558.9843657399002 usec\nrounds: 1728"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[reduce-overhead-backward]",
-            "value": 1006.5389399656997,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000014835153984018019",
-            "extra": "mean: 993.5035399962545 usec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[False-None]",
-            "value": 371.9776033949336,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00008371855683491824",
-            "extra": "mean: 2.688333896646693 msec\nrounds: 358"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[False-backward]",
-            "value": 256.8567142132684,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005639480484820964",
-            "extra": "mean: 3.893221179998818 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[True-None]",
-            "value": 807.8693042736169,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000021119417100284598",
-            "extra": "mean: 1.2378239830502467 msec\nrounds: 767"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[True-backward]",
-            "value": 414.7366998022176,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00003355470306841937",
-            "extra": "mean: 2.41116834000195 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[reduce-overhead-None]",
-            "value": 797.0222427108924,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00004379086336746592",
-            "extra": "mean: 1.254670128902205 msec\nrounds: 737"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[reduce-overhead-backward]",
-            "value": 449.9403923454575,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000465825352362749",
-            "extra": "mean: 2.222516620006445 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[False-None]",
-            "value": 133.6940579977328,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00019556737471042974",
-            "extra": "mean: 7.4797639848508295 msec\nrounds: 132"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[False-backward]",
-            "value": 94.68803172056163,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00014931004895039836",
-            "extra": "mean: 10.56099680000898 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[True-None]",
-            "value": 493.1840669677545,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00007788162796088465",
-            "extra": "mean: 2.0276405240507946 msec\nrounds: 395"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[True-backward]",
-            "value": 254.22691266148158,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005701383552834986",
-            "extra": "mean: 3.93349385999727 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[reduce-overhead-None]",
-            "value": 497.0632501031452,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00003052460449647728",
-            "extra": "mean: 2.011816403229349 msec\nrounds: 496"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[reduce-overhead-backward]",
-            "value": 257.38451620035266,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000040191952025857374",
-            "extra": "mean: 3.885237600002256 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[False-None]",
-            "value": 98.81373771488724,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00027669205658870127",
-            "extra": "mean: 10.120050340422862 msec\nrounds: 94"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[False-backward]",
-            "value": 57.20016163760521,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0002943653251759355",
-            "extra": "mean: 17.482468079995215 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[True-None]",
-            "value": 294.06721407627447,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00008694614951802268",
-            "extra": "mean: 3.400583105264575 msec\nrounds: 285"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[True-backward]",
-            "value": 117.225513120045,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0005383430496157321",
-            "extra": "mean: 8.53056620000416 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[reduce-overhead-None]",
-            "value": 294.00387289036433,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000953156632725371",
-            "extra": "mean: 3.401315738357316 msec\nrounds: 279"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_speed[reduce-overhead-backward]",
-            "value": 119.24773463356435,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00012357924301507827",
-            "extra": "mean: 8.38590353999507 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[False-None]",
-            "value": 95.01044345297811,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00013379566205469864",
-            "extra": "mean: 10.525158747363525 msec\nrounds: 95"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[False-backward]",
-            "value": 65.31658410755439,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0002053339416210532",
-            "extra": "mean: 15.310047420014143 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[True-None]",
-            "value": 315.30852642240694,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00004748710342505586",
-            "extra": "mean: 3.1714968553065317 msec\nrounds: 311"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[True-backward]",
-            "value": 146.44475868935604,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00008917975332535928",
-            "extra": "mean: 6.828513420007312 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[reduce-overhead-None]",
-            "value": 316.3249662902712,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000051231007356498885",
-            "extra": "mean: 3.1613059561108554 msec\nrounds: 319"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[reduce-overhead-backward]",
-            "value": 145.41037834752655,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00009498784873451453",
-            "extra": "mean: 6.877088220003316 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[False-None]",
-            "value": 133.68225213929347,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000046147426582544134",
-            "extra": "mean: 7.480424544000243 msec\nrounds: 100"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[False-backward]",
-            "value": 96.40575457599553,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0001489730844007281",
-            "extra": "mean: 10.372824779994971 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[True-None]",
-            "value": 488.48608810219275,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000009099794678309809",
-            "extra": "mean: 2.0471412069995267 msec\nrounds: 100"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[True-backward]",
-            "value": 260.6545247807795,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00007224158349755691",
-            "extra": "mean: 3.8364958400052274 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[reduce-overhead-None]",
-            "value": 488.35871804804475,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000013015439219024552",
-            "extra": "mean: 2.047675126998797 msec\nrounds: 100"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[reduce-overhead-backward]",
-            "value": 257.43879966635984,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005906565310788987",
-            "extra": "mean: 3.8844183599985627 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[False-None]",
-            "value": 40.97899809955381,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0005673524082663159",
-            "extra": "mean: 24.402744000002485 msec\nrounds: 40"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[False-backward]",
-            "value": 29.737066629198594,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0009619449526662827",
-            "extra": "mean: 33.62806467999462 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[True-None]",
-            "value": 92.20840759464966,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00012437735662498874",
-            "extra": "mean: 10.844998043953037 msec\nrounds: 91"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[True-backward]",
-            "value": 56.97272110111285,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0012987628733942052",
-            "extra": "mean: 17.552259759986555 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[reduce-overhead-None]",
-            "value": 92.62970488125632,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0001383761844982592",
-            "extra": "mean: 10.795672956984134 msec\nrounds: 93"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[reduce-overhead-backward]",
-            "value": 59.55615759263474,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00017163836170686303",
-            "extra": "mean: 16.790875039991988 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[False-None]",
-            "value": 185.36813896144903,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00017096251190758217",
-            "extra": "mean: 5.394670333330421 msec\nrounds: 183"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[False-backward]",
-            "value": 85.90336958457112,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00015928525433711864",
-            "extra": "mean: 11.640986900001735 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[True-None]",
-            "value": 329.86618752896624,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000042529411755709605",
-            "extra": "mean: 3.031532293415759 msec\nrounds: 334"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[True-backward]",
-            "value": 108.14506145098291,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000989795530470682",
-            "extra": "mean: 9.246839259999433 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[reduce-overhead-None]",
-            "value": 329.83329510594996,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005040914354983275",
-            "extra": "mean: 3.0318346111140095 msec\nrounds: 324"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[reduce-overhead-backward]",
-            "value": 119.65295703183983,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00007972052618382175",
-            "extra": "mean: 8.357503440001892 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[False-None]",
-            "value": 175.94975420412678,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000745179342574049",
-            "extra": "mean: 5.683440732971173 msec\nrounds: 176"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[False-backward]",
-            "value": 82.68747825395845,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00013745132441100728",
-            "extra": "mean: 12.093729559978783 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[True-None]",
-            "value": 286.25758247783085,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00017237917781044528",
-            "extra": "mean: 3.493357246100004 msec\nrounds: 256"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[True-backward]",
-            "value": 122.36156828325998,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00006890967809931875",
-            "extra": "mean: 8.17250067999339 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[reduce-overhead-None]",
-            "value": 287.03945127589816,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000046767653203452544",
-            "extra": "mean: 3.4838416655096465 msec\nrounds: 287"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[reduce-overhead-backward]",
-            "value": 122.16674578695385,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00008701461371557314",
-            "extra": "mean: 8.185533580012816 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[False-None]",
-            "value": 222.04948899688966,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00019237674699547182",
-            "extra": "mean: 4.503500568803414 msec\nrounds: 218"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[False-backward]",
-            "value": 136.77684917255303,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00011546739066916938",
-            "extra": "mean: 7.311178799991467 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[True-None]",
-            "value": 433.10989280667735,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00018342853094313935",
-            "extra": "mean: 2.3088828415340754 msec\nrounds: 366"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[True-backward]",
-            "value": 121.90910170172069,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0004660594968829587",
-            "extra": "mean: 8.202832979991399 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[reduce-overhead-None]",
-            "value": 448.0521783064007,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000054211599107943804",
-            "extra": "mean: 2.2318829110036145 msec\nrounds: 427"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[reduce-overhead-backward]",
-            "value": 141.60318876538656,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00009731725735307896",
-            "extra": "mean: 7.061987860010959 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[False-None]",
-            "value": 50.751550014476116,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0003196063626643365",
-            "extra": "mean: 19.703831700012415 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[False-backward]",
-            "value": 33.92846334824977,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00030466062771883584",
-            "extra": "mean: 29.47377809999125 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[True-None]",
-            "value": 122.09306193152156,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0008572266872757038",
-            "extra": "mean: 8.190473595959702 msec\nrounds: 99"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[True-backward]",
-            "value": 59.996598000922354,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00019590827729970643",
-            "extra": "mean: 16.667611719994966 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[reduce-overhead-None]",
-            "value": 128.8001504882461,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00011024052924657535",
-            "extra": "mean: 7.763966083962433 msec\nrounds: 131"
-          },
-          {
-            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[reduce-overhead-backward]",
-            "value": 59.94728815769928,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00019636495438876271",
-            "extra": "mean: 16.681321719997868 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-ListStorage-RandomSampler-4000]",
-            "value": 148.44273761552867,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000054747286996738965",
-            "extra": "mean: 6.736604404252037 msec\nrounds: 141"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-10000]",
-            "value": 3228.0936914192625,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000578270253428746",
-            "extra": "mean: 309.78035199478376 usec\nrounds: 1554"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-10000]",
-            "value": 3407.361840587284,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005599498556338449",
-            "extra": "mean: 293.4821855690098 usec\nrounds: 2716"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-4000]",
-            "value": 150.66108546515588,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0005840547510863376",
-            "extra": "mean: 6.637414013795055 msec\nrounds: 145"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-10000]",
-            "value": 3336.9650636573124,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000054625091104844365",
-            "extra": "mean: 299.6734999988284 usec\nrounds: 1862"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-10000]",
-            "value": 3537.430394452124,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005307917804115796",
-            "extra": "mean: 282.69107473275943 usec\nrounds: 1967"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-sampler6-10000]",
-            "value": 808.0887406668274,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005611308213636128",
-            "extra": "mean: 1.2374878521074422 msec\nrounds: 568"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-sampler7-10000]",
-            "value": 811.2703324794126,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000056355317074005505",
-            "extra": "mean: 1.2326347457373301 msec\nrounds: 586"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-ListStorage-None-4000]",
-            "value": 147.1983267979042,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0000549770646550494",
-            "extra": "mean: 6.793555482277656 msec\nrounds: 141"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-10000]",
-            "value": 2644.9587407724043,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000023788451741484548",
-            "extra": "mean: 378.077731264712 usec\nrounds: 1868"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-10000]",
-            "value": 2218.646488898605,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00006206100459032481",
-            "extra": "mean: 450.72525298810734 usec\nrounds: 1672"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-ListStorage-RandomSampler-4000]",
-            "value": 149.42097360445393,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00006067061558654489",
-            "extra": "mean: 6.692500897813666 msec\nrounds: 137"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-10000]",
-            "value": 3072.524890777577,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005077981211166327",
-            "extra": "mean: 325.46522340683975 usec\nrounds: 1034"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-10000]",
-            "value": 3752.798533428807,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005906689374064087",
-            "extra": "mean: 266.46780824824435 usec\nrounds: 1189"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-4000]",
-            "value": 151.9005210917276,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0005660863742165042",
-            "extra": "mean: 6.583255888873046 msec\nrounds: 135"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-10000]",
-            "value": 3878.4968027638593,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000044717727889679695",
-            "extra": "mean: 257.83184848505977 usec\nrounds: 825"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-10000]",
-            "value": 4603.463557292192,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000022561538117774708",
-            "extra": "mean: 217.22774331860055 usec\nrounds: 1048"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-ListStorage-None-4000]",
-            "value": 143.95915815858976,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00005420507253281678",
-            "extra": "mean: 6.946414613639028 msec\nrounds: 132"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-10000]",
-            "value": 2581.498575121688,
-            "unit": "iter/sec",
-            "range": "stddev: 0.00008303426945182132",
-            "extra": "mean: 387.37189694279084 usec\nrounds: 980"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-10000]",
-            "value": 2742.9535464549367,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000021617166398764162",
-            "extra": "mean: 364.5705197204034 usec\nrounds: 1014"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-ListStorage-RandomSampler-400]",
-            "value": 184.6892036972673,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0008641815700062871",
-            "extra": "mean: 5.414501659984126 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-400]",
-            "value": 515.0117902652485,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0012583868226103468",
-            "extra": "mean: 1.941703120010061 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-400]",
-            "value": 788.548994306136,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0011579247507492658",
-            "extra": "mean: 1.2681520200021623 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-400]",
-            "value": 185.0721794266693,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0008737116431968511",
-            "extra": "mean: 5.403297260008912 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-400]",
-            "value": 518.3730806959552,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0013530801198559312",
-            "extra": "mean: 1.9291125199970338 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-400]",
-            "value": 992.2734838928922,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000315031273818525",
-            "extra": "mean: 1.0077866800156698 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-ListStorage-None-400]",
-            "value": 177.78782808383448,
-            "unit": "iter/sec",
-            "range": "stddev: 0.0008691422711223844",
-            "extra": "mean: 5.624682020011278 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-400]",
-            "value": 610.3988698930604,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000505154810463592",
-            "extra": "mean: 1.6382730200257356 msec\nrounds: 50"
-          },
-          {
-            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-400]",
-            "value": 720.3693258799874,
-            "unit": "iter/sec",
-            "range": "stddev: 0.000988168115745288",
-            "extra": "mean: 1.3881768199644284 msec\nrounds: 50"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
             "name": "pytorch",
             "username": "pytorch"
           },
@@ -834079,6 +833012,2835 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.2926063786734465",
             "extra": "mean: 8.21786942539984 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Shashank Ramireddy",
+            "username": "sramireddy2",
+            "email": "68607062+sramireddy2@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "90da634549daaf56f033a8d498566d85c2ffa957",
+          "message": "[BugFix] Update replay priorities when the Trainer has an optimization stepper (#4716)",
+          "timestamp": "2026-12-01T01:55:27Z",
+          "url": "https://github.com/pytorch/rl/commit/90da634549daaf56f033a8d498566d85c2ffa957"
+        },
+        "date": 1796111814488,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_split_trajectories_many_short",
+            "value": 19.319857676686794,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000345156539018315",
+            "extra": "mean: 51.76021566694544 msec\nrounds: 6"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[parallel-uniform]",
+            "value": 4.534511273377887,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019772935672664753",
+            "extra": "mean: 220.53093259928573 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[parallel-slow-reset]",
+            "value": 1.6063418721517084,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013362529864236175",
+            "extra": "mean: 622.5324865998118 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-queue-uniform]",
+            "value": 0.08191564604591949,
+            "unit": "iter/sec",
+            "range": "stddev: 0.2093109936765358",
+            "extra": "mean: 12.207680074200107 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-queue-slow-reset]",
+            "value": 0.08097375985776697,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06549281968195485",
+            "extra": "mean: 12.349679720399944 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-uniform]",
+            "value": 1.1568228664190896,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08503955975354227",
+            "extra": "mean: 864.4365780004591 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-slow-reset]",
+            "value": 1.1358755712833788,
+            "unit": "iter/sec",
+            "range": "stddev: 0.059356739323124914",
+            "extra": "mean: 880.3781199996592 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-integrated-uniform]",
+            "value": 1.0614179714409988,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04876896288298462",
+            "extra": "mean: 942.1359227999346 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-integrated-slow-reset]",
+            "value": 1.0496236135585528,
+            "unit": "iter/sec",
+            "range": "stddev: 0.07028732378888036",
+            "extra": "mean: 952.7224683995883 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-grouped-uniform]",
+            "value": 1.1905024722352908,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06911802712378073",
+            "extra": "mean: 839.9814560001687 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-grouped-slow-reset]",
+            "value": 1.1707408226023668,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08291457801017003",
+            "extra": "mean: 854.1600161999668 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-uniform]",
+            "value": 0.8669665713378861,
+            "unit": "iter/sec",
+            "range": "stddev: 0.284606010208948",
+            "extra": "mean: 1.1534470106002117 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-slow-reset]",
+            "value": 0.8447487157157465,
+            "unit": "iter/sec",
+            "range": "stddev: 0.3564579247006028",
+            "extra": "mean: 1.1837839838000945 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-integrated-uniform]",
+            "value": 1.2971305346051853,
+            "unit": "iter/sec",
+            "range": "stddev: 0.6866865924774582",
+            "extra": "mean: 770.932433800408 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-integrated-slow-reset]",
+            "value": 2.5289302770311872,
+            "unit": "iter/sec",
+            "range": "stddev: 0.14471966235676137",
+            "extra": "mean: 395.4241083996749 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-chunked-uniform]",
+            "value": 2.8031778142299775,
+            "unit": "iter/sec",
+            "range": "stddev: 0.14280016660755857",
+            "extra": "mean: 356.7379832002189 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-chunked-slow-reset]",
+            "value": 1.9026660858126763,
+            "unit": "iter/sec",
+            "range": "stddev: 0.36816508247126023",
+            "extra": "mean: 525.5782964002719 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-static-uniform]",
+            "value": 1.0267941668824063,
+            "unit": "iter/sec",
+            "range": "stddev: 0.07291045509038827",
+            "extra": "mean: 973.905026200373 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-shm-static-slow-reset]",
+            "value": 1.014412607146096,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06296742165116086",
+            "extra": "mean: 985.7921648010233 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-static-uniform]",
+            "value": 0.5993846452783546,
+            "unit": "iter/sec",
+            "range": "stddev: 1.1968490530827696",
+            "extra": "mean: 1.6683777401998667 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_collection_pixels[async-process-slots-static-slow-reset]",
+            "value": 0.8602565239740584,
+            "unit": "iter/sec",
+            "range": "stddev: 0.2878087384005066",
+            "extra": "mean: 1.162443959599841 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_single_with_rb",
+            "value": 8.14455900857962,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006950933643331171",
+            "extra": "mean: 122.78135611106539 msec\nrounds: 9"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_sync_with_rb",
+            "value": 16.14165320842669,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015098272116771238",
+            "extra": "mean: 61.95152300000807 msec\nrounds: 17"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_sync_payload_with_rb",
+            "value": 45.75731281649859,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002142244189638816",
+            "extra": "mean: 21.854430219937058 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_single_with_rb_pixels",
+            "value": 5.962672596276927,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004203192326251616",
+            "extra": "mean: 167.71002999970128 msec\nrounds: 6"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_single",
+            "value": 9.579304716822586,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019168849227931724",
+            "extra": "mean: 104.39170999998169 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_sync",
+            "value": 16.50479578494514,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010636095639621837",
+            "extra": "mean: 60.58845035284535 msec\nrounds: 17"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_sync_preempt",
+            "value": 16.317159352287796,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020291273543328937",
+            "extra": "mean: 61.285177058701215 msec\nrounds: 17"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async",
+            "value": 17.25676501357626,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007414026398151998",
+            "extra": "mean: 57.94828864003648 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_weight_update",
+            "value": 37.43892934234046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003794599408306699",
+            "extra": "mean: 26.710165530002996 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_multiprocess_weight_update",
+            "value": 56.15537141833932,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007071379666656616",
+            "extra": "mean: 17.80773548001889 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_parallel_env_compact_obs[256KiB]",
+            "value": 20.420902220091293,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010880660076888295",
+            "extra": "mean: 48.96943284984445 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_parallel_env_compact_obs[1MiB]",
+            "value": 7.47715268700322,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002819973301290737",
+            "extra": "mean: 133.7407489000725 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_compiled_policy_large_observation",
+            "value": 11.696458697120834,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009358308533991624",
+            "extra": "mean: 85.49596299999394 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_single_pixels",
+            "value": 8.252957633727691,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003041918398075249",
+            "extra": "mean: 121.16868211139969 msec\nrounds: 9"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_sync_pixels",
+            "value": 13.441842336719619,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0029431332739304466",
+            "extra": "mean: 74.39456400022338 msec\nrounds: 14"
+          },
+          {
+            "name": "benchmarks/test_collectors_benchmark.py::test_async_pixels",
+            "value": 14.298531605848737,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04689336861897522",
+            "extra": "mean: 69.93725143013674 msec\nrounds: 372"
+          },
+          {
+            "name": "benchmarks/test_compressed_storage_benchmark.py::TestCompressedStorageBenchmark::test_tensor_to_bytestream_speed[pickle]",
+            "value": 11987.114336219262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000011352146120834006",
+            "extra": "mean: 83.4229133010339 usec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_compressed_storage_benchmark.py::TestCompressedStorageBenchmark::test_tensor_to_bytestream_speed[torch.save]",
+            "value": 7101.086936551352,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012834490203874634",
+            "extra": "mean: 140.823511799681 usec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_compressed_storage_benchmark.py::TestCompressedStorageBenchmark::test_tensor_to_bytestream_speed[untyped_storage]",
+            "value": 9.017240059472469,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005572235341102157",
+            "extra": "mean: 110.89867779992346 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_compressed_storage_benchmark.py::TestCompressedStorageBenchmark::test_tensor_to_bytestream_speed[numpy]",
+            "value": 374066.1866892917,
+            "unit": "iter/sec",
+            "range": "stddev: 4.9757628975613895e-9",
+            "extra": "mean: 2.6733236939980998 usec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_compressed_storage_benchmark.py::TestCompressedStorageBenchmark::test_tensor_to_bytestream_speed[safetensors]",
+            "value": 23288.633617480413,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000024881744629445375",
+            "extra": "mean: 42.93940195999312 usec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_dreamer_v3_benchmark.py::test_dreamer_v3_async_training[thread-ratio2]",
+            "value": 0.09865566909919686,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1430227367104478",
+            "extra": "mean: 10.13626494179989 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_dreamer_v3_benchmark.py::test_dreamer_v3_async_training[thread-ratio16]",
+            "value": 0.05772777786687785,
+            "unit": "iter/sec",
+            "range": "stddev: 0.14971712062774073",
+            "extra": "mean: 17.322683064399826 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_dreamer_v3_benchmark.py::test_dreamer_v3_async_training[process-ratio2]",
+            "value": 0.2244572104326237,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05470912847932539",
+            "extra": "mean: 4.455192141400039 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_dreamer_v3_benchmark.py::test_dreamer_v3_async_training[process-ratio16]",
+            "value": 0.12211059475500093,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08720126857352634",
+            "extra": "mean: 8.189297595400058 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_controller_deployment[False-1]",
+            "value": 83.38207502201273,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000853639360528619",
+            "extra": "mean: 11.992985299730208 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_controller_deployment[False-5]",
+            "value": 25.83643307665006,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009054526521170989",
+            "extra": "mean: 38.70503319994896 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_controller_deployment[True-1]",
+            "value": 47.086982210289776,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0034164412281966726",
+            "extra": "mean: 21.23729219965753 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_controller_deployment[True-5]",
+            "value": 11.456678877930969,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032566863978817397",
+            "extra": "mean: 87.28533029989194 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_simple",
+            "value": 1.4927479232326542,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007457142092739746",
+            "extra": "mean: 669.9054705997696 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_transformed",
+            "value": 1.0622885092190708,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09776073395261983",
+            "extra": "mean: 941.3638492005703 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_serial",
+            "value": 0.5109364863543528,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01230549407150478",
+            "extra": "mean: 1.957190427200112 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_parallel",
+            "value": 0.5489005861084453,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1925678987585234",
+            "extra": "mean: 1.8218235238000489 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-True-True]",
+            "value": 29065.44529049486,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006904191145218645",
+            "extra": "mean: 34.40511542161116 usec\nrounds: 15335"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-True-False]",
+            "value": 56280.854034358854,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000015257283579373977",
+            "extra": "mean: 17.768031725131795 usec\nrounds: 30854"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-False-True]",
+            "value": 50444.494164583724,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000013387992683570753",
+            "extra": "mean: 19.823769007125538 usec\nrounds: 26533"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-True-False-False]",
+            "value": 93065.73654668698,
+            "unit": "iter/sec",
+            "range": "stddev: 9.502912354742827e-7",
+            "extra": "mean: 10.745093061164825 usec\nrounds: 45723"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-True-True]",
+            "value": 27617.93017633558,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000014465380017265892",
+            "extra": "mean: 36.208361510626524 usec\nrounds: 18215"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-True-False]",
+            "value": 51951.326081108884,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012344833210357642",
+            "extra": "mean: 19.24878680553317 usec\nrounds: 30230"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-False-True]",
+            "value": 44658.21496019063,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000017228330253812964",
+            "extra": "mean: 22.392296711622336 usec\nrounds: 25458"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-True-False-False-False]",
+            "value": 85460.29620974771,
+            "unit": "iter/sec",
+            "range": "stddev: 9.765232404232811e-7",
+            "extra": "mean: 11.701340205347178 usec\nrounds: 42663"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-True-True]",
+            "value": 26737.667336024166,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000023108602955252937",
+            "extra": "mean: 37.400420441789294 usec\nrounds: 17434"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-True-False]",
+            "value": 47357.208579138736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012271631597897675",
+            "extra": "mean: 21.116109458371007 usec\nrounds: 28686"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-False-True]",
+            "value": 46098.12962219149,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001248629534254842",
+            "extra": "mean: 21.692854096158456 usec\nrounds: 26428"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-True-False-False]",
+            "value": 84392.73049629046,
+            "unit": "iter/sec",
+            "range": "stddev: 8.512282887650659e-7",
+            "extra": "mean: 11.849361836253841 usec\nrounds: 40800"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-True-True]",
+            "value": 25432.518860070442,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001843840374124866",
+            "extra": "mean: 39.31973885488865 usec\nrounds: 17373"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-True-False]",
+            "value": 45373.264701639004,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001831213357218988",
+            "extra": "mean: 22.039410357083636 usec\nrounds: 27218"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-False-True]",
+            "value": 42967.790792796535,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000013591320681790644",
+            "extra": "mean: 23.273246809972086 usec\nrounds: 24120"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[True-False-False-False-False]",
+            "value": 72976.75662642335,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012353794551020128",
+            "extra": "mean: 13.702993202604473 usec\nrounds: 39447"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-True-True]",
+            "value": 25854.231231937996,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000019813460653815266",
+            "extra": "mean: 38.678388501634885 usec\nrounds: 17467"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-True-False]",
+            "value": 48024.94235418718,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000013145259424811534",
+            "extra": "mean: 20.822513281222342 usec\nrounds: 28694"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-False-True]",
+            "value": 38531.412589824045,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000014070927571231714",
+            "extra": "mean: 25.952850746616416 usec\nrounds: 22533"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-True-False-False]",
+            "value": 72065.09005094742,
+            "unit": "iter/sec",
+            "range": "stddev: 9.037813050678797e-7",
+            "extra": "mean: 13.876344278388274 usec\nrounds: 33145"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-True-True]",
+            "value": 25367.952754923797,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001661391137169734",
+            "extra": "mean: 39.41981482151352 usec\nrounds: 18199"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-True-False]",
+            "value": 45994.0646419497,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000010748071941833484",
+            "extra": "mean: 21.74193578638258 usec\nrounds: 28744"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-False-True]",
+            "value": 36988.29961691933,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012597329603786666",
+            "extra": "mean: 27.03557639461145 usec\nrounds: 23196"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-True-False-False-False]",
+            "value": 66296.71587818142,
+            "unit": "iter/sec",
+            "range": "stddev: 9.68583093388711e-7",
+            "extra": "mean: 15.083703419600381 usec\nrounds: 36037"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-True-True]",
+            "value": 24639.43048239574,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001779866402800257",
+            "extra": "mean: 40.58535365557557 usec\nrounds: 16935"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-True-False]",
+            "value": 41538.03241770429,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000011265342213362095",
+            "extra": "mean: 24.074322778316798 usec\nrounds: 27579"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-False-True]",
+            "value": 36569.80787716313,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012620241693449157",
+            "extra": "mean: 27.34496181546727 usec\nrounds: 23703"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-True-False-False]",
+            "value": 63746.86365499687,
+            "unit": "iter/sec",
+            "range": "stddev: 7.732365424213336e-7",
+            "extra": "mean: 15.687046274340334 usec\nrounds: 36887"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-True-True]",
+            "value": 23501.21311960366,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000016630615258136648",
+            "extra": "mean: 42.55099491718769 usec\nrounds: 15131"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-True-False]",
+            "value": 39328.370168842506,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000017041477529731823",
+            "extra": "mean: 25.426937239119045 usec\nrounds: 25780"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-False-True]",
+            "value": 35271.87592066191,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001795103134777955",
+            "extra": "mean: 28.351199756126668 usec\nrounds: 18342"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_step_mdp_speed[False-False-False-False-False]",
+            "value": 60091.188488380736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000012091500219769143",
+            "extra": "mean: 16.64137496953252 usec\nrounds: 32840"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_cat_frames_functional[4-same]",
+            "value": 3472.6832254218634,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029486333532508156",
+            "extra": "mean: 287.96176762667994 usec\nrounds: 43"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_cat_frames_functional[4-constant]",
+            "value": 4718.733901120823,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00000972490709044161",
+            "extra": "mean: 211.92125280946098 usec\nrounds: 3299"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_cat_frames_functional[16-same]",
+            "value": 3504.018135062031,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012227700148404567",
+            "extra": "mean: 285.38665082630837 usec\nrounds: 2712"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_cat_frames_functional[16-constant]",
+            "value": 4675.12695438917,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000007438238425050638",
+            "extra": "mean: 213.89793469911348 usec\nrounds: 3722"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_dispatch[queue]",
+            "value": 0.1961055934045814,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025671594520152104",
+            "extra": "mean: 5.099293613400005 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_dispatch[shm]",
+            "value": 2.7056389234850657,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007845743957793793",
+            "extra": "mean: 369.5984676003718 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_per_env_dispatch[queue]",
+            "value": 0.18768931464547017,
+            "unit": "iter/sec",
+            "range": "stddev: 0.11721725936456383",
+            "extra": "mean: 5.327953814999637 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_per_env_dispatch[shm]",
+            "value": 1.9728388877407987,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014398273322797358",
+            "extra": "mean: 506.88376340003737 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_rollout[queue]",
+            "value": 0.22562213404288195,
+            "unit": "iter/sec",
+            "range": "stddev: 0.052972709457280255",
+            "extra": "mean: 4.432189262999964 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_rollout[shm]",
+            "value": 2.51251366854356,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009347622736770691",
+            "extra": "mean: 398.0077850002999 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_fast_step_slow_reset[shm]",
+            "value": 1.4762110349881359,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06849639545486366",
+            "extra": "mean: 677.4099205998937 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_async_env_pool_multi_env_workers[16-processes-of-4]",
+            "value": 2.4055684448618,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005308128548621801",
+            "extra": "mean: 415.70216059990344 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_last_action_reset",
+            "value": 5144.603170723245,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010001209586282742",
+            "extra": "mean: 194.3784519068002 usec\nrounds: 3233"
+          },
+          {
+            "name": "benchmarks/test_envs_benchmark.py::test_last_action_step",
+            "value": 3245.2183651822456,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000007643121499824427",
+            "extra": "mean: 308.1456738717309 usec\nrounds: 2812"
+          },
+          {
+            "name": "benchmarks/test_flow_benchmark.py::TestFlow::test_sampling[False-device0]",
+            "value": 372.1439097110503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000028912212859226044",
+            "extra": "mean: 2.6871325148823373 msec\nrounds: 336"
+          },
+          {
+            "name": "benchmarks/test_flow_benchmark.py::TestFlow::test_sampling[True-device0]",
+            "value": 877.042877503363,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000021819055382877265",
+            "extra": "mean: 1.1401951097837466 msec\nrounds: 747"
+          },
+          {
+            "name": "benchmarks/test_flow_benchmark.py::TestFlow::test_fql_update[False-device0]",
+            "value": 53.538053885539156,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002192216871408976",
+            "extra": "mean: 18.678303140004573 msec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_flow_benchmark.py::TestFlow::test_fql_update[True-device0]",
+            "value": 81.5552357391262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.044395841778742645",
+            "extra": "mean: 12.261628464893874 msec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-single-True]",
+            "value": 2.323012081319362,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015978115462955448",
+            "extra": "mean: 430.4755916000431 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-single-False]",
+            "value": 2.6879425143939404,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0035914479692413888",
+            "extra": "mean: 372.03176580042054 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-serial-no-buffers-True]",
+            "value": 0.9273613363313167,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1509274259922478",
+            "extra": "mean: 1.0783283288001257 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-serial-no-buffers-False]",
+            "value": 1.013740531526686,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1484012998825825",
+            "extra": "mean: 986.4457116003905 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-serial-buffers-True]",
+            "value": 0.7652074493779507,
+            "unit": "iter/sec",
+            "range": "stddev: 0.15137469583677537",
+            "extra": "mean: 1.3068351605998032 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-serial-buffers-False]",
+            "value": 0.8254330501891409,
+            "unit": "iter/sec",
+            "range": "stddev: 0.15151265836393676",
+            "extra": "mean: 1.2114852922000865 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-parallel-no-buffers-True]",
+            "value": 0.22810447676774442,
+            "unit": "iter/sec",
+            "range": "stddev: 0.13756602774107068",
+            "extra": "mean: 4.383956045800005 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-parallel-no-buffers-False]",
+            "value": 0.22407269213262906,
+            "unit": "iter/sec",
+            "range": "stddev: 0.12260991055958956",
+            "extra": "mean: 4.462837441200099 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-parallel-buffers-True]",
+            "value": 0.6414994922742674,
+            "unit": "iter/sec",
+            "range": "stddev: 0.24089825952859129",
+            "extra": "mean: 1.5588476873999753 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_non_tensor_env_benchmark.py::test_non_tensor_env_rollout_speed[1000-parallel-buffers-False]",
+            "value": 0.6921317011689816,
+            "unit": "iter/sec",
+            "range": "stddev: 0.15806174843968002",
+            "extra": "mean: 1.4448117291998641 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[generalized_advantage_estimate-True-True]",
+            "value": 46.53212524404609,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010511861329825905",
+            "extra": "mean: 21.490529279617476 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_generalized_advantage_estimate-True-True]",
+            "value": 823.6118041427983,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011528163024602826",
+            "extra": "mean: 1.2141642397182295 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td0_return_estimate-False-False]",
+            "value": 11320.33614086534,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000005195300444746265",
+            "extra": "mean: 88.33659951051231 usec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td1_return_estimate-False-False]",
+            "value": 19.390043650774007,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006001053699473389",
+            "extra": "mean: 51.57285965986375 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_td1_return_estimate-False-False]",
+            "value": 820.2273982727738,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00036625660870626467",
+            "extra": "mean: 1.219174099896918 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[td_lambda_return_estimate-True-False]",
+            "value": 11.997731454547086,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007348243926554735",
+            "extra": "mean: 83.3490900999459 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_values[vec_td_lambda_return_estimate-True-False]",
+            "value": 848.2149104603627,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013329269470524995",
+            "extra": "mean: 1.178946500076563 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[generalized_advantage_estimate-False-1-512]",
+            "value": 46.98437121242269,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012544984330850031",
+            "extra": "mean: 21.28367314907472 msec\nrounds: 47"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-True-1-512]",
+            "value": 1283.8811940547123,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013136158258816687",
+            "extra": "mean: 778.8882683465689 usec\nrounds: 205"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-False-1-512]",
+            "value": 1328.7880047602637,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012502927214309779",
+            "extra": "mean: 752.5654930790992 usec\nrounds: 870"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-True-32-512]",
+            "value": 648.9229104555197,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013066112551186451",
+            "extra": "mean: 1.5410150942244238 msec\nrounds: 584"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_gae_speed[vec_generalized_advantage_estimate-False-32-512]",
+            "value": 1295.3150668914618,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001652273119004742",
+            "extra": "mean: 772.012945390832 usec\nrounds: 917"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_value_transform_speed[False-symlog]",
+            "value": 100.95611243706774,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005360104248902735",
+            "extra": "mean: 9.905294249749984 msec\nrounds: 56"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_value_transform_speed[False-signed-hyperbolic]",
+            "value": 27.216374807153723,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002822151195864124",
+            "extra": "mean: 36.74258629540749 msec\nrounds: 44"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_value_transform_speed[True-symlog]",
+            "value": 157.67094966375464,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00024698472136265316",
+            "extra": "mean: 6.342322426119563 msec\nrounds: 122"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_value_transform_speed[True-signed-hyperbolic]",
+            "value": 812.7974574209164,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001107997736507728",
+            "extra": "mean: 1.2303188092801065 msec\nrounds: 320"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dreamer_v3_value_speed[False]",
+            "value": 422.29710961358677,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005057681334428378",
+            "extra": "mean: 2.3680010524226103 msec\nrounds: 421"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dreamer_v3_value_speed[True]",
+            "value": 916.1103476420516,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000023402558499907763",
+            "extra": "mean: 1.0915715585724683 msec\nrounds: 700"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dreamer_v3_image_reconstruction_speed",
+            "value": 245.50112840359566,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007619222799197392",
+            "extra": "mean: 4.073301033289075 msec\nrounds: 60"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[False-None]",
+            "value": 752.303489935221,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000015879895395236656",
+            "extra": "mean: 1.3292507789457517 msec\nrounds: 552"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[False-backward]",
+            "value": 520.8906802013787,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002336004944585078",
+            "extra": "mean: 1.9197886197798653 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[True-None]",
+            "value": 1984.796147934483,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009424701440295972",
+            "extra": "mean: 503.8300789935881 usec\nrounds: 1785"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[True-backward]",
+            "value": 892.0207459184652,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000347069557176759",
+            "extra": "mean: 1.1210501600726275 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_dqn_speed[reduce-overhead-None]",
+            "value": 1789.2954635821445,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014384722971258401",
+            "extra": "mean: 558.8791903591003 usec\nrounds: 1628"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[False-None]",
+            "value": 393.6867053668907,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006806060905262463",
+            "extra": "mean: 2.5400908549046997 msec\nrounds: 379"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[False-backward]",
+            "value": 254.71742010926243,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010789784250714374",
+            "extra": "mean: 3.9259191600285703 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[True-None]",
+            "value": 897.9152548244685,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003188339517275049",
+            "extra": "mean: 1.113690846243043 msec\nrounds: 891"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[True-backward]",
+            "value": 464.6238383210778,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006597820180712423",
+            "extra": "mean: 2.152278719950118 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ddpg_speed[reduce-overhead-None]",
+            "value": 904.3502384547648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000032496005057692047",
+            "extra": "mean: 1.1057662811132432 msec\nrounds: 868"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[False-None]",
+            "value": 120.60917766022709,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00014818675096754682",
+            "extra": "mean: 8.291242999907848 msec\nrounds: 113"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[False-backward]",
+            "value": 82.37572337543381,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00038002545778520783",
+            "extra": "mean: 12.13949885990587 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[True-None]",
+            "value": 687.8758461775376,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003691455532604912",
+            "extra": "mean: 1.4537507103308067 msec\nrounds: 656"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[True-backward]",
+            "value": 326.7791607305317,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029215699618049167",
+            "extra": "mean: 3.0601706601009937 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_sac_speed[reduce-overhead-None]",
+            "value": 98.90575494745659,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004233497360150284",
+            "extra": "mean: 10.110635124632003 msec\nrounds: 345"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_tqc_speed[False-None]",
+            "value": 115.55599105758223,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010428689347686095",
+            "extra": "mean: 8.653813539634601 msec\nrounds: 113"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_tqc_speed[False-backward]",
+            "value": 79.41512223547366,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00015052687731529013",
+            "extra": "mean: 12.592060200258857 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_tqc_speed[True-None]",
+            "value": 671.4811651280569,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029847595723441918",
+            "extra": "mean: 1.4892450480115726 msec\nrounds: 667"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_tqc_speed[True-backward]",
+            "value": 318.010736498453,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029085395140882122",
+            "extra": "mean: 3.1445479200192494 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_tqc_speed[reduce-overhead-None]",
+            "value": 98.6757519597786,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0042775732210714795",
+            "extra": "mean: 10.134201970992953 msec\nrounds: 344"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[False-None]",
+            "value": 109.36692899990044,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003507704314788588",
+            "extra": "mean: 9.143531862368654 msec\nrounds: 109"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[False-backward]",
+            "value": 74.82640311949925,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00027251730198812467",
+            "extra": "mean: 13.36426659989229 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[True-None]",
+            "value": 436.83405866724195,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00012872981597430007",
+            "extra": "mean: 2.289198793360912 msec\nrounds: 450"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[True-backward]",
+            "value": 267.8884451501981,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006741294505065957",
+            "extra": "mean: 3.7328970999078592 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_redq_deprec_speed[reduce-overhead-None]",
+            "value": 107.68653087136073,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00304619782003876",
+            "extra": "mean: 9.286212415873731 msec\nrounds: 243"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[False-None]",
+            "value": 122.9847295153947,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010227626863020212",
+            "extra": "mean: 8.131090778020734 msec\nrounds: 100"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[False-backward]",
+            "value": 87.29314978026083,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00030789397975418604",
+            "extra": "mean: 11.45565262013406 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[True-None]",
+            "value": 701.6858433294194,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004222818906697546",
+            "extra": "mean: 1.4251391979851178 msec\nrounds: 100"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[True-backward]",
+            "value": 367.515261371741,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008729394917733087",
+            "extra": "mean: 2.7209754399518715 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_td3_speed[reduce-overhead-None]",
+            "value": 43.38145457657456,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012595529605223971",
+            "extra": "mean: 23.05132480596876 msec\nrounds: 100"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[False-None]",
+            "value": 61.37828274134599,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022974882912703054",
+            "extra": "mean: 16.29240759657771 msec\nrounds: 62"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[False-backward]",
+            "value": 43.25705946364961,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00041900684384270755",
+            "extra": "mean: 23.11761392011249 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[True-None]",
+            "value": 402.23649530117933,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007598377791459928",
+            "extra": "mean: 2.4860996246778604 msec\nrounds: 413"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[True-backward]",
+            "value": 223.80248761289565,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003742346006414632",
+            "extra": "mean: 4.468225579912541 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_cql_speed[reduce-overhead-None]",
+            "value": 90.11703080647408,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0038888704043046913",
+            "extra": "mean: 11.096681626667166 msec\nrounds: 217"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[False-None]",
+            "value": 297.15624169062306,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010372241353376967",
+            "extra": "mean: 3.3652330313193475 msec\nrounds: 287"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[False-backward]",
+            "value": 150.60307283957198,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000044169543691699555",
+            "extra": "mean: 6.639970759861171 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[True-None]",
+            "value": 1009.6038179924784,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003090738392029865",
+            "extra": "mean: 990.4875379615986 usec\nrounds: 1000"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[True-backward]",
+            "value": 417.593187607436,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006190052105065129",
+            "extra": "mean: 2.394675080140587 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_a2c_speed[reduce-overhead-None]",
+            "value": 1066.4696408389073,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00040292804890704393",
+            "extra": "mean: 937.6731992233545 usec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[False-None]",
+            "value": 247.50121085490835,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009516323943736872",
+            "extra": "mean: 4.040384273458065 msec\nrounds: 234"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[False-backward]",
+            "value": 132.60771592997585,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010897202444698553",
+            "extra": "mean: 7.541039320276468 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[True-None]",
+            "value": 961.9861058630745,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000024933407890295812",
+            "extra": "mean: 1.0395160531999785 msec\nrounds: 940"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[True-backward]",
+            "value": 380.8017343141045,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002543800105388539",
+            "extra": "mean: 2.6260384601482656 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_speed[reduce-overhead-None]",
+            "value": 1283.693788513807,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000027605051678337998",
+            "extra": "mean: 779.0019776895138 usec\nrounds: 1162"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_telemetry_overhead[minimal]",
+            "value": 9034.685441867628,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000007234445873104235",
+            "extra": "mean: 110.68453975894954 usec\nrounds: 20"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_ppo_telemetry_overhead[standard]",
+            "value": 2282.7207130749766,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019098040494545934",
+            "extra": "mean: 438.07373993331566 usec\nrounds: 20"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[False-None]",
+            "value": 390.1118974689266,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005647764152456398",
+            "extra": "mean: 2.5633670915654467 msec\nrounds: 382"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[False-backward]",
+            "value": 193.41269547971973,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004610219427689186",
+            "extra": "mean: 5.170291420217836 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[True-None]",
+            "value": 1065.8589607410897,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003829619879225119",
+            "extra": "mean: 938.2104357453653 usec\nrounds: 1065"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[True-backward]",
+            "value": 388.88045494616347,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003076095838861562",
+            "extra": "mean: 2.5714843399327947 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_reinforce_speed[reduce-overhead-None]",
+            "value": 498.94099773500955,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00036099028905039283",
+            "extra": "mean: 2.0042449999891687 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[False-None]",
+            "value": 108.6148618002026,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002132043022414187",
+            "extra": "mean: 9.206843183573747 msec\nrounds: 109"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[False-backward]",
+            "value": 70.4677439408608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00025591370255599746",
+            "extra": "mean: 14.190889960082131 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[True-None]",
+            "value": 599.8553116753138,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004639471389030277",
+            "extra": "mean: 1.6670686756230213 msec\nrounds: 592"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[True-backward]",
+            "value": 244.87766730825294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008319071271002936",
+            "extra": "mean: 4.083671700209379 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_iql_speed[reduce-overhead-None]",
+            "value": 99.95542047980975,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004085794692183088",
+            "extra": "mean: 10.004459940238984 msec\nrounds: 318"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_transitive_q_speed[False-None]",
+            "value": 215.8694108059737,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022663808269953362",
+            "extra": "mean: 4.632430302498084 msec\nrounds: 205"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_transitive_q_speed[False-backward]",
+            "value": 138.8408514933247,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001956779985288736",
+            "extra": "mean: 7.202491120187915 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_transitive_q_speed[True-None]",
+            "value": 1133.0636659850327,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000025572535250444534",
+            "extra": "mean: 882.5629397714794 usec\nrounds: 1113"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_transitive_q_speed[True-backward]",
+            "value": 540.7088676187961,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000032632575394210457",
+            "extra": "mean: 1.8494240799191175 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_objectives_benchmarks.py::test_transitive_q_speed[reduce-overhead-None]",
+            "value": 1672.3664960162491,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012511776873341",
+            "extra": "mean: 597.9550549368838 usec\nrounds: 1184"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_routed_streaming_replay_buffer[write]",
+            "value": 148.23459065074297,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004623609749674046",
+            "extra": "mean: 6.74606376021984 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_routed_streaming_replay_buffer[sample]",
+            "value": 41.40586379412374,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004971397091950151",
+            "extra": "mean: 24.151168659882387 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[hot-32-10000]",
+            "value": 1740.7074289810428,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012320428409769622",
+            "extra": "mean: 574.4790786498622 usec\nrounds: 1639"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[hot-32-1000000]",
+            "value": 1742.4179519554523,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014594598636629047",
+            "extra": "mean: 573.9151154163308 usec\nrounds: 1689"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[hot-256-10000]",
+            "value": 1739.8307103763734,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010606373026635546",
+            "extra": "mean: 574.7685645712463 usec\nrounds: 1679"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[hot-256-1000000]",
+            "value": 1748.3135811333639,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010894512271251397",
+            "extra": "mean: 571.9797699859648 usec\nrounds: 1674"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[write_invalidated-32-10000]",
+            "value": 677.3766612760629,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000152740745872563",
+            "extra": "mean: 1.4762835172327453 msec\nrounds: 667"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[write_invalidated-32-1000000]",
+            "value": 647.4176420373474,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010550766902569332",
+            "extra": "mean: 1.5445980076371064 msec\nrounds: 655"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[write_invalidated-256-10000]",
+            "value": 680.3307638253583,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001641465408885236",
+            "extra": "mean: 1.4698732633773726 msec\nrounds: 672"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_boundary_query_benchmark[write_invalidated-256-1000000]",
+            "value": 675.1916823680257,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000020826748096818847",
+            "extra": "mean: 1.4810608988736498 msec\nrounds: 672"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_multidimensional_boundary_query_benchmark[8]",
+            "value": 1425.0657070364753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00000994311995337145",
+            "extra": "mean: 701.7220294210649 usec\nrounds: 1357"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_sequence_multidimensional_boundary_query_benchmark[64]",
+            "value": 1429.1239508799754,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001060624231511294",
+            "extra": "mean: 699.7293687396782 usec\nrounds: 1139"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[False-32-10000]",
+            "value": 1101.0833903128478,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011447725701194876",
+            "extra": "mean: 908.1964261724744 usec\nrounds: 901"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[False-32-1000000]",
+            "value": 1048.1438218223352,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012472399523665797",
+            "extra": "mean: 954.0675422399278 usec\nrounds: 935"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[False-256-10000]",
+            "value": 1098.5326764382264,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002036240956617751",
+            "extra": "mean: 910.3051929618525 usec\nrounds: 995"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[False-256-1000000]",
+            "value": 1085.721888310176,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010519481839971289",
+            "extra": "mean: 921.0461820534962 usec\nrounds: 934"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[True-32-10000]",
+            "value": 24902.806758011007,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001987073654061728",
+            "extra": "mean: 40.15611612447296 usec\nrounds: 965"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[True-32-1000000]",
+            "value": 24278.105120330576,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000019078375665591564",
+            "extra": "mean: 41.18937598480848 usec\nrounds: 952"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[True-256-10000]",
+            "value": 24415.31945986508,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000001878105729053524",
+            "extra": "mean: 40.957891279851644 usec\nrounds: 984"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_boundary_query_benchmark[True-256-1000000]",
+            "value": 24383.95790107018,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000023117012429583922",
+            "extra": "mean: 41.010569492334604 usec\nrounds: 971"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-contiguous-hot-cache]",
+            "value": 1136.849923276738,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000022306003577806264",
+            "extra": "mean: 879.6235804966273 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-contiguous-write-invalidated]",
+            "value": 528.8281687243805,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011339558736840047",
+            "extra": "mean: 1.8909733995678835 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-contiguous-cold-start]",
+            "value": 536.3488727475683,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002130715659137496",
+            "extra": "mean: 1.8644580995896831 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-fragmented-shuffled-hot-cache]",
+            "value": 1188.4837759530405,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019461943637905234",
+            "extra": "mean: 841.4082044982933 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-fragmented-shuffled-write-invalidated]",
+            "value": 682.2727924866322,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003490677429867575",
+            "extra": "mean: 1.4656894002109766 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-flat-fragmented-shuffled-cold-start]",
+            "value": 571.4173389392889,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020083888780182826",
+            "extra": "mean: 1.750034400174627 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-contiguous-hot-cache]",
+            "value": 1306.005694427034,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001286516759043968",
+            "extra": "mean: 765.6934454935254 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-contiguous-write-invalidated]",
+            "value": 566.3581962246463,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010653439572395501",
+            "extra": "mean: 1.7656670401629526 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-contiguous-cold-start]",
+            "value": 570.668962182884,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000023685646517479537",
+            "extra": "mean: 1.7523293998237932 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-fragmented-shuffled-hot-cache]",
+            "value": 1375.2063847075601,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006754634180616394",
+            "extra": "mean: 727.1635814959154 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-fragmented-shuffled-write-invalidated]",
+            "value": 740.9220746258931,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000040718597985265125",
+            "extra": "mean: 1.3496695998765063 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[1000-batch_time-fragmented-shuffled-cold-start]",
+            "value": 632.4402639528131,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000036613472150031254",
+            "extra": "mean: 1.581177001207834 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-contiguous-hot-cache]",
+            "value": 1140.8614625897806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002046169077847252",
+            "extra": "mean: 876.5306154964492 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-contiguous-write-invalidated]",
+            "value": 529.1046836091734,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009854544246153579",
+            "extra": "mean: 1.889985159796197 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-contiguous-cold-start]",
+            "value": 532.8217107228126,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011989162394806154",
+            "extra": "mean: 1.8768004003504757 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-fragmented-shuffled-hot-cache]",
+            "value": 1191.9325568153743,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019155432078663398",
+            "extra": "mean: 838.9736435019586 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-fragmented-shuffled-write-invalidated]",
+            "value": 69.461913340802,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007161278460293886",
+            "extra": "mean: 14.396378560632002 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-flat-fragmented-shuffled-cold-start]",
+            "value": 27.40743105902293,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00161202029386073",
+            "extra": "mean: 36.48645499997656 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-contiguous-hot-cache]",
+            "value": 1298.857611978667,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000049074949048497475",
+            "extra": "mean: 769.9073330113606 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-contiguous-write-invalidated]",
+            "value": 562.4085410089483,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010822691097824796",
+            "extra": "mean: 1.7780668803607114 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-contiguous-cold-start]",
+            "value": 562.9306982155562,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002184945468646209",
+            "extra": "mean: 1.7764176001946907 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-fragmented-shuffled-hot-cache]",
+            "value": 1370.1690428173952,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000018351160473519216",
+            "extra": "mean: 729.8369535074016 usec\nrounds: 200"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-fragmented-shuffled-write-invalidated]",
+            "value": 73.2022770323608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001443872433999316",
+            "extra": "mean: 13.660777240002062 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_slice_sampler_sample[100000-batch_time-fragmented-shuffled-cold-start]",
+            "value": 26.92318126112139,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016222825138577056",
+            "extra": "mean: 37.14271319950058 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_boundary_kernel_benchmark[False]",
+            "value": 9420.054366992059,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000033229399264839804",
+            "extra": "mean: 106.15649985036261 usec\nrounds: 7046"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_boundary_kernel_benchmark[True]",
+            "value": 12682.516315115327,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000003666828686952366",
+            "extra": "mean: 78.84870597865316 usec\nrounds: 6363"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_buffer_direct_client_identity",
+            "value": 8046736.725644867,
+            "unit": "iter/sec",
+            "range": "stddev: 6.238743738315277e-9",
+            "extra": "mean: 124.27398013567776 nsec\nrounds: 75758"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_buffer_ready_check",
+            "value": 337276.0735842317,
+            "unit": "iter/sec",
+            "range": "stddev: 3.6334557384101104e-7",
+            "extra": "mean: 2.9649301516499627 usec\nrounds: 99801"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rate_limited_replay_ready_check",
+            "value": 108428.33610417818,
+            "unit": "iter/sec",
+            "range": "stddev: 7.589869138446847e-7",
+            "extra": "mean: 9.222681412718517 usec\nrounds: 30732"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_torchrl_buffer_dataset",
+            "value": 160.3520375283329,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00023665616250419962",
+            "extra": "mean: 6.236278724074886 msec\nrounds: 145"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_buffer_dataset_workers[0]",
+            "value": 108.39629981051807,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00016262547626985104",
+            "extra": "mean: 9.225407156407073 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_buffer_dataset_workers[2]",
+            "value": 168.1599409588264,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0024487398871352374",
+            "extra": "mean: 5.946719499888786 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_replay_buffer_dataset_workers[4]",
+            "value": 316.50690480347134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0037621471332022426",
+            "extra": "mean: 3.1594887341270805 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_storage_dataset_fetch[as_dataset]",
+            "value": 1602.9704657050675,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010301032799276917",
+            "extra": "mean: 623.8418120574352 usec\nrounds: 16"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_storage_dataset_fetch[storage]",
+            "value": 58.64520185683811,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001683519532094199",
+            "extra": "mean: 17.051693375378818 msec\nrounds: 16"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-ListStorage-RandomSampler-4000]",
+            "value": 418.27516886444033,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004052704699459344",
+            "extra": "mean: 2.3907706563477404 msec\nrounds: 358"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-10000]",
+            "value": 1058.1964587635011,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010536199012335719",
+            "extra": "mean: 945.0041074305773 usec\nrounds: 875"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-10000]",
+            "value": 1210.7593658445837,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005950341217063753",
+            "extra": "mean: 825.9279491944584 usec\nrounds: 926"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-4000]",
+            "value": 417.8028264003721,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020236006743548472",
+            "extra": "mean: 2.3934735162411753 msec\nrounds: 370"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-10000]",
+            "value": 1149.627867819425,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010075380533171116",
+            "extra": "mean: 869.846693866917 usec\nrounds: 823"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-10000]",
+            "value": 1187.0565200354,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009525411395591765",
+            "extra": "mean: 842.4198705973819 usec\nrounds: 742"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyMemmapStorage-sampler6-10000]",
+            "value": 399.1665188171201,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001450593499316185",
+            "extra": "mean: 2.5052201346029084 msec\nrounds: 357"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-sampler7-10000]",
+            "value": 434.3881645123608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011230282938444091",
+            "extra": "mean: 2.3020885044660195 msec\nrounds: 335"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictReplayBuffer-LazyTensorStorage-sampler8-10000]",
+            "value": 315.0292416106581,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010764911048768738",
+            "extra": "mean: 3.174308501925962 msec\nrounds: 253"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-ListStorage-None-4000]",
+            "value": 397.5388196165812,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006462129108870337",
+            "extra": "mean: 2.515477610373954 msec\nrounds: 367"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-10000]",
+            "value": 972.728804598225,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006036003627597841",
+            "extra": "mean: 1.028035764205666 msec\nrounds: 802"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_sample[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-10000]",
+            "value": 992.9608102550395,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006310717419683896",
+            "extra": "mean: 1.0070890912030581 msec\nrounds: 756"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_checkpoint_dump[10000-LazyTensorStorage]",
+            "value": 47.10796090634639,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00012878485916131653",
+            "extra": "mean: 21.22783454771187 msec\nrounds: 42"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_checkpoint_dump[10000-LazyMemmapStorage]",
+            "value": 45.9859063314826,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010044136798954602",
+            "extra": "mean: 21.74579299996064 msec\nrounds: 42"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_checkpoint_dump[100000-LazyTensorStorage]",
+            "value": 5.067499282998762,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00026019778126056036",
+            "extra": "mean: 197.33599240062176 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_checkpoint_dump[100000-LazyMemmapStorage]",
+            "value": 5.095883912170079,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00028128841774066225",
+            "extra": "mean: 196.23680940057966 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_prompt_group_sampler_cached_sample[1000]",
+            "value": 3172.6900284616086,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002059951660772278",
+            "extra": "mean: 315.18994639538914 usec\nrounds: 3077"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_prompt_group_sampler_cached_sample[100000]",
+            "value": 1862.996455779402,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011760146607491381",
+            "extra": "mean: 536.7696738755419 usec\nrounds: 1702"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestPrioritizedReplayBufferBenchmark::test_sampler_sample_scale[1000000-cuda]",
+            "value": 2055.1103133364,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001325427818413247",
+            "extra": "mean: 486.59188439210095 usec\nrounds: 1236"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestPrioritizedReplayBufferBenchmark::test_sampler_sample_scale[10000000-cuda]",
+            "value": 1016.5917513172792,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016638087916068284",
+            "extra": "mean: 983.6790419597838 usec\nrounds: 763"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestPrioritizedReplayBufferBenchmark::test_sample_mixed_devices[1000000-cuda_storage_cuda_sampler]",
+            "value": 1448.9497728916099,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000032151882772869734",
+            "extra": "mean: 690.1550479588681 usec\nrounds: 1085"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestPrioritizedReplayBufferBenchmark::test_sample_mixed_devices[1000000-memmap_cpu_storage_cuda_sampler]",
+            "value": 528.307923432984,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007185745924315048",
+            "extra": "mean: 1.8928355143756428 msec\nrounds: 449"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestPrioritizedReplayBufferBenchmark::test_sample_mixed_devices[1000000-cuda_storage_cpu_sampler]",
+            "value": 88.16564908990814,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005045907353239834",
+            "extra": "mean: 11.342285916595886 msec\nrounds: 84"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-ListStorage-RandomSampler-4000]",
+            "value": 435.1661874659886,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000662826208750639",
+            "extra": "mean: 2.2979726568902072 msec\nrounds: 306"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-10000]",
+            "value": 1034.0637338448444,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008475600589646081",
+            "extra": "mean: 967.0583807071649 usec\nrounds: 528"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-10000]",
+            "value": 1065.2469584898104,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007901910948918813",
+            "extra": "mean: 938.7494533828004 usec\nrounds: 494"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-4000]",
+            "value": 427.7213303130734,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001801691129095923",
+            "extra": "mean: 2.337970844867717 msec\nrounds: 303"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-10000]",
+            "value": 1172.0798085011133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011187950211666544",
+            "extra": "mean: 853.1842223942298 usec\nrounds: 508"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-10000]",
+            "value": 1176.2790023444459,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010653524074735434",
+            "extra": "mean: 850.1384433513617 usec\nrounds: 494"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-ListStorage-None-4000]",
+            "value": 401.38510024758796,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010405225336400314",
+            "extra": "mean: 2.4913729966138902 msec\nrounds: 292"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-10000]",
+            "value": 979.4908133973266,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008968038780116139",
+            "extra": "mean: 1.0209386206814315 msec\nrounds: 514"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_iterate[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-10000]",
+            "value": 983.8517935447697,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006033675830328594",
+            "extra": "mean: 1.016413251021324 msec\nrounds: 518"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-ListStorage-RandomSampler-400]",
+            "value": 188.91949028538988,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007322533183891733",
+            "extra": "mean: 5.293260099788313 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyMemmapStorage-RandomSampler-400]",
+            "value": 317.64789108262215,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000466945141764756",
+            "extra": "mean: 3.148139899785747 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyTensorStorage-RandomSampler-400]",
+            "value": 599.164807509519,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019387040419002586",
+            "extra": "mean: 1.6689898796903435 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-ListStorage-SamplerWithoutReplacement-400]",
+            "value": 187.72729927782987,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009318343213014299",
+            "extra": "mean: 5.326875759928953 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyMemmapStorage-SamplerWithoutReplacement-400]",
+            "value": 292.5008486099173,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012016578470413243",
+            "extra": "mean: 3.4187935000954894 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictReplayBuffer-LazyTensorStorage-SamplerWithoutReplacement-400]",
+            "value": 590.5075114054366,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018434470373934075",
+            "extra": "mean: 1.6934585601120489 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-ListStorage-None-400]",
+            "value": 33.95568409038855,
+            "unit": "iter/sec",
+            "range": "stddev: 0.16817171737366363",
+            "extra": "mean: 29.450150299962843 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-LazyMemmapStorage-None-400]",
+            "value": 293.2222996666008,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004901083421962308",
+            "extra": "mean: 3.4103818199946545 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_populate[TensorDictPrioritizedReplayBuffer-LazyTensorStorage-None-400]",
+            "value": 518.0121366764811,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022930606622102644",
+            "extra": "mean: 1.9304567001381656 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_generation_stamping",
+            "value": 630.2069908328726,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003073478423115412",
+            "extra": "mean: 1.5867802397406194 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-10000-10000-100-True]",
+            "value": 22.285064449925837,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000716017484552761",
+            "extra": "mean: 44.873103339996305 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-10000-10000-100-False]",
+            "value": 39.48385395247039,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005891450372151907",
+            "extra": "mean: 25.326808300014818 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-100000-10000-100-True]",
+            "value": 21.978696390616044,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001506483975639349",
+            "extra": "mean: 45.49860384016938 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-100000-10000-100-False]",
+            "value": 39.71589712867897,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006750815294336355",
+            "extra": "mean: 25.178834479302168 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-1000000-10000-100-True]",
+            "value": 21.39323844454443,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001433112364864717",
+            "extra": "mean: 46.743741140089696 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::test_rb_extend_sample[ReplayBuffer-LazyTensorStorage-RandomSampler-1000000-10000-100-False]",
+            "value": 37.220509223489046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006907651557528825",
+            "extra": "mean: 26.866908080046414 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestWindowingTransformsBenchmark::test_action_chunk_transform[done_aware]",
+            "value": 1364.0035718386162,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000025520298014959698",
+            "extra": "mean: 733.1359100856638 usec\nrounds: 1011"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestWindowingTransformsBenchmark::test_action_chunk_transform[no_done]",
+            "value": 1379.618443976573,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029824882615600135",
+            "extra": "mean: 724.838091550609 usec\nrounds: 1245"
+          },
+          {
+            "name": "benchmarks/test_replaybuffer_benchmark.py::TestWindowingTransformsBenchmark::test_catframes_offline",
+            "value": 129.9763219573676,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018859906324293063",
+            "extra": "mean: 7.693709015154326 msec\nrounds: 133"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-cudnn-False-0-gru]",
+            "value": 47.2092737365213,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000459909377408544",
+            "extra": "mean: 21.182278837439426 msec\nrounds: 43"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-cudnn-False-0-lstm]",
+            "value": 31.281773112811685,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008072285305017017",
+            "extra": "mean: 31.96749737918285 msec\nrounds: 29"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-cudnn-True-0-gru]",
+            "value": 49.65291506361727,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017913500740021813",
+            "extra": "mean: 20.13980445496021 msec\nrounds: 44"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-cudnn-True-0-lstm]",
+            "value": 33.78205820530863,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00015202509885793832",
+            "extra": "mean: 29.601511960063362 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-scan-False-0-gru]",
+            "value": 23.09629448005689,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008871206555269483",
+            "extra": "mean: 43.296988651728384 msec\nrounds: 23"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-scan-False-0-lstm]",
+            "value": 19.99928988505703,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005105913460380627",
+            "extra": "mean: 50.00177535039256 msec\nrounds: 20"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-scan-True-0-gru]",
+            "value": 107.16823440709484,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017616296480898056",
+            "extra": "mean: 9.331123215124997 msec\nrounds: 79"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-scan-True-0-lstm]",
+            "value": 74.85136060841904,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002119473337715173",
+            "extra": "mean: 13.359810588232957 msec\nrounds: 68"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-triton-False-0-gru]",
+            "value": 20.346180258346138,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007469663657661998",
+            "extra": "mean: 49.149274571564526 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-triton-False-0-lstm]",
+            "value": 2.8089292494602502,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021368659599731236",
+            "extra": "mean: 356.00754280021647 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-triton-True-0-gru]",
+            "value": 22.251764347374298,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017384774723711821",
+            "extra": "mean: 44.94025661915657 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rnn_rollout_with_intermediate_resets[b256-t128-i32-h512-triton-True-0-lstm]",
+            "value": 2.796342457664866,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000953663268856796",
+            "extra": "mean: 357.60999060003087 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[loop-False-1-inference]",
+            "value": 10.667407328682376,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010050334525527973",
+            "extra": "mean: 93.74349072723734 msec\nrounds: 11"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[loop-False-1-train]",
+            "value": 4.164827135407459,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021184756739737777",
+            "extra": "mean: 240.10600379988318 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[loop-True-1-inference]",
+            "value": 18.447246001431477,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001097982113696595",
+            "extra": "mean: 54.208633631405014 msec\nrounds: 19"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[loop-True-1-train]",
+            "value": 6.602792110984793,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016563522639143843",
+            "extra": "mean: 151.45108057186007 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-False-1-inference]",
+            "value": 10.465993239598506,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008573135625545732",
+            "extra": "mean: 95.54754881901317 msec\nrounds: 11"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-False-1-train]",
+            "value": 0.5068986983588788,
+            "unit": "iter/sec",
+            "range": "stddev: 0.37163102992683744",
+            "extra": "mean: 1.9727807612005563 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-1-inference]",
+            "value": 39.04795983712192,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005919022472298609",
+            "extra": "mean: 25.609532589442097 msec\nrounds: 39"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-1-train]",
+            "value": 9.395277430898048,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009099989626349775",
+            "extra": "mean: 106.436452500202 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-2-inference]",
+            "value": 42.87537846757905,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019761827316475353",
+            "extra": "mean: 23.323409279201282 msec\nrounds: 43"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-2-train]",
+            "value": 8.808279904480104,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005869220336923612",
+            "extra": "mean: 113.5295438887422 msec\nrounds: 9"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-4-inference]",
+            "value": 47.662512595415656,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00036922123322058903",
+            "extra": "mean: 20.98084942538643 msec\nrounds: 47"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-4-train]",
+            "value": 9.513810581321488,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019312359657851176",
+            "extra": "mean: 105.11035420058761 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-8-inference]",
+            "value": 51.93837683432258,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000490142531051008",
+            "extra": "mean: 19.25358590219106 msec\nrounds: 51"
+          },
+          {
+            "name": "benchmarks/test_rnn_reset_backends_benchmark.py::test_rssm_rollout_backend[scan-True-8-train]",
+            "value": 10.179544671180668,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001475541307436391",
+            "extra": "mean: 98.23622100024791 msec\nrounds: 11"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_lazystack[50-img_shape0-small]",
+            "value": 4447.911274265648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010324106578474863",
+            "extra": "mean: 224.82462853648096 usec\nrounds: 2522"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_lazystack[100-img_shape1-atari]",
+            "value": 678.9002093251103,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005416184583638817",
+            "extra": "mean: 1.4729705283109173 msec\nrounds: 634"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_lazystack[100-img_shape2-large_img]",
+            "value": 314.2485951302205,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005774961832401173",
+            "extra": "mean: 3.182194019310136 msec\nrounds: 311"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_lazystack[200-img_shape3-large_batch]",
+            "value": 316.8969908283679,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005903485994691761",
+            "extra": "mean: 3.155599544779528 msec\nrounds: 312"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_contiguous[50-img_shape0-small]",
+            "value": 7392.206176829729,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000005465483310107152",
+            "extra": "mean: 135.27761213349527 usec\nrounds: 4744"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_contiguous[100-img_shape1-atari]",
+            "value": 868.2190393216916,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000042986226235243245",
+            "extra": "mean: 1.1517830808931169 msec\nrounds: 816"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_contiguous[100-img_shape2-large_img]",
+            "value": 354.06640675250264,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006558838721444806",
+            "extra": "mean: 2.8243289420535564 msec\nrounds: 345"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_storage_write_contiguous[200-img_shape3-large_batch]",
+            "value": 399.64570858606373,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006643878246118697",
+            "extra": "mean: 2.5022162843634037 msec\nrounds: 394"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_stack_then_write[50-img_shape0-small]",
+            "value": 1909.4625279195907,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000044960704293441956",
+            "extra": "mean: 523.7075802108178 usec\nrounds: 1060"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_stack_then_write[100-img_shape1-atari]",
+            "value": 334.7458308526717,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007046096167502951",
+            "extra": "mean: 2.9873411640490897 msec\nrounds: 341"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_stack_then_write[100-img_shape2-large_img]",
+            "value": 157.49691373811578,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021069670962931884",
+            "extra": "mean: 6.349330766333551 msec\nrounds: 167"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_stack_then_write[200-img_shape3-large_batch]",
+            "value": 166.61202177612418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008190340420553366",
+            "extra": "mean: 6.001967861260909 msec\nrounds: 173"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_lazystack_then_write[50-img_shape0-small]",
+            "value": 4120.8156771845315,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012864908895157618",
+            "extra": "mean: 242.67040274007863 usec\nrounds: 2416"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_lazystack_then_write[100-img_shape1-atari]",
+            "value": 662.9737510578332,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005513451579719857",
+            "extra": "mean: 1.5083553434874484 msec\nrounds: 629"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_lazystack_then_write[100-img_shape2-large_img]",
+            "value": 310.3231456940621,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007176899672934123",
+            "extra": "mean: 3.222447354880415 msec\nrounds: 293"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestStorageWriteBenchmark::test_collector_lazystack_then_write[200-img_shape3-large_batch]",
+            "value": 305.4016728967716,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010669830249036327",
+            "extra": "mean: 3.274376300937974 msec\nrounds: 309"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_without_rb[100-img_shape0-atari]",
+            "value": 26.79826564581867,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002305291381210167",
+            "extra": "mean: 37.31584772001952 msec\nrounds: 25"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_without_rb[200-img_shape1-large_batch]",
+            "value": 11.524223836361815,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015068268682246193",
+            "extra": "mean: 86.77373975024238 msec\nrounds: 12"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_with_rb[100-img_shape0-atari]",
+            "value": 21.007373230847126,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003641973130521221",
+            "extra": "mean: 47.602334142928676 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_with_rb[200-img_shape1-large_batch]",
+            "value": 10.359851933835317,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008509922964009375",
+            "extra": "mean: 96.52647609122637 msec\nrounds: 11"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_without_rb_cuda[100-img_shape0-atari]",
+            "value": 19.208498952710936,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009501449630722364",
+            "extra": "mean: 52.0602886494089 msec\nrounds: 20"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_without_rb_cuda[200-img_shape1-large_batch]",
+            "value": 9.5711836011164,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014455462994285336",
+            "extra": "mean: 104.48028599967074 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_with_rb_cuda[100-img_shape0-atari]",
+            "value": 16.428484802818005,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007063730428636734",
+            "extra": "mean: 60.869886176506576 msec\nrounds: 17"
+          },
+          {
+            "name": "benchmarks/test_storage_write_benchmark.py::TestCollectorIntegrationBenchmark::test_collector_with_rb_cuda[200-img_shape1-large_batch]",
+            "value": 8.20136468069079,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013719056779241566",
+            "extra": "mean: 121.93092722170856 msec\nrounds: 9"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[fp32-64-8]",
+            "value": 22.883453746404292,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00030427324592045775",
+            "extra": "mean: 43.69969721712708 msec\nrounds: 23"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[fp32-64-32]",
+            "value": 22.183258389694288,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009122262910176048",
+            "extra": "mean: 45.07904034803885 msec\nrounds: 23"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[fp32-256-8]",
+            "value": 22.92462845256425,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004231540901049513",
+            "extra": "mean: 43.6212086084276 msec\nrounds: 23"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[fp32-256-32]",
+            "value": 20.80676678709413,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005964942384384191",
+            "extra": "mean: 48.06128747597021 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[autocast_bf16-64-8]",
+            "value": 20.765887167211016,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016316252281516406",
+            "extra": "mean: 48.1559006821044 msec\nrounds: 22"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[autocast_bf16-64-32]",
+            "value": 20.871816116911532,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005253734228186848",
+            "extra": "mean: 47.91149914308335 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[autocast_bf16-256-8]",
+            "value": 21.214486670402025,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008878277439148036",
+            "extra": "mean: 47.13760061869315 msec\nrounds: 21"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_cached_step[autocast_bf16-256-32]",
+            "value": 20.930438656579312,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007701597932460982",
+            "extra": "mean: 47.77730731819412 msec\nrounds: 22"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_window[32-8]",
+            "value": 374.5863880282627,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000052405509522424195",
+            "extra": "mean: 2.6696111550229356 msec\nrounds: 374"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_window[32-32]",
+            "value": 377.9285510558902,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004717970809070723",
+            "extra": "mean: 2.646002788638518 msec\nrounds: 369"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_window[128-8]",
+            "value": 372.01681064770116,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010543058616769098",
+            "extra": "mean: 2.688050570238873 msec\nrounds: 363"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_window[128-32]",
+            "value": 260.08416297807463,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003132574990824105",
+            "extra": "mean: 3.844909234570738 msec\nrounds: 260"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_rollout_storage_is_cache_free[64]",
+            "value": 8.847703818593676,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018508646886235011",
+            "extra": "mean: 113.02367489952303 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_transformer_module_benchmark.py::test_transformer_rollout_storage_is_cache_free[512]",
+            "value": 8.746338659877953,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018196224221042588",
+            "extra": "mean: 114.33355588976862 msec\nrounds: 9"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-224-224-1]",
+            "value": 284.28210494496426,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000808626340823229",
+            "extra": "mean: 3.5176326001722673 msec\nrounds: 30"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-224-224-4]",
+            "value": 71.42125195527967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019979510799089184",
+            "extra": "mean: 14.001434763789197 msec\nrounds: 72"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-224-224-16]",
+            "value": 17.92376363732517,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00042956972891080924",
+            "extra": "mean: 55.791853777716625 msec\nrounds: 18"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-224-224-64]",
+            "value": 4.48498158571649,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004773223233030572",
+            "extra": "mean: 222.96635580059956 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-256-256-1]",
+            "value": 194.0533228638349,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010511028961252385",
+            "extra": "mean: 5.153222759816842 msec\nrounds: 179"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-256-256-4]",
+            "value": 48.77130768035065,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022281913341783006",
+            "extra": "mean: 20.503858673506254 msec\nrounds: 49"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-256-256-16]",
+            "value": 12.16728898100636,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005988520739762322",
+            "extra": "mean: 82.1875769993662 msec\nrounds: 13"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-256-256-64]",
+            "value": 3.046459503618319,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009481907696572174",
+            "extra": "mean: 328.2498910004506 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-480-640-1]",
+            "value": 81.10332286664365,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001950913775506812",
+            "extra": "mean: 12.329951038433743 msec\nrounds: 78"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-480-640-4]",
+            "value": 20.065301540801133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006420079424207137",
+            "extra": "mean: 49.83727744966018 msec\nrounds: 20"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-480-640-16]",
+            "value": 4.998766695937336,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001608785534528397",
+            "extra": "mean: 200.04934433382004 msec\nrounds: 6"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[pil-480-640-64]",
+            "value": 1.2480939570893552,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006762859563381303",
+            "extra": "mean: 801.2217303992657 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-224-224-1]",
+            "value": 399.6411223270622,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011402314346256755",
+            "extra": "mean: 2.5022449996564924 msec\nrounds: 6"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-224-224-4]",
+            "value": 108.5987634064723,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008630358794289604",
+            "extra": "mean: 9.208207981679482 msec\nrounds: 110"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-224-224-16]",
+            "value": 27.514502179347684,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00029586363265386977",
+            "extra": "mean: 36.3444700355363 msec\nrounds: 28"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-224-224-64]",
+            "value": 6.799424748450801,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008003947664135427",
+            "extra": "mean: 147.07126514310534 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-256-256-1]",
+            "value": 277.58239816091947,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006910241250816538",
+            "extra": "mean: 3.6025339020966385 msec\nrounds: 256"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-256-256-4]",
+            "value": 72.19580795559688,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00012694290835561515",
+            "extra": "mean: 13.85121973584723 msec\nrounds: 72"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-256-256-16]",
+            "value": 17.72888195896065,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008048763107950869",
+            "extra": "mean: 56.405136111506074 msec\nrounds: 18"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-256-256-64]",
+            "value": 4.381319948306767,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0030532640487260284",
+            "extra": "mean: 228.241719801008 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-480-640-1]",
+            "value": 183.41288407035182,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008612974901077348",
+            "extra": "mean: 5.452179682297723 msec\nrounds: 173"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-480-640-4]",
+            "value": 45.894316266695625,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002155070947616511",
+            "extra": "mean: 21.789190499950326 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-480-640-16]",
+            "value": 11.465195247682823,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00040539097348589063",
+            "extra": "mean: 87.22049458356196 msec\nrounds: 12"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torchvision-480-640-64]",
+            "value": 1.9033055410451205,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032322932984369785",
+            "extra": "mean: 525.4017173989268 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-224-224-1]",
+            "value": 109.26663911125891,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00030366806865182575",
+            "extra": "mean: 9.151924211577214 msec\nrounds: 104"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-224-224-4]",
+            "value": 16.218678835548722,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005033788108108311",
+            "extra": "mean: 61.65730329452986 msec\nrounds: 17"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-224-224-16]",
+            "value": 3.189391823554731,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001388406732964072",
+            "extra": "mean: 313.539400400623 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-224-224-64]",
+            "value": 0.6858330039867524,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011610818504459717",
+            "extra": "mean: 1.458080894601153 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-256-256-1]",
+            "value": 88.95951679163753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003682029633963804",
+            "extra": "mean: 11.241068252902238 msec\nrounds: 87"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-256-256-4]",
+            "value": 11.548159816336364,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006629579211959646",
+            "extra": "mean: 86.59388299990194 msec\nrounds: 12"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-256-256-16]",
+            "value": 2.0990572742931737,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032055404436401713",
+            "extra": "mean: 476.4043422001123 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-256-256-64]",
+            "value": 0.41709824882590557,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010016123096740246",
+            "extra": "mean: 2.397516659000394 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-480-640-1]",
+            "value": 23.364767265331906,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003721463546226082",
+            "extra": "mean: 42.79948473887761 msec\nrounds: 23"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-480-640-4]",
+            "value": 2.206013870624116,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02127178048100024",
+            "extra": "mean: 453.30630659955204 msec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-480-640-16]",
+            "value": 0.48454214323344624,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0035695836033276967",
+            "extra": "mean: 2.0638039723991826 sec\nrounds: 5"
+          },
+          {
+            "name": "benchmarks/test_vla_preprocessing_benchmark.py::test_openvla_preprocessing_throughput[torch_reference-480-640-64]",
+            "value": 0.11718765361837623,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04413074220873454",
+            "extra": "mean: 8.533322147199215 sec\nrounds: 5"
           }
         ]
       }
