@@ -688,11 +688,11 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
         actor_network = actor_network()
-    if critic_network is not None and not isinstance(critic_network, torch.nn.Module):
-        critic_network = critic_network()
     if isinstance(loss_module, LossModule):
         # The loss is already built, so its critic is the one being trained.
         critic_network = getattr(loss_module, "critic_network", None)
+    elif critic_network is not None and not isinstance(critic_network, torch.nn.Module):
+        critic_network = critic_network()
 
     # Ensure GAE in replay buffer uses the same value network instance as loss module
     # This fixes the issue where Hydra instantiates separate instances of value_model
