@@ -1150,26 +1150,26 @@ except Exception:
 
 ```
 0%| | 0/10000 [00:00<?, ?it/s]
- 8%|▊ | 800/10000 [00:00<00:03, 2639.38it/s]
- 16%|█▌ | 1600/10000 [00:01<00:09, 871.21it/s]
- 24%|██▍ | 2400/10000 [00:01<00:06, 1260.34it/s]
- 32%|███▏ | 3200/10000 [00:02<00:04, 1595.29it/s]
- 40%|████ | 4000/10000 [00:02<00:03, 1860.74it/s]
- 48%|████▊ | 4800/10000 [00:02<00:02, 2088.15it/s]
- 56%|█████▌ | 5600/10000 [00:03<00:01, 2267.58it/s]
-reward: -2.61 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.37/5.65, grad norm= 37.75, loss_value= 233.55, loss_actor= 14.58, target value: -15.34: 56%|█████▌ | 5600/10000 [00:05<00:01, 2267.58it/s]
-reward: -2.61 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.37/5.65, grad norm= 37.75, loss_value= 233.55, loss_actor= 14.58, target value: -15.34: 64%|██████▍ | 6400/10000 [00:05<00:04, 731.98it/s]
-reward: -1.58 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.19/5.59, grad norm= 34.29, loss_value= 214.28, loss_actor= 13.90, target value: -14.20: 64%|██████▍ | 6400/10000 [00:07<00:04, 731.98it/s]
-reward: -1.58 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.19/5.59, grad norm= 34.29, loss_value= 214.28, loss_actor= 13.90, target value: -14.20: 72%|███████▏ | 7200/10000 [00:08<00:05, 515.42it/s]
-reward: -4.20 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.16/4.87, grad norm= 56.73, loss_value= 178.95, loss_actor= 15.24, target value: -14.89: 72%|███████▏ | 7200/10000 [00:10<00:05, 515.42it/s]
-reward: -4.20 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.16/4.87, grad norm= 56.73, loss_value= 178.95, loss_actor= 15.24, target value: -14.89: 80%|████████ | 8000/10000 [00:11<00:04, 417.80it/s]
-reward: -5.59 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.52/5.69, grad norm= 104.66, loss_value= 125.39, loss_actor= 17.70, target value: -17.16: 80%|████████ | 8000/10000 [00:13<00:04, 417.80it/s]
-reward: -5.59 (r0 = -1.72), reward eval: reward: 0.01, reward normalized=-2.52/5.69, grad norm= 104.66, loss_value= 125.39, loss_actor= 17.70, target value: -17.16: 88%|████████▊ | 8800/10000 [00:13<00:03, 374.56it/s]
-reward: -4.76 (r0 = -1.72), reward eval: reward: -5.81, reward normalized=-2.78/5.15, grad norm= 121.10, loss_value= 171.98, loss_actor= 17.14, target value: -18.80: 88%|████████▊ | 8800/10000 [00:16<00:03, 374.56it/s]
-reward: -4.76 (r0 = -1.72), reward eval: reward: -5.81, reward normalized=-2.78/5.15, grad norm= 121.10, loss_value= 171.98, loss_actor= 17.14, target value: -18.80: 96%|█████████▌| 9600/10000 [00:17<00:01, 305.56it/s]
-reward: -5.21 (r0 = -1.72), reward eval: reward: -5.81, reward normalized=-3.37/6.12, grad norm= 146.82, loss_value= 301.10, loss_actor= 22.13, target value: -23.80: 96%|█████████▌| 9600/10000 [00:19<00:01, 305.56it/s]
-reward: -5.21 (r0 = -1.72), reward eval: reward: -5.81, reward normalized=-3.37/6.12, grad norm= 146.82, loss_value= 301.10, loss_actor= 22.13, target value: -23.80: : 10400it [00:21, 267.43it/s]
-reward: -5.38 (r0 = -1.72), reward eval: reward: -5.81, reward normalized=-3.41/4.64, grad norm= 238.03, loss_value= 236.79, loss_actor= 20.31, target value: -23.86: : 10400it [00:23, 267.43it/s]
+ 8%|▊ | 800/10000 [00:00<00:03, 2936.89it/s]
+ 16%|█▌ | 1600/10000 [00:01<00:09, 903.91it/s]
+ 24%|██▍ | 2400/10000 [00:01<00:05, 1305.57it/s]
+ 32%|███▏ | 3200/10000 [00:02<00:04, 1650.73it/s]
+ 40%|████ | 4000/10000 [00:02<00:03, 1935.26it/s]
+ 48%|████▊ | 4800/10000 [00:02<00:02, 2164.65it/s]
+ 56%|█████▌ | 5600/10000 [00:03<00:01, 2334.51it/s]
+reward: -1.36 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.23/6.05, grad norm= 25.02, loss_value= 272.18, loss_actor= 12.61, target value: -13.95: 56%|█████▌ | 5600/10000 [00:05<00:01, 2334.51it/s]
+reward: -1.36 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.23/6.05, grad norm= 25.02, loss_value= 272.18, loss_actor= 12.61, target value: -13.95: 64%|██████▍ | 6400/10000 [00:05<00:04, 749.58it/s]
+reward: -1.64 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-1.58/5.79, grad norm= 209.19, loss_value= 225.61, loss_actor= 11.91, target value: -10.15: 64%|██████▍ | 6400/10000 [00:07<00:04, 749.58it/s]
+reward: -1.64 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-1.58/5.79, grad norm= 209.19, loss_value= 225.61, loss_actor= 11.91, target value: -10.15: 72%|███████▏ | 7200/10000 [00:08<00:05, 520.38it/s]
+reward: -5.14 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.22/5.64, grad norm= 135.80, loss_value= 260.30, loss_actor= 16.32, target value: -14.54: 72%|███████▏ | 7200/10000 [00:10<00:05, 520.38it/s]
+reward: -5.14 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.22/5.64, grad norm= 135.80, loss_value= 260.30, loss_actor= 16.32, target value: -14.54: 80%|████████ | 8000/10000 [00:10<00:04, 431.84it/s]
+reward: -5.03 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.40/4.95, grad norm= 200.88, loss_value= 153.81, loss_actor= 19.10, target value: -15.91: 80%|████████ | 8000/10000 [00:12<00:04, 431.84it/s]
+reward: -5.03 (r0 = -2.26), reward eval: reward: 0.00, reward normalized=-2.40/4.95, grad norm= 200.88, loss_value= 153.81, loss_actor= 19.10, target value: -15.91: 88%|████████▊ | 8800/10000 [00:13<00:03, 379.24it/s]
+reward: -5.23 (r0 = -2.26), reward eval: reward: -1.39, reward normalized=-3.06/5.45, grad norm= 68.22, loss_value= 239.11, loss_actor= 17.14, target value: -21.65: 88%|████████▊ | 8800/10000 [00:16<00:03, 379.24it/s]
+reward: -5.23 (r0 = -2.26), reward eval: reward: -1.39, reward normalized=-3.06/5.45, grad norm= 68.22, loss_value= 239.11, loss_actor= 17.14, target value: -21.65: 96%|█████████▌| 9600/10000 [00:17<00:01, 314.19it/s]
+reward: -6.04 (r0 = -2.26), reward eval: reward: -1.39, reward normalized=-3.38/5.51, grad norm= 184.87, loss_value= 220.82, loss_actor= 18.46, target value: -22.69: 96%|█████████▌| 9600/10000 [00:19<00:01, 314.19it/s]
+reward: -6.04 (r0 = -2.26), reward eval: reward: -1.39, reward normalized=-3.38/5.51, grad norm= 184.87, loss_value= 220.82, loss_actor= 18.46, target value: -22.69: : 10400it [00:20, 282.20it/s]
+reward: -4.99 (r0 = -2.26), reward eval: reward: -1.39, reward normalized=-4.08/5.93, grad norm= 278.41, loss_value= 321.47, loss_actor= 25.91, target value: -29.65: : 10400it [00:22, 282.20it/s]
 ```
 
 ## Experiment results
@@ -1215,7 +1215,7 @@ To iterate further on this loss module we might consider:
 - Using @dispatch (see [[Feature] Distpatch IQL loss module](https://github.com/pytorch/rl/pull/1230).)
 - Allowing flexible TensorDict keys.
 
-**Total running time of the script:** (0 minutes 30.180 seconds)
+**Total running time of the script:** (0 minutes 28.643 seconds)
 
 [`Download Jupyter notebook: coding_ddpg.ipynb`](../_downloads/7ef773e36507adbc389133424f663224/coding_ddpg.ipynb)
 

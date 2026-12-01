@@ -391,7 +391,7 @@ plt.imshow(data.get("pixels").numpy())
 ![torchrl envs](../_images/sphx_glr_torchrl_envs_001.png)
 
 ```
-<matplotlib.image.AxesImage object at 0x7f5fc52c1d10>
+<matplotlib.image.AxesImage object at 0x7ff5c97c0e50>
 ```
 
 Let's have a look at what the tensordict contains:
@@ -909,7 +909,7 @@ env.foo
 ```
 
 ```
-'bar_3a79c0a4-ed2e-11f1-9f01-4e9beb902c63'
+'bar_a736f9b0-edd2-11f1-85f2-b62d65e31c5b'
 ```
 
 ```
@@ -937,7 +937,7 @@ foo_list # needs to be instantiated, for instance using list
 ```
 
 ```
-<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f5fccbb3b10>
+<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7ff5d82ffe50>
 ```
 
 ```
@@ -945,7 +945,7 @@ list(foo_list)
 ```
 
 ```
-['bar_3c098972-ed2e-11f1-a974-4e9beb902c63', 'bar_3c1b10ac-ed2e-11f1-9ea8-4e9beb902c63', 'bar_3c1aa89c-ed2e-11f1-952c-4e9beb902c63']
+['bar_a8cecef6-edd2-11f1-a004-b62d65e31c5b', 'bar_a8d027e2-edd2-11f1-8c79-b62d65e31c5b', 'bar_a8d5b8c4-edd2-11f1-9933-b62d65e31c5b']
 ```
 
 Similarly, methods can also be accessed:
@@ -1087,8 +1087,8 @@ print("std: :", data.get("observation").std(0)) # Approx 1
 ```
 
 ```
-mean: : tensor([ 0.2050, -0.1207, -0.1269])
-std: : tensor([1.2315, 1.1148, 1.2187])
+mean: : tensor([-0.3295, 0.1671, 0.2099])
+std: : tensor([1.0567, 1.2086, 1.3219])
 ```
 
 In **parallel envs** things are slightly more complicated, as we need to
@@ -1140,8 +1140,8 @@ data: TensorDict(batch_size=[3,5], fields={
  observation: f32[4],
  terminated: bool[1],
  truncated: bool[1]})
-mean: : tensor([-0.1511, 0.2015, 0.1620])
-std: : tensor([1.1402, 1.1839, 1.0958])
+mean: : tensor([-0.1977, 0.0664, 0.0936])
+std: : tensor([1.2067, 1.1400, 1.1773])
 ```
 
 The count is slightly higher than the number of steps (since we
@@ -1164,7 +1164,7 @@ del env
 update counts: tensor([18.])
 ```
 
-**Total running time of the script:** (0 minutes 26.004 seconds)
+**Total running time of the script:** (0 minutes 25.115 seconds)
 
 [`Download Jupyter notebook: torchrl_envs.ipynb`](../_downloads/3cb02b3346194d0f8cfea19dd5243c89/torchrl_envs.ipynb)
 
