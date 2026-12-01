@@ -1,0 +1,30 @@
+{
+  "generated_at": "2026-11-30T06:28:54.134288+00:00",
+  "analysis_period": {
+    "start": "2026-11-21",
+    "end": "2026-11-29",
+    "runs_analyzed": 60
+  },
+  "summary": {
+    "total_tests": 33061,
+    "flaky_count": 0,
+    "new_flaky_count": 0,
+    "resolved_count": 0
+  },
+  "flaky_tests": [],
+  "thresholds": {
+    "min_failure_rate": 0.05,
+    "max_failure_rate": 0.95,
+    "min_failures": 2,
+    "min_executions": 3
+  },
+  "workflows_analyzed": [
+    "test-linux.yml",
+    "test-linux-libs.yml",
+    "test-linux-habitat.yml",
+    "test-linux-llm.yml",
+    "test-linux-sota.yml",
+    "test-linux-tutorials.yml",
+    "test-linux-examples.yml"
+  ]
+}
