@@ -168,6 +168,40 @@ class TestOfflineToOnlineReplayBuffer:
         assert batch.batch_size == torch.Size([32])
         assert "index" not in batch.keys()
 
+    @pytest.mark.parametrize("offline_cls", [ReplayBuffer, TensorDictReplayBuffer])
+    def test_sample_keeps_data_keys_reported_by_sampler(self, offline_cls):
+        # SliceSampler reports the done keys in its info; they are part of the
+        # data and must stay in the mixed sample.
+        done = torch.zeros(100, 1, dtype=torch.bool)
+        done[9::10] = True
+        data = TensorDict(
+            {
+                "observation": torch.randn(100, 4),
+                "episode": torch.arange(100) // 10,
+                "next": {
+                    "done": done,
+                    "terminated": done.clone(),
+                    "truncated": torch.zeros_like(done),
+                },
+            },
+            batch_size=[100],
+        )
+        offline = offline_cls(
+            storage=LazyTensorStorage(100),
+            sampler=SliceSampler(slice_len=4, traj_key="episode"),
+            batch_size=16,
+        )
+        offline.extend(data)
+        rb = OfflineToOnlineReplayBuffer(
+            offline_dataset=offline,
+            online_capacity=500,
+            batch_size=32,
+        )
+        rb.extend(data)
+        batch = rb.sample()
+        assert batch.batch_size == torch.Size([32])
+        assert set(batch.keys(True, True)) == set(data.keys(True, True))
+
     def test_write_count_and_batch_size(self):
         rb = OfflineToOnlineReplayBuffer(
             offline_dataset=_make_offline_buffer(),

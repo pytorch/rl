@@ -195,11 +195,14 @@ class OfflineToOnlineReplayBuffer:
             offline_batch, info = self._offline_buffer.sample(
                 n_offline, return_info=True
             )
-            # Drop the sampling metadata that TensorDictReplayBuffer (and the
-            # datasets built on it) writes into the sample, e.g. "index": it
-            # points into the offline storage and the online sample lacks it.
-            offline_batch = offline_batch.exclude(*info.keys())
             online_batch = self._online_buffer.sample(n_online)
+            # TensorDictReplayBuffer (and the datasets built on it) writes its
+            # sampling info, e.g. "index", into the sample. Drop what the online
+            # sample lacks; samplers can also report data keys such as "done".
+            online_keys = online_batch.keys(True, True)
+            offline_batch = offline_batch.exclude(
+                *[key for key in info if key not in online_keys]
+            )
             out = torch.cat([offline_batch, online_batch], dim=0)
 
         if self._transform is not None:
