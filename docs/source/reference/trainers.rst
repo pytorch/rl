@@ -70,3 +70,15 @@ example script. See :doc:`dreamer_v3` for the loss and target-update composition
    ~torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig
    ~torchrl.trainers.algorithms.DreamerV3OptimizationStepper
    ~torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig
+
+SAC optimization
+----------------
+
+Updates the critic on every step and the actor and temperature every few
+steps, as HIL-SERL does.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.algorithms.SACOptimizationStepper

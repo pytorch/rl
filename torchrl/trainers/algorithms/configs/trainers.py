@@ -163,6 +163,8 @@ class SACTrainerConfig(TrainerConfig):
     checkpoint: Any = None
     checkpoint_rotation: Any = None
     checkpoint_metadata: Any = None
+    optimization_stepper: Any = None
+    collector_policy: Any = None
 
     _target_: str = "torchrl.trainers.algorithms.configs.trainers._make_sac_trainer"
 
@@ -218,6 +220,8 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -249,7 +253,7 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     if not isinstance(target_net_updater, TargetNetUpdater):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimizer is not None and not isinstance(optimizer, torch.optim.Optimizer):
         # then it's a partial config
         optimizer = optimizer(params=loss_module.parameters())
 
@@ -258,7 +262,9 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
         raise ValueError(f"collector must be a BaseCollector, got {type(collector)}")
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -272,6 +278,8 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
         optim_steps_per_batch=optim_steps_per_batch,
         loss_module=loss_module,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,
@@ -380,6 +388,8 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -404,7 +414,7 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     ):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimizer is not None and not isinstance(optimizer, torch.optim.Optimizer):
         # then it's a partial config
         optimizer = optimizer(params=loss_module.parameters())
 
@@ -419,7 +429,9 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         )
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -439,6 +451,8 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         compile_loss=compile_loss,
         batch_size=batch_size,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,

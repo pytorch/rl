@@ -8,15 +8,17 @@ from __future__ import annotations
 import pathlib
 import warnings
 
-from collections.abc import Callable, Mapping
-
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import Any, Literal
 
+import torch
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModuleBase
 from tensordict.utils import NestedKey
 from torch import optim
 
+from torchrl._utils import compile_with_warmup
 from torchrl.checkpoint import Checkpoint, CheckpointRotation
 from torchrl.collectors import BaseCollector
 
@@ -26,12 +28,148 @@ from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.record.loggers import Logger
 from torchrl.trainers.trainers import (
     LogScalar,
+    OptimizationStepper,
     ReplayBufferTrainer,
     TargetNetUpdaterHook,
     Trainer,
     UpdateWeights,
     UTDRHook,
 )
+
+
+class SACOptimizationStepper(OptimizationStepper):
+    """Updates the SAC critic on every step and the actor and temperature every few steps.
+
+    One loss evaluation feeds all three objectives: the summed loss is
+    backpropagated once, the critic optimizer always steps, and the actor and
+    temperature optimizers step on the first update and then once every
+    ``actor_update_interval`` updates. Gradients of every optimizer are cleared
+    after each step, so the actor never accumulates gradients across skipped
+    updates. HIL-SERL updates the critic twice per actor update
+    (Luo et al., https://arxiv.org/abs/2410.21845).
+
+    Args:
+        critic_optimizer (optim.Optimizer): optimizer of the Q-value networks.
+        actor_optimizer (optim.Optimizer): optimizer of the actor network.
+        alpha_optimizer (optim.Optimizer, optional): optimizer of the entropy
+            temperature. ``None`` keeps the temperature fixed. Defaults to ``None``.
+
+    Keyword Args:
+        actor_update_interval (int, optional): critic updates per actor and
+            temperature update. Defaults to ``1``.
+        loss_keys (sequence of str, optional): loss entries that are summed and
+            backpropagated. Defaults to ``("loss_qvalue", "loss_actor", "loss_alpha")``.
+        log_keys (sequence of str, optional): entries of the loss output that are
+            returned for logging, besides ``loss_keys``. Missing entries are
+            skipped. Defaults to ``("alpha", "entropy")``.
+        compile (bool or dict, optional): compiles the loss evaluation and its
+            backward pass with :func:`torch.compile`, after one eager warm-up
+            call. A dict is passed to :func:`torch.compile` as keyword arguments,
+            e.g. ``{"mode": "reduce-overhead"}`` to capture CUDA graphs; the
+            optimizer steps stay eager. Defaults to ``False``.
+
+    Examples:
+        >>> from torch import optim
+        >>> from torchrl.trainers.algorithms.sac import SACOptimizationStepper
+        >>> stepper = SACOptimizationStepper(
+        ...     optim.Adam(loss.qvalue_network_params.flatten_keys().values()),
+        ...     optim.Adam(loss.actor_network_params.flatten_keys().values()),
+        ...     optim.Adam([loss.log_alpha]),
+        ...     actor_update_interval=2,
+        ... )  # doctest: +SKIP
+        >>> trainer = SACTrainer(..., optimization_stepper=stepper)  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        critic_optimizer: optim.Optimizer,
+        actor_optimizer: optim.Optimizer,
+        alpha_optimizer: optim.Optimizer | None = None,
+        *,
+        actor_update_interval: int = 1,
+        loss_keys: Sequence[str] = ("loss_qvalue", "loss_actor", "loss_alpha"),
+        log_keys: Sequence[str] = ("alpha", "entropy"),
+        compile: bool | Mapping[str, Any] = False,
+    ) -> None:
+        if actor_update_interval < 1:
+            raise ValueError(
+                f"actor_update_interval must be positive, got {actor_update_interval}."
+            )
+        self.critic_optimizer = critic_optimizer
+        self.actor_optimizer = actor_optimizer
+        self.alpha_optimizer = alpha_optimizer
+        self.actor_update_interval = int(actor_update_interval)
+        self.loss_keys = tuple(loss_keys)
+        self.log_keys = tuple(log_keys)
+        self._update_count = 0
+        self.compile = compile
+        self._grads = None
+
+    def _optimizers(self) -> list[optim.Optimizer]:
+        return [
+            optimizer
+            for optimizer in (
+                self.critic_optimizer,
+                self.actor_optimizer,
+                self.alpha_optimizer,
+            )
+            if optimizer is not None
+        ]
+
+    def _clip(self, trainer: Trainer, optimizer: optim.Optimizer) -> None:
+        if trainer.clip_norm is None:
+            return
+        params = [p for group in optimizer.param_groups for p in group["params"]]
+        if trainer.clip_grad_norm:
+            torch.nn.utils.clip_grad_norm_(params, trainer.clip_norm)
+        else:
+            torch.nn.utils.clip_grad_value_(params, trainer.clip_norm)
+
+    def _make_grads(self, trainer: Trainer):
+        loss_keys = self.loss_keys
+        log_keys = self.log_keys
+
+        def grads(sub_batch: TensorDictBase) -> TensorDictBase:
+            losses = trainer.compute_loss(sub_batch)
+            sum(losses.get(key) for key in loss_keys).backward()
+            keys = [*loss_keys, *(k for k in log_keys if k in losses.keys())]
+            return losses.select(*keys).detach()
+
+        if not self.compile:
+            return grads
+        kwargs = self.compile if isinstance(self.compile, Mapping) else {}
+        return compile_with_warmup(grads, warmup=1, **kwargs)
+
+    def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
+        update_actor = self._update_count % self.actor_update_interval == 0
+        self._update_count += 1
+        if self._grads is None:
+            self._grads = self._make_grads(trainer)
+        if self.compile:
+            torch.compiler.cudagraph_mark_step_begin()
+        out = self._grads(sub_batch).clone()
+        stepped = [self.critic_optimizer]
+        if update_actor:
+            stepped.append(self.actor_optimizer)
+            if self.alpha_optimizer is not None:
+                stepped.append(self.alpha_optimizer)
+        for optimizer in stepped:
+            self._clip(trainer, optimizer)
+            optimizer.step()
+        for optimizer in self._optimizers():
+            optimizer.zero_grad(set_to_none=True)
+        return out
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "update_count": self._update_count,
+            "optimizers": [optimizer.state_dict() for optimizer in self._optimizers()],
+        }
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        self._update_count = int(state_dict["update_count"])
+        for optimizer, state in zip(self._optimizers(), state_dict["optimizers"]):
+            optimizer.load_state_dict(state)
 
 
 class SACTrainer(Trainer):
@@ -59,6 +197,13 @@ class SACTrainer(Trainer):
         optim_steps_per_batch (int): Number of optimization steps per collected batch.
         loss_module (LossModule | Callable): The SAC loss module or a callable that computes losses.
         optimizer (optim.Optimizer, optional): The optimizer for training. If None, must be configured elsewhere.
+        optimization_stepper (OptimizationStepper, optional): runs each update in place of
+            ``optimizer``, for instance :class:`SACOptimizationStepper` to update the actor
+            less often than the critic. Defaults to None.
+        collector_policy (TensorDictModuleBase, optional): module whose weights are sent
+            to the collector, when the collector's policy wraps the actor, for instance
+            ``TensorDictSequential(actor, InterventionModule(...))``. Defaults to the
+            loss module's ``actor_network``.
         logger (Logger, optional): Logger for recording training metrics. Defaults to None.
         clip_grad_norm (bool, optional): Whether to clip gradient norms. Defaults to True.
         clip_norm (float, optional): Maximum gradient norm for clipping. Defaults to None.
@@ -129,6 +274,8 @@ class SACTrainer(Trainer):
         optim_steps_per_batch: int,
         loss_module: LossModule | Callable[[TensorDictBase], TensorDictBase],
         optimizer: optim.Optimizer | None = None,
+        optimization_stepper: OptimizationStepper | None = None,
+        collector_policy: TensorDictModuleBase | None = None,
         logger: Logger | None = None,
         clip_grad_norm: bool = True,
         clip_norm: float | None = None,
@@ -183,6 +330,7 @@ class SACTrainer(Trainer):
             optim_steps_per_batch=optim_steps_per_batch,
             loss_module=loss_module,
             optimizer=optimizer,
+            optimization_stepper=optimization_stepper,
             replay_buffer=replay_buffer,
             target_net_updater=target_net_updater,
             batch_size=batch_size,
@@ -228,7 +376,10 @@ class SACTrainer(Trainer):
 
         if learner_backend == "local":
             policy_weights_getter = partial(
-                TensorDict.from_module, self.loss_module.actor_network
+                TensorDict.from_module,
+                collector_policy
+                if collector_policy is not None
+                else self.loss_module.actor_network,
             )
             update_weights = UpdateWeights(
                 self.collector, 1, policy_weights_getter=policy_weights_getter

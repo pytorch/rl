@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModuleBase
 from tensordict.utils import NestedKey
 from torch import optim
 
@@ -23,7 +24,7 @@ from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.record.loggers import Logger
 from torchrl.trainers.algorithms.sac import SACTrainer
-from torchrl.trainers.trainers import Trainer, TrainerHookBase
+from torchrl.trainers.trainers import OptimizationStepper, Trainer, TrainerHookBase
 
 __all__ = [
     "OfflineToOnlineReplayBufferHook",
@@ -271,6 +272,13 @@ class OfflineToOnlineTrainer(SACTrainer):
             decays to 0. Defaults to ``total_frames``; pass ``<= 0`` to keep the
             fraction fixed.
         batch_size (int, optional): replay-buffer sampling batch size.
+        optimization_stepper (OptimizationStepper, optional): runs each update in
+            place of ``optimizer``, e.g.
+            :class:`~torchrl.trainers.algorithms.sac.SACOptimizationStepper`.
+            Defaults to ``None``.
+        collector_policy (TensorDictModuleBase, optional): module whose weights
+            are sent to the collector when its policy wraps the actor. Defaults
+            to the loss module's ``actor_network``.
         offline_steps (int): gradient updates before online collection (default zero).
         device (device, optional): device for sampled training batches.
         compile_loss (bool): compile the loss module, retaining its checkpoint keys.
@@ -303,6 +311,8 @@ class OfflineToOnlineTrainer(SACTrainer):
         anneal_frames: int | None = None,
         batch_size: int | None = None,
         optimizer: optim.Optimizer | None = None,
+        optimization_stepper: OptimizationStepper | None = None,
+        collector_policy: TensorDictModuleBase | None = None,
         logger: Logger | None = None,
         clip_grad_norm: bool = True,
         clip_norm: float | None = None,
@@ -352,6 +362,8 @@ class OfflineToOnlineTrainer(SACTrainer):
             optim_steps_per_batch=optim_steps_per_batch,
             loss_module=loss_module,
             optimizer=optimizer,
+            optimization_stepper=optimization_stepper,
+            collector_policy=collector_policy,
             logger=logger,
             clip_grad_norm=clip_grad_norm,
             clip_norm=clip_norm,

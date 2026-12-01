@@ -96,7 +96,7 @@ from torchrl.trainers.algorithms.iql import IQLTrainer
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
 from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 from torchrl.trainers.helpers import transformed_env_constructor
@@ -4359,6 +4359,97 @@ class TestTdMpc2Trainer:
                 batch_size=2,
                 progress_bar=False,
             )
+
+
+def _small_sac_loss(obs_dim: int = 3, act_dim: int = 2) -> SACLoss:
+    actor = ProbabilisticActor(
+        TensorDictModule(
+            nn.Sequential(nn.Linear(obs_dim, 2 * act_dim), NormalParamExtractor()),
+            in_keys=["observation"],
+            out_keys=["loc", "scale"],
+        ),
+        in_keys=["loc", "scale"],
+        distribution_class=TanhNormal,
+        spec=Bounded(-1.0, 1.0, (act_dim,)),
+    )
+    qvalue = ValueOperator(
+        MLP(in_features=obs_dim + act_dim, out_features=1, num_cells=[8]),
+        in_keys=["observation", "action"],
+    )
+    loss = SACLoss(actor, qvalue, num_qvalue_nets=2)
+    loss.make_value_estimator(gamma=0.9)
+    return loss
+
+
+def _sac_batch(n: int = 8, obs_dim: int = 3, act_dim: int = 2) -> TensorDict:
+    return TensorDict(
+        {
+            "observation": torch.randn(n, obs_dim),
+            "action": torch.rand(n, act_dim) * 2 - 1,
+            ("next", "observation"): torch.randn(n, obs_dim),
+            ("next", "reward"): torch.randn(n, 1),
+            ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+            ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+        },
+        [n],
+    )
+
+
+class TestSACOptimizationStepper:
+    def _make(self, interval):
+        loss = _small_sac_loss()
+        stepper = SACOptimizationStepper(
+            torch.optim.SGD(loss.qvalue_network_params.flatten_keys().values(), lr=0.1),
+            torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
+            torch.optim.SGD([loss.log_alpha], lr=0.1),
+            actor_update_interval=interval,
+        )
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        return loss, stepper, trainer
+
+    @staticmethod
+    def _moved(loss, stepper, trainer, batch):
+        actor = loss.actor_network_params.detach().clone()
+        critic = loss.qvalue_network_params.detach().clone()
+        alpha = loss.log_alpha.detach().clone()
+        stepper.step(trainer, batch)
+        return (
+            not (loss.actor_network_params == actor).all(),
+            not (loss.qvalue_network_params == critic).all(),
+            not torch.equal(loss.log_alpha.detach(), alpha),
+        )
+
+    def test_actor_and_temperature_update_every_interval(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=3)
+        batch = _sac_batch()
+        moved = [self._moved(loss, stepper, trainer, batch) for _ in range(6)]
+        assert [actor for actor, _, _ in moved] == [True, False, False] * 2
+        assert [alpha for _, _, alpha in moved] == [True, False, False] * 2
+        assert all(critic for _, critic, _ in moved)
+
+    def test_state_dict_resumes_the_schedule(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=2)
+        batch = _sac_batch()
+        stepper.step(trainer, batch)
+        state = stepper.state_dict()
+        loss_b, stepper_b, trainer_b = self._make(interval=2)
+        loss_b.load_state_dict(loss.state_dict())
+        stepper_b.load_state_dict(state)
+        assert [
+            self._moved(loss_b, stepper_b, trainer_b, batch)[0] for _ in range(2)
+        ] == [
+            False,
+            True,
+        ]
 
 
 if __name__ == "__main__":

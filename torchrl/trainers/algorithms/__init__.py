@@ -21,7 +21,7 @@ from .offline_to_online import OfflineToOnlineTrainer
 from .on_policy import OnPolicyTrainer
 from .ppo import PPOTrainer
 from .reinforce import ReinforceTrainer
-from .sac import SACTrainer
+from .sac import SACOptimizationStepper, SACTrainer
 from .td3 import TD3Trainer
 from .tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 
@@ -40,6 +40,7 @@ __all__ = [
     "OnPolicyTrainer",
     "PPOTrainer",
     "ReinforceTrainer",
+    "SACOptimizationStepper",
     "SACTrainer",
     "TD3Trainer",
     "TdMpc2OptimizationStepper",
