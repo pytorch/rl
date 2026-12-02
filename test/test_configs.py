@@ -4133,6 +4133,69 @@ def test_sota_trainer_config_runs_in_output_dir(config_file):
     assert cfg.hydra.job.chdir is True
 
 
+# Overrides that let the MuJoCo recipes run on Pendulum-v1 and keep the number
+# of worker processes small. They do not touch the settings under test.
+_SOTA_RECIPE_OVERRIDES = {
+    "sac_trainer": [
+        "training_env.create_env_fn.base_env.env_name=Pendulum-v1",
+        "training_env.num_workers=1",
+        "collector.num_workers=2",
+        "networks.policy_network.in_features=3",
+        "networks.policy_network.out_features=2",
+        "networks.qvalue_network.in_features=4",
+        "networks.value_network.in_features=3",
+    ],
+    "td3_trainer": [
+        "training_env.base_env.create_env_fn.env_name=Pendulum-v1",
+        "training_env.base_env.num_workers=1",
+        "networks.policy_network.in_features=3",
+        "networks.policy_network.out_features=1",
+        "networks.qvalue_network.in_features=4",
+    ],
+}
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+@pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
+@pytest.mark.skipif(
+    not _configs_available, reason="Config system requires hydra-core and omegaconf"
+)
+@pytest.mark.parametrize(
+    "recipe,config_name,trainer_cls_name",
+    [
+        ("a2c_trainer", "config", "A2CTrainer"),
+        ("reinforce_trainer", "config", "ReinforceTrainer"),
+        ("sac_trainer", "config", "SACTrainer"),
+        ("sac_trainer", "config_async", "SACTrainer"),
+        ("td3_trainer", "config", "TD3Trainer"),
+    ],
+)
+def test_sota_trainer_recipe_builds(recipe, config_name, trainer_cls_name):
+    """The shipped trainer recipes build their trainer on any machine (#4731)."""
+    from torchrl.trainers.algorithms.configs import instantiate_trainer
+
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(
+        config_dir=str(_SOTA_DIR / recipe / "config"), version_base="1.3"
+    ):
+        cfg = compose(
+            config_name=config_name,
+            overrides=["trainer.logger=null", *_SOTA_RECIPE_OVERRIDES.get(recipe, [])],
+        )
+    with warnings.catch_warnings():
+        # building a recipe emits unrelated deprecation and future warnings
+        warnings.simplefilter("ignore")
+        trainer = instantiate_trainer(cfg)
+    try:
+        assert type(trainer).__name__ == trainer_cls_name
+        policy_devices = {
+            p.device.type for p in trainer.loss_module.actor_network.parameters()
+        }
+        assert policy_devices == {"cpu"}
+    finally:
+        trainer.collector.shutdown()
+
+
 @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
 @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
 @pytest.mark.skipif(
