@@ -169,6 +169,22 @@ class TestMCAdvantage:
         assert out is not None
         assert (out["advantage"] == 0).all()
 
+    @pytest.mark.parametrize("trajectory_return", [None, "sum"])
+    def test_mc_advantage_is_invariant_to_common_offset(self, trajectory_return):
+        def advantages(offset):
+            transform = MCAdvantage(
+                grpo_size=2, prompt_key="group_id", trajectory_return=trajectory_return
+            )
+            assert transform.inv(_make_group_traj(0, [offset])) is None
+            group = transform.inv(_make_group_traj(0, [offset + 2**-18]))
+            return group.get("advantage").reshape(-1)
+
+        # Both rewards remain exactly representable in float32 at either origin.
+        # Their midpoint at 32 lies between adjacent float32 values.
+        expected = torch.tensor([-1.0, 1.0]) / 2**0.5
+        torch.testing.assert_close(advantages(0.0), expected)
+        torch.testing.assert_close(advantages(32.0), expected)
+
     def test_mc_advantage_same_length_trajectories(self):
         # Same-length trajectories concatenate into a regular TensorDict, whose
         # rewards must be read as a regular tensor. get(as_nested_tensor=True)
