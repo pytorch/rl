@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-01T06:25:12.367096+00:00",
+  "generated_at": "2026-12-02T06:22:20.615331+00:00",
   "analysis_period": {
     "start": "2026-11-24",
     "end": "2026-12-01",
     "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 33066,
+    "total_tests": 33070,
     "flaky_count": 0,
     "new_flaky_count": 0,
     "resolved_count": 0
