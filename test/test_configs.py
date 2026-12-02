@@ -11,6 +11,7 @@ import enum
 import importlib.util
 import inspect
 import math
+import multiprocessing as mp
 import os
 import pkgutil
 import subprocess
@@ -4194,6 +4195,31 @@ def test_sota_trainer_recipe_builds(recipe, config_name, trainer_cls_name):
         assert policy_devices == {"cpu"}
     finally:
         trainer.collector.shutdown()
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+@pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
+@pytest.mark.skipif(
+    not _configs_available, reason="Config system requires hydra-core and omegaconf"
+)
+def test_onpolicy_trainer_build_error_shuts_down_collector():
+    """A trainer that fails to build does not leave collector workers running."""
+    from torchrl.trainers.algorithms.configs import instantiate_trainer
+
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(
+        config_dir=str(_SOTA_DIR / "a2c_trainer" / "config"), version_base="1.3"
+    ):
+        cfg = compose(
+            config_name="config",
+            overrides=["trainer.logger=null", "trainer.weight_update_map=null"],
+        )
+    children_before = set(mp.active_children())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(Exception, match="weight_update_map was not provided"):
+            instantiate_trainer(cfg)
+    assert set(mp.active_children()) <= children_before
 
 
 @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
