@@ -1177,7 +1177,6 @@ class TransformersWrapper(LLMWrapperBase):
                     as_nested=False,
                 )
                 masks_obj.all_attention_mask = attention_mask_full_unpadded
-        masks_obj.all_assistant_mask = None
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1567,7 +1566,6 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             attention_mask_full_unpadded = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1575,9 +1573,7 @@ class TransformersWrapper(LLMWrapperBase):
                 as_nested=False,
             )
             masks_obj.all_attention_mask = attention_mask_full_unpadded
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_assistant_mask(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1753,7 +1749,6 @@ class TransformersWrapper(LLMWrapperBase):
             ).bool()
             del _td["tokens"]
             masks_obj.update(_td)
-        masks_obj.all_assistant_mask = None
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1937,16 +1932,13 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             masks_obj.all_attention_mask = _unpad_tensors(
                 attention_mask_full_padded.bool(),
                 attention_mask_full_padded,
                 as_nested=False,
             )
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_assistant_mask(td, masks_obj)
 
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)

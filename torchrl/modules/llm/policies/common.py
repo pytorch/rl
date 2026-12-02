@@ -1557,6 +1557,29 @@ class LLMWrapperBase(TensorDictModuleBase):
             raise ValueError("Expected a list of tensors - not padded, got a tensor")
         return val
 
+    def _preserve_assistant_mask(
+        self,
+        td: TensorDictBase | None,
+        masks_obj: Masks,
+    ) -> None:
+        """Preserve an existing ``all_assistant_mask`` from ``td`` onto ``masks_obj``."""
+        if td is None:
+            return
+        assistant_mask_key = (
+            (*self.masks_key, "all_assistant_mask")
+            if isinstance(self.masks_key, tuple)
+            else (self.masks_key, "all_assistant_mask")
+        )
+        existing = td.get(
+            assistant_mask_key,
+            default=None,
+            as_list=not self.pad_output,
+        )
+        if existing is not None and (
+            self.pad_output or all(item is not None for item in existing)
+        ):
+            masks_obj.all_assistant_mask = existing
+
     @property
     def log_prob_keys(self) -> list[NestedKey]:
         return getattr(self, "_log_prob_keys", ["log_probs"])
