@@ -1619,7 +1619,7 @@ class vLLMWrapper(LLMWrapperBase):
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
-        self._preserve_assistant_mask(td, masks_obj)
+        self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1808,6 +1808,14 @@ class vLLMWrapper(LLMWrapperBase):
                     ],
                     dim=-1,
                 )
+                masks_obj_flat.all_prompt_mask = torch.cat(
+                    [
+                        prompt_mask.bool(),
+                        torch.zeros_like(response_mask, dtype=torch.bool),
+                    ],
+                    dim=-1,
+                )
+                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
             else:
                 # Get "real" attention masks
                 # We can use select to avoid batch-size problems
@@ -1831,6 +1839,19 @@ class vLLMWrapper(LLMWrapperBase):
                         prompt_list, tokens_response_unpadded, strict=True
                     )
                 ]
+                masks_obj_flat.all_prompt_mask = [
+                    torch.cat(
+                        [
+                            torch.ones_like(prompt, dtype=torch.bool),
+                            torch.zeros_like(response, dtype=torch.bool),
+                        ],
+                        dim=-1,
+                    )
+                    for prompt, response in zip(
+                        prompt_list, tokens_response_unpadded, strict=True
+                    )
+                ]
+                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -2076,15 +2097,21 @@ class vLLMWrapper(LLMWrapperBase):
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
             if assistant_mask_full_padded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_padded
+                self._preserve_masks(
+                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
+                )
             else:
-                self._preserve_assistant_mask(td, masks_obj)
+                self._preserve_masks(td, masks_obj)
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
             if assistant_mask_full_unpadded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_unpadded
+                self._preserve_masks(
+                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
+                )
             else:
-                self._preserve_assistant_mask(td, masks_obj)
+                self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 

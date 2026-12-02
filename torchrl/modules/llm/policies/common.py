@@ -186,6 +186,8 @@ class Masks(TensorClass["nocast"]):
             are produced by the assistant.
             This is recovered from the the `assistant_masks` output of :meth:`~torchrl.data.llm.History.apply_chat_template`,
             if the chat template supports it.
+        all_prompt_mask (torch.Tensor | None): The prompt mask across all tokens, i.e. the tokens belonging to the prompt.
+        all_response_mask (torch.Tensor | None): The response mask across all tokens, i.e. the tokens belonging to the response.
         padded (bool | None): Whether the masks are padded.
 
     The masks always have the same shape as the `full` tensor in :class:`~torchrl.modules.llm.policies.common.Tokens`,
@@ -195,13 +197,23 @@ class Masks(TensorClass["nocast"]):
 
     all_attention_mask: torch.Tensor | None = None
     all_assistant_mask: torch.Tensor | None = None
+    all_prompt_mask: torch.Tensor | None = None
+    all_response_mask: torch.Tensor | None = None
     padded: bool | None = None
 
     @classmethod
     def default_spec(
         cls,
         shape=(-1,),
-        keys: list[Literal["all_attention_mask", "all_assistant_mask"]] | None = None,
+        keys: list[
+            Literal[
+                "all_attention_mask",
+                "all_assistant_mask",
+                "all_prompt_mask",
+                "all_response_mask",
+            ]
+        ]
+        | None = None,
     ):
         """A default spec to use in transforms / envs that return Masks objects."""
         from torchrl.data import Composite, NonTensor
@@ -1163,6 +1175,15 @@ class LLMWrapperBase(TensorDictModuleBase):
             )
 
         td_out = self.forward(tensordict.copy(), logits_only=True)
+        if tensordict_out is not None:
+            tokens_key = getattr(self, "tokens_key", "tokens")
+            full_tokens_key = (
+                (*tokens_key, "full")
+                if isinstance(tokens_key, tuple)
+                else (tokens_key, "full")
+            )
+            if full_tokens_key in td_out.keys(True):
+                tensordict_out.update(td_out, keys_to_update=[full_tokens_key])
 
         # Get logits/log-probs
         if as_padded_tensor is None:
@@ -1192,6 +1213,8 @@ class LLMWrapperBase(TensorDictModuleBase):
                 padding_side=padding_side,
                 layout=layout,
             )
+            if mask is None:
+                raise ValueError(f"Mask not found in tensordict at key {mask_key}")
         elif as_padded_tensor:
             # Default mask for padded tensors
             mask = logits != padding_value
@@ -1214,7 +1237,6 @@ class LLMWrapperBase(TensorDictModuleBase):
         tensordict: TensorDictBase,
         tokens_key: NestedKey = ("tokens", "prompt"),
         logits_key: NestedKey = "logits",
-        # TODO: add a prompt_mask and response_mask in Masks
         assistant_mask_key: NestedKey = ("masks", "all_assistant_mask"),
         attention_mask_key: NestedKey = ("masks", "all_attention_mask"),
         padding_side: str = "left",
@@ -1557,28 +1579,99 @@ class LLMWrapperBase(TensorDictModuleBase):
             raise ValueError("Expected a list of tensors - not padded, got a tensor")
         return val
 
+    def _preserve_masks(
+        self,
+        td: TensorDictBase | None,
+        masks_obj: Masks,
+        keys: tuple[str, ...] = (
+            "all_assistant_mask",
+            "all_prompt_mask",
+            "all_response_mask",
+        ),
+    ) -> None:
+        """Preserve existing mask fields from ``td`` onto ``masks_obj``."""
+        if td is None:
+            return
+        for field in keys:
+            mask_key = (
+                (*self.masks_key, field)
+                if isinstance(self.masks_key, tuple)
+                else (self.masks_key, field)
+            )
+            existing = td.get(
+                mask_key,
+                default=None,
+                as_list=not self.pad_output,
+            )
+            if existing is not None and (
+                self.pad_output or all(item is not None for item in existing)
+            ):
+                setattr(masks_obj, field, existing)
+
+        if (
+            masks_obj.get(
+                "all_response_mask", default=None, as_list=not self.pad_output
+            )
+            is None
+        ):
+            tokens_key = getattr(self, "tokens_key", "tokens")
+            prompt_key = (
+                (*tokens_key, "prompt")
+                if isinstance(tokens_key, tuple)
+                else (tokens_key, "prompt")
+            )
+            prompt_tokens = td.get(
+                prompt_key,
+                default=None,
+                as_list=not self.pad_output,
+            )
+            attn_mask = masks_obj.get(
+                "all_attention_mask",
+                default=None,
+                as_list=not self.pad_output,
+            )
+            if prompt_tokens is not None and attn_mask is not None:
+                if self.pad_output:
+                    prompt_len = prompt_tokens.shape[-1]
+                    prompt_mask = attn_mask.bool().clone()
+                    prompt_mask[..., prompt_len:] = False
+                    response_mask = attn_mask.bool().clone()
+                    response_mask[..., :prompt_len] = False
+                else:
+                    prompt_mask = []
+                    response_mask = []
+                    for am, pt in zip(attn_mask, prompt_tokens, strict=True):
+                        am_b = am.bool()
+                        pm = am_b.clone()
+                        pm[..., pt.size(-1) :] = False
+                        rm = am_b.clone()
+                        rm[..., : pt.size(-1)] = False
+                        prompt_mask.append(pm)
+                        response_mask.append(rm)
+                if (
+                    masks_obj.get(
+                        "all_prompt_mask", default=None, as_list=not self.pad_output
+                    )
+                    is None
+                ):
+                    masks_obj.all_prompt_mask = prompt_mask
+                masks_obj.all_response_mask = response_mask
+            else:
+                asst_mask = masks_obj.get(
+                    "all_assistant_mask", default=None, as_list=not self.pad_output
+                )
+                if asst_mask is not None and (
+                    self.pad_output or all(item is not None for item in asst_mask)
+                ):
+                    masks_obj.all_response_mask = asst_mask
+
     def _preserve_assistant_mask(
         self,
         td: TensorDictBase | None,
         masks_obj: Masks,
     ) -> None:
         """Preserve an existing ``all_assistant_mask`` from ``td`` onto ``masks_obj``."""
-        if td is None:
-            return
-        assistant_mask_key = (
-            (*self.masks_key, "all_assistant_mask")
-            if isinstance(self.masks_key, tuple)
-            else (self.masks_key, "all_assistant_mask")
-        )
-        existing = td.get(
-            assistant_mask_key,
-            default=None,
-            as_list=not self.pad_output,
-        )
-        if existing is not None and (
-            self.pad_output or all(item is not None for item in existing)
-        ):
-            masks_obj.all_assistant_mask = existing
+        self._preserve_masks(td, masks_obj, keys=("all_assistant_mask",))
 
     @property
     def log_prob_keys(self) -> list[NestedKey]:
