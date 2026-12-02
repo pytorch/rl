@@ -1768,6 +1768,90 @@ class TestGRPOLossRefactorBehavior:
         torch.testing.assert_close(dapo_out.loss_objective, grpo_out.loss_objective)
         torch.testing.assert_close(dapo_out.clip_fraction, grpo_out.clip_fraction)
 
+    @pytest.mark.parametrize(
+        "masking_strategy",
+        ["sft", "rlhf", "generic"],
+        ids=["sft", "rlhf", "generic"],
+    )
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    def test_grpo_loss_uses_get_dist_with_mask_key(
+        self, mock_transformer_model, masking_strategy, pad_output
+    ):
+        vocab_size = 1024
+        device = torch.device("cpu")
+        model = mock_transformer_model(vocab_size=vocab_size, device=device)
+        actor_network = TransformersWrapper(
+            model,
+            tokenizer="Qwen/Qwen2.5-0.5B",
+            generate=False,
+            pad_output=pad_output,
+            input_mode="tokens",
+            masks_key="custom_masks",
+        )
+        loss_fn = GRPOLoss(
+            actor_network,
+            clip_epsilon=0.2,
+            masking_strategy=masking_strategy,
+        )
+        batch_size, seq_len = 2, 6
+        tokens = torch.randint(0, vocab_size, (batch_size, seq_len), device=device)
+        attn_mask = torch.tensor(
+            [
+                [False, True, True, True, True, True],
+                [True, True, True, True, True, True],
+            ],
+            dtype=torch.bool,
+            device=device,
+        )
+        response_mask = torch.tensor(
+            [
+                [False, False, False, True, True, True],
+                [False, False, False, False, True, True],
+            ],
+            dtype=torch.bool,
+            device=device,
+        )
+        assistant_mask = torch.tensor(
+            [
+                [False, False, True, True, True, True],
+                [False, True, False, True, True, True],
+            ],
+            dtype=torch.bool,
+            device=device,
+        )
+        data = TensorDict(
+            {
+                "tokens": Tokens(full=tokens),
+                "custom_masks": Masks(
+                    all_attention_mask=attn_mask,
+                    all_response_mask=response_mask,
+                    all_assistant_mask=assistant_mask,
+                ),
+                "log_probs": TensorDict(
+                    {"full": torch.full((batch_size, seq_len), -0.5, device=device)},
+                    batch_size=[batch_size],
+                ),
+                "advantage": torch.ones(batch_size, 1, 1, device=device),
+            },
+            batch_size=[batch_size],
+        ).to_lazystack(0)
+        if not pad_output:
+            for _td in data.unbind(0):
+                m = _td["custom_masks"].all_attention_mask
+                _td["tokens"].full = _td["tokens"].full[m]
+                _td["log_probs", "full"] = _td["log_probs", "full"][m]
+                _td["custom_masks"].all_response_mask = _td[
+                    "custom_masks"
+                ].all_response_mask[m]
+                _td["custom_masks"].all_assistant_mask = _td[
+                    "custom_masks"
+                ].all_assistant_mask[m]
+                _td["custom_masks"].all_attention_mask = m[m]
+        loss_vals = loss_fn(data)
+        assert isinstance(loss_vals, GRPOLossOutput)
+        assert torch.isfinite(loss_vals.loss_objective)
+        assert torch.isfinite(loss_vals.entropy)
+
 
 @pytest.mark.slow
 @pytest.mark.integration
