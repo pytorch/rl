@@ -16,6 +16,7 @@ import tempfile
 import warnings
 from argparse import Namespace
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from operator import attrgetter
@@ -4580,6 +4581,49 @@ class TestRewardFeedback:
         assert _stored(online, ("label", "version")) == [0, 1, 1, 1, 1]
         assert provenance.version == 1
         assert model.relabelled == 2
+
+    def test_reward_model_skips_records_overwritten_during_inference(self):
+        replay = _feedback_ensemble(capacity=2)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([0, 0], [1, 1], observation=observation),
+            [False, False],
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+            assumed_negatives=0,
+        )
+        replacement = _feedback_batch([0], [0], observation=torch.zeros(1, 1))
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def overwrite_during_inference(module, inputs):
+                executor.submit(_write, replay, replacement, [False]).result(timeout=10)
+                # Inference must retain the observations it was asked to classify.
+                torch.testing.assert_close(inputs[0], observation)
+
+            handle = classifier.register_forward_pre_hook(overwrite_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        online = replay[1]
+        assert _stored(online, ("next", "observation")) == [0.0, 4.0]
+        assert _stored(online, ("next", "reward")) == [0.0, 1.0]
+        assert _stored(online, ("next", "terminated")) == [False, True]
+        assert _stored(online, ("label", "version")) == [0, 1]
+        assert _stored(online, ("next", "success_prob"))[0] == 0.0
+        assert model.relabelled == 1
 
     def test_logger_reports_false_claims_and_replay_label_error(self):
         replay = _feedback_ensemble()

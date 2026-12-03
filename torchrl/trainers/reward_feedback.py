@@ -841,26 +841,30 @@ class RewardModelHook(TrainerHookBase):
 
     @torch.no_grad()
     def _relabel(self, member) -> int:
-        size = len(member)
-        if not size:
-            return 0
-        stored = _stored_entries(
-            member,
-            [
-                CHECKED_KEY,
-                self.observation_key,
-                self.reward_key,
-                BOUNDARY_KEY,
-                FAILURE_KEY,
-            ],
-        )
+        # Capture record identities and values together. Storage views can be
+        # overwritten while inference runs after these locks are released.
+        with member._replay_lock, member._write_lock:
+            size = len(member)
+            if not size:
+                return 0
+            stored = _stored_entries(
+                member,
+                [
+                    CHECKED_KEY,
+                    self.observation_key,
+                    self.reward_key,
+                    BOUNDARY_KEY,
+                    FAILURE_KEY,
+                ],
+            ).clone()
+            index = torch.arange(size, device=member.storage.device)
+            generation = member.writer.generations_of(index)
         if CHECKED_KEY not in stored.keys(True):
             raise ValueError(
                 f"A relabelled member stores no {CHECKED_KEY!r}, so the transitions "
                 "a person checked cannot be told apart. Pass the collected and the "
                 "offline data through LabelProvenance before writing them."
             )
-        index = torch.arange(size, device=member.storage.device)
         open_rows = ~stored.get(CHECKED_KEY).reshape(-1)
         if not open_rows.any():
             return 0
@@ -884,10 +888,10 @@ class RewardModelHook(TrainerHookBase):
         patch[VERSION_KEY] = torch.full(
             (len(rows), 1), self.provenance.version, device=rows.device
         )
-        member.update_if_present(
-            index=rows, generation=member.writer.generations_of(rows), patch=patch
+        result = member.update_if_present(
+            index=rows, generation=generation[open_rows], patch=patch
         )
-        return int(changed.sum())
+        return int((changed[open_rows] & result.updated.to(changed.device)).sum())
 
     def metrics(self) -> dict[str, float]:
         return {
