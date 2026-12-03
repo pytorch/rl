@@ -66,6 +66,7 @@ from torchrl.envs import (
 )
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.modules import (
+    AdditiveGaussianModule,
     FlowMatchingPolicy,
     GRUModule,
     MLP,
@@ -104,7 +105,7 @@ from torchrl.trainers.algorithms.offline_to_online import (
 )
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
 from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 from torchrl.trainers.helpers import transformed_env_constructor
@@ -4941,6 +4942,229 @@ class TestRewardFeedback:
         torch.testing.assert_close(
             restored.classifier.state_dict(), model.classifier.state_dict()
         )
+
+
+def _small_sac_loss(
+    obs_dim: int = 3, act_dim: int = 2, value_network: bool = False
+) -> SACLoss:
+    actor = ProbabilisticActor(
+        TensorDictModule(
+            nn.Sequential(nn.Linear(obs_dim, 2 * act_dim), NormalParamExtractor()),
+            in_keys=["observation"],
+            out_keys=["loc", "scale"],
+        ),
+        in_keys=["loc", "scale"],
+        distribution_class=TanhNormal,
+        spec=Bounded(-1.0, 1.0, (act_dim,)),
+    )
+    qvalue = ValueOperator(
+        MLP(in_features=obs_dim + act_dim, out_features=1, num_cells=[8]),
+        in_keys=["observation", "action"],
+    )
+    value = None
+    if value_network:
+        value = ValueOperator(
+            MLP(in_features=obs_dim, out_features=1, num_cells=[8]),
+            in_keys=["observation"],
+        )
+    loss = SACLoss(actor, qvalue, value_network=value, num_qvalue_nets=2)
+    loss.make_value_estimator(gamma=0.9)
+    return loss
+
+
+def _sac_batch(n: int = 8, obs_dim: int = 3, act_dim: int = 2) -> TensorDict:
+    return TensorDict(
+        {
+            "observation": torch.randn(n, obs_dim),
+            "action": torch.rand(n, act_dim) * 2 - 1,
+            ("next", "observation"): torch.randn(n, obs_dim),
+            ("next", "reward"): torch.randn(n, 1),
+            ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+            ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+        },
+        [n],
+    )
+
+
+def _sac_stepper(
+    loss: SACLoss, interval: int, alpha: bool = True
+) -> SACOptimizationStepper:
+    return SACOptimizationStepper(
+        torch.optim.SGD(loss.qvalue_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD([loss.log_alpha], lr=0.1) if alpha else None,
+        actor_update_interval=interval,
+    )
+
+
+class TestSACOptimizationStepper:
+    def _make(self, interval, alpha=True):
+        loss = _small_sac_loss()
+        stepper = _sac_stepper(loss, interval, alpha)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        return loss, stepper, trainer
+
+    @staticmethod
+    def _moved(loss, stepper, trainer, batch):
+        actor = loss.actor_network_params.detach().clone()
+        critic = loss.qvalue_network_params.detach().clone()
+        alpha = loss.log_alpha.detach().clone()
+        stepper.step(trainer, batch)
+        assert all(p.grad is None for p in loss.parameters())
+        return (
+            not (loss.actor_network_params == actor).all(),
+            not (loss.qvalue_network_params == critic).all(),
+            not torch.equal(loss.log_alpha.detach(), alpha),
+        )
+
+    def test_actor_and_temperature_update_every_interval(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=3)
+        batch = _sac_batch()
+        moved = [self._moved(loss, stepper, trainer, batch) for _ in range(6)]
+        assert [actor for actor, _, _ in moved] == [True, False, False] * 2
+        assert [alpha for _, _, alpha in moved] == [True, False, False] * 2
+        assert all(critic for _, critic, _ in moved)
+
+    def test_state_dict_resumes_schedule_and_optimizer_state(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=2)
+        stepper.critic_optimizer.param_groups[0]["momentum"] = 0.9
+        batch = _sac_batch()
+        stepper.step(trainer, batch)
+        state = deepcopy(stepper.state_dict())
+        loss_b, stepper_b, trainer_b = self._make(interval=2)
+        loss_b.load_state_dict(loss.state_dict())
+        stepper_b.load_state_dict(state)
+        for update_actor in (False, True):
+            torch.manual_seed(1)
+            stepper.step(trainer, batch)
+            torch.manual_seed(1)
+            assert self._moved(loss_b, stepper_b, trainer_b, batch)[0] == update_actor
+            torch.testing.assert_close(loss_b.state_dict(), loss.state_dict())
+
+    def test_fixed_temperature_receives_no_gradient(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=1, alpha=False)
+        alpha = loss.log_alpha.detach().clone()
+        for _ in range(3):
+            stepper.step(trainer, _sac_batch())
+        assert loss.log_alpha.grad is None
+        assert torch.equal(loss.log_alpha.detach(), alpha)
+
+    def test_parameters_outside_every_optimizer_raise(self):
+        loss = _small_sac_loss(value_network=True)
+        stepper = _sac_stepper(loss, interval=2)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        with pytest.raises(ValueError, match="value_network_params"):
+            stepper.step(trainer, _sac_batch())
+
+    def test_state_dict_rejects_mismatched_temperature_optimizer(self):
+        _, with_alpha, _ = self._make(interval=2)
+        _, without_alpha, _ = self._make(interval=2, alpha=False)
+        with pytest.raises(ValueError, match="optimizers"):
+            without_alpha.load_state_dict(with_alpha.state_dict())
+        with pytest.raises(ValueError, match="optimizers"):
+            with_alpha.load_state_dict(without_alpha.state_dict())
+
+
+class TestSACTrainerOptimizationStepper:
+    obs_dim = act_dim = 7
+
+    def _make(self):
+        torch.manual_seed(0)
+        loss = _small_sac_loss(self.obs_dim, self.act_dim)
+        policy = TensorDictSequential(
+            loss.actor_network,
+            AdditiveGaussianModule(Bounded(-1.0, 1.0, (self.act_dim,)), sigma_init=0.1),
+        )
+        remote_policy = deepcopy(policy)
+        collector = Collector(
+            ContinuousActionVecMockEnv(),
+            remote_policy,
+            frames_per_batch=4,
+            total_frames=8,
+            auto_register_policy_transforms=True,
+        )
+        with pytest.warns(UserWarning, match="experimental/prototype"):
+            trainer = SACTrainer(
+                collector=collector,
+                total_frames=8,
+                frame_skip=1,
+                optim_steps_per_batch=2,
+                loss_module=loss,
+                optimization_stepper=_sac_stepper(loss, interval=2),
+                collector_policy=policy,
+                replay_buffer=TensorDictReplayBuffer(
+                    storage=LazyTensorStorage(16), batch_size=4
+                ),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+        return trainer, policy, remote_policy
+
+    def test_scheduled_updates_sync_collector_policy(self):
+        trainer, policy, remote_policy = self._make()
+        initial = deepcopy(policy.state_dict())
+        actor = trainer.loss_module.actor_network_params
+        snapshots = [actor.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(actor.detach().clone())
+        )
+        trainer.train()
+        moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
+        assert moved == [True, False, True, False]
+        assert any(
+            not torch.equal(value, initial[key])
+            for key, value in policy.state_dict().items()
+        )
+        torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
+
+    def test_collector_policy_copy_rejected(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="not a copy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=deepcopy(TensorDictSequential(loss.actor_network)),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+    def test_collector_policy_rejected_with_ray_learner(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="collector_policy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=TensorDictSequential(loss.actor_network),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                learner_backend="ray",
+                progress_bar=False,
+                enable_logging=False,
+            )
 
 
 if __name__ == "__main__":

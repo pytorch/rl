@@ -96,3 +96,15 @@ methods on one :class:`~torchrl.trainers.algorithms.OfflineToOnlineTrainer`.
    ~torchrl.trainers.reward_feedback.OracleAnswerer
    ~torchrl.trainers.reward_feedback.QueryBudget
    ~torchrl.trainers.reward_feedback.reward_patch
+
+SAC optimization
+----------------
+
+Updates the critic on every step and the actor and temperature every few
+steps, as HIL-SERL does.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.algorithms.SACOptimizationStepper

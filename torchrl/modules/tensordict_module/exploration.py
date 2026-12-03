@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from tensordict import NestedKey, TensorDictBase
+from tensordict import NestedKey, TensorDictBase, unravel_key
 from tensordict.nn import (
     TensorDictModule,
     TensorDictModuleBase,
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 __all__ = [
     "EGreedyWrapper",
     "EGreedyModule",
+    "InterventionModule",
     "AdditiveGaussianModule",
     "OrnsteinUhlenbeckProcessModule",
     "OrnsteinUhlenbeckProcessWrapper",
@@ -203,6 +204,146 @@ class EGreedyModule(TensorDictModuleBase):
             else:
                 raise RuntimeError("spec must be provided to the exploration wrapper.")
             action_tensordict.set(action_key, action)
+        return tensordict
+
+
+class InterventionModule(TensorDictModuleBase):
+    """Lets a person or a script take over from the policy, as in HIL-SERL.
+
+    Put it after the policy in a :class:`~tensordict.nn.TensorDictSequential`.
+    At each step the intervener proposes an action and a take-over flag; where
+    the flag is set, its action replaces the policy's. The policy's action and
+    the flag are saved too, so intervened steps can be routed to a demo buffer.
+    Like :class:`~torchrl.modules.EGreedyModule`, it only acts when the
+    exploration type is ``RANDOM`` or unset; otherwise the intervener is not
+    called.
+
+    Reference: Luo et al., "Precise and Dexterous Robotic Manipulation via
+    Human-in-the-Loop Reinforcement Learning", https://arxiv.org/abs/2410.21845.
+
+    .. note::
+        The saved action is the executed one, so this module suits off-policy
+        losses.
+
+    Args:
+        intervener (TensorDictModuleBase): reads the policy's input and writes
+            the proposed action and the take-over flag.
+
+    Keyword Args:
+        action_key (NestedKey, optional): the policy's action, replaced by the
+            executed one. Defaults to ``"action"``.
+        policy_action_key (NestedKey, optional): where the policy's action is
+            saved. Defaults to ``"policy_action"``.
+        intervention_key (NestedKey, optional): where the take-over flag is
+            saved, with a trailing dimension of 1. Defaults to
+            ``"intervention"``.
+        intervener_action_key (NestedKey, optional): the intervener's action.
+            Defaults to ``("intervener", "action")``.
+        intervener_active_key (NestedKey, optional): the intervener's take-over
+            flag, one value per element of the batch of the tensordict holding
+            the action (for example one per agent). Defaults to
+            ``("intervener", "active")``.
+        spec (TensorSpec, optional): if given, the intervener's action is
+            projected onto it; a :class:`~torchrl.data.Composite` is indexed
+            with ``action_key``. Defaults to ``None``.
+
+    Examples:
+        >>> import torch
+        >>> from tensordict import TensorDict
+        >>> from tensordict.nn import TensorDictModule, TensorDictSequential
+        >>> from torchrl.envs.utils import ExplorationType, set_exploration_type
+        >>> from torchrl.modules import InterventionModule
+        >>> actor = TensorDictModule(torch.nn.Linear(3, 2), in_keys=["observation"], out_keys=["action"])
+        >>> takeover = TensorDictModule(
+        ...     lambda obs: (torch.zeros(*obs.shape[:-1], 2), obs[..., 0] > 0),
+        ...     in_keys=["observation"],
+        ...     out_keys=[("intervener", "action"), ("intervener", "active")],
+        ... )
+        >>> policy = TensorDictSequential(actor, InterventionModule(takeover))
+        >>> td = TensorDict(observation=torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]), batch_size=[2])
+        >>> with set_exploration_type(ExplorationType.RANDOM):
+        ...     out = policy(td)
+        >>> out["intervention"].squeeze(-1).tolist()
+        [True, False]
+        >>> out["action"][0].tolist()
+        [0.0, 0.0]
+    """
+
+    def __init__(
+        self,
+        intervener: TensorDictModuleBase,
+        *,
+        action_key: NestedKey = "action",
+        policy_action_key: NestedKey = "policy_action",
+        intervention_key: NestedKey = "intervention",
+        intervener_action_key: NestedKey = ("intervener", "action"),
+        intervener_active_key: NestedKey = ("intervener", "active"),
+        spec: TensorSpec | None = None,
+    ) -> None:
+        super().__init__()
+        self.intervener = intervener
+        self.action_key = unravel_key(action_key)
+        self.policy_action_key = unravel_key(policy_action_key)
+        self.intervention_key = unravel_key(intervention_key)
+        self.intervener_action_key = unravel_key(intervener_action_key)
+        self.intervener_active_key = unravel_key(intervener_active_key)
+        if isinstance(spec, Composite):
+            spec = spec[self.action_key]
+        self.spec = spec
+        intervener_out = [unravel_key(key) for key in intervener.out_keys]
+        for key in (self.intervener_action_key, self.intervener_active_key):
+            if key not in intervener_out:
+                raise ValueError(
+                    f"The intervener must write {key!r}; its out_keys are "
+                    f"{intervener_out}."
+                )
+        in_keys = [self.action_key]
+        for key in intervener.in_keys:
+            key = unravel_key(key)
+            if key not in in_keys:
+                in_keys.append(key)
+        self.in_keys = in_keys
+        self.out_keys = [self.action_key, self.policy_action_key, self.intervention_key]
+
+    def _action_holder(self, tensordict: TensorDictBase) -> TensorDictBase:
+        """The tensordict holding the action, whose batch size is the batch of actions."""
+        if isinstance(self.action_key, tuple):
+            return tensordict.get(self.action_key[:-1])
+        return tensordict
+
+    def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
+        policy_action = tensordict.get(self.action_key)
+        action_batch_shape = policy_action.shape[
+            : self._action_holder(tensordict).batch_dims
+        ]
+        if exploration_type() not in (ExplorationType.RANDOM, None):
+            tensordict.set(self.policy_action_key, policy_action.clone())
+            tensordict.set(
+                self.intervention_key,
+                torch.zeros(
+                    (*action_batch_shape, 1),
+                    dtype=torch.bool,
+                    device=policy_action.device,
+                ),
+            )
+            return tensordict
+        tensordict = self.intervener(tensordict)
+        active = tensordict.get(self.intervener_active_key)
+        active = active.to(device=policy_action.device, dtype=torch.bool).reshape(
+            action_batch_shape
+        )
+        intervener_action = tensordict.get(self.intervener_action_key)
+        if self.spec is not None:
+            intervener_action = self.spec.project(intervener_action)
+        intervener_action = intervener_action.to(
+            device=policy_action.device, dtype=policy_action.dtype
+        )
+        action = torch.where(
+            expand_as_right(active, policy_action), intervener_action, policy_action
+        )
+        tensordict.set(self.policy_action_key, policy_action)
+        tensordict.set(self.action_key, action)
+        tensordict.set(self.intervention_key, active.unsqueeze(-1))
         return tensordict
 
 
