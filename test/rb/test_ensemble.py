@@ -103,6 +103,67 @@ class TestEnsemble:
             writer=TensorDictRoundRobinWriter(track_generations=True),
         )
 
+    @pytest.mark.parametrize("routing_mode", ["id", "mask"])
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_routed_write_captures_generation_before_member_overwrite(
+        self, routing_mode, shared
+    ):
+        written = threading.Event()
+        resume = threading.Event()
+        overwrite_started = threading.Event()
+
+        class PausingReplayBuffer(TensorDictReplayBuffer):
+            def extend(self, data, **kwargs):
+                if data["value"].item() == 1:
+                    overwrite_started.set()
+                index = super().extend(data, **kwargs)
+                if data["value"].item() == 0:
+                    written.set()
+                    assert resume.wait(10)
+                return index
+
+        member = PausingReplayBuffer(
+            storage=LazyTensorStorage(1),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+            shared=shared,
+        )
+        rb = ReplayBufferEnsemble(
+            member, routing_key="route", routing_mode=routing_mode
+        )
+        data = TensorDict(
+            {
+                "value": torch.tensor([0]),
+                "route": torch.tensor([0] if routing_mode == "id" else [[True]]),
+            },
+            [1],
+        )
+        replacement = data.clone().set("value", torch.tensor([1]))
+        if routing_mode == "mask":
+            replacement = replacement.exclude("route")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            write = executor.submit(rb.extend, data)
+            try:
+                assert written.wait(10)
+                overwrite = executor.submit(member.extend, replacement)
+                assert overwrite_started.wait(10)
+                # A direct write must wait until the routed address is captured.
+                with pytest.raises(FuturesTimeoutError):
+                    overwrite.result(timeout=0.1)
+            finally:
+                resume.set()
+            address = write.result(timeout=10)
+            overwrite.result(timeout=10)
+
+        assert address["index_generation"].eq(0).all()
+        result = rb.update_if_present(
+            index=address,
+            generation=address["index_generation"],
+            patch={"value": torch.tensor([99])},
+        )
+        assert not result.updated.any()
+        assert member[:]["value"].tolist() == [1]
+
     def test_routed_write_and_conditional_update(self):
         members = [self._make_routed_member(2) for _ in range(2)]
         rb = ReplayBufferEnsemble(*members, routing_key=("collector", "env_id"))

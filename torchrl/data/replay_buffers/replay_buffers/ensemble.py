@@ -513,17 +513,20 @@ class ReplayBufferEnsemble(ReplayBuffer):
     def _write_member(
         self, member_buffer: ReplayBuffer, member_data: TensorDictBase, device
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        member_index = member_buffer.extend(member_data)
-        if isinstance(member_index, tuple):
-            member_index = torch.stack(member_index, -1)
-        else:
-            member_index = torch.as_tensor(member_index, device=device)
-        if member_index.ndim == 0:
-            member_index = member_index.unsqueeze(0)
-        member_index = member_index.to(device)
-        if not self._writer.tracks_generations:
-            return member_index, None
-        generation = member_buffer.writer.generations_of(member_index)
+        # Direct member writers must not overwrite these slots before their
+        # generations have been captured for the routed write's addresses.
+        with member_buffer._replay_lock, member_buffer._write_lock:
+            member_index = member_buffer.extend(member_data)
+            if isinstance(member_index, tuple):
+                member_index = torch.stack(member_index, -1)
+            else:
+                member_index = torch.as_tensor(member_index, device=device)
+            if member_index.ndim == 0:
+                member_index = member_index.unsqueeze(0)
+            member_index = member_index.to(device)
+            if not self._writer.tracks_generations:
+                return member_index, None
+            generation = member_buffer.writer.generations_of(member_index)
         slots = (
             member_index[..., 0] if member_buffer.storage.ndim > 1 else member_index
         ).reshape(-1)
