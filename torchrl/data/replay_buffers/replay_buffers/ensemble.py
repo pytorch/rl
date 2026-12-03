@@ -1210,7 +1210,9 @@ class ReplayBufferEnsemble(ReplayBuffer):
             part_members = []
             generations = []
             start = 0
-            counts = self._sampler.quota_counts(batch_size)
+            counts = torch.bincount(
+                index.get("buffer_ids"), minlength=len(self._rbs)
+            ).tolist()
             for member_id, count in enumerate(counts):
                 if not count:
                     continue

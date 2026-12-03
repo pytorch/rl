@@ -1100,7 +1100,8 @@ class TestEnsemble:
 
         assert restored.fractions.tolist() == [0.25, 0.75]
 
-    def test_fractions_change_during_prefetch_keeps_labels(self):
+    @pytest.mark.parametrize("owner", ["ensemble", "sampler"])
+    def test_fractions_change_during_prefetch_keeps_labels(self, owner):
         members = [
             TensorDictReplayBuffer(storage=LazyTensorStorage(500)) for _ in range(2)
         ]
@@ -1110,8 +1111,9 @@ class TestEnsemble:
             *members, fractions=[0.1, 0.9], batch_size=1024, prefetch=2
         )
 
+        target = rb if owner == "ensemble" else rb.sampler
         for step in range(100):
-            rb.fractions = [0.9, 0.1] if step % 2 else [0.1, 0.9]
+            target.fractions = [0.9, 0.1] if step % 2 else [0.1, 0.9]
             sample = rb.sample()
             assert (sample["member"] == sample["index", "buffer_ids"]).all()
 
