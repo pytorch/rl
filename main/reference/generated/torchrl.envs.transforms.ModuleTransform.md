@@ -26,7 +26,14 @@ moved).
 an actor with this name already exists, the existing actor will be used.
 - **observation_spec_transform** ([*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*or**Callable**[**[*[*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*]**,*[*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*]*) - either a new spec for the observation
 after it has been transformed by the module, or a function that modifies the existing spec.
-Defaults to None (observation specs remain unchanged).
+When set, the module also runs at reset if every key it reads is
+in the reset output, so the observations it adds exist from the
+first step. Only the outputs present in the transformed
+observation spec are written at reset, so reward and done outputs
+never are. A module that reads step-only keys such as `"reward"`
+still runs only after steps. With `RayModuleTransform`
+nothing is written at reset, since the actor has no parent env. Defaults to None (specs unchanged, and the
+module only runs after steps).
 - **done_spec_transform** ([*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*or**Callable**[**[*[*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*]**,*[*TensorSpec*](torchrl.data.TensorSpec.html#torchrl.data.TensorSpec)*]*) - either a new spec for the done
 after it has been transformed by the module, or a function that modifies the existing spec.
 Defaults to None (done specs remain unchanged).
