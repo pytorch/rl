@@ -77,8 +77,32 @@ def _stored_entries(member, keys: Sequence[NestedKey]) -> TensorDictBase:
     size = len(member)
     data = getattr(storage, "_storage", None)
     if is_tensor_collection(data):
-        return data.select(*keys)[:size]
-    return storage.get(torch.arange(size, device=storage.device)).select(*keys)
+        return data.select(*keys, strict=False)[:size]
+    return storage.get(torch.arange(size, device=storage.device)).select(
+        *keys, strict=False
+    )
+
+
+def _check_replay_buffer(
+    replay_buffer: ReplayBufferEnsemble, owner: str, *, mask: bool
+) -> None:
+    """Fails early on a buffer whose stored records cannot be found again by address."""
+    if not isinstance(replay_buffer, ReplayBufferEnsemble):
+        raise TypeError(
+            f"{owner} needs a ReplayBufferEnsemble, got {type(replay_buffer).__name__}: "
+            "only an ensemble returns the write addresses its stored records are "
+            "revised through."
+        )
+    if mask and replay_buffer.routing_mode != "mask":
+        raise ValueError(
+            f"{owner} needs an ensemble with routing_mode='mask', whose write "
+            "addresses list every stored copy of a transition."
+        )
+    if not replay_buffer.writer.tracks_generations:
+        raise ValueError(
+            f"{owner} needs member writers built with track_generations=True, so "
+            "an overwritten record is never revised in place of the original."
+        )
 
 
 def reward_patch(
@@ -118,6 +142,15 @@ class LabelProvenance(TensorDictModuleBase):
     ``("label", "boundary")`` (whether it ended its episode when collected,
     which :func:`reward_patch` needs to turn a false success into a time-out).
     :class:`RewardModelHook` raises :attr:`version` after each refit.
+
+    Offline data (demos) should go through it as well before it is written.
+    :class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`
+    stores collected transitions with the keys of the offline data, so when
+    the offline data lacks these keys they are dropped from the collected
+    transitions too, and :class:`RewardFeedbackHook` (with ``write_back=True``)
+    and :class:`RewardModelHook` raise. Whatever their checked flag, offline
+    rows are never relabelled unless :class:`RewardModelHook` is built with
+    ``relabel_offline=True``.
 
     Keyword Args:
         version (int, optional): starting reward model version. Defaults to ``0``.
@@ -287,9 +320,23 @@ class RewardFeedbackHook(TrainerHookBase):
     become negatives for the next classifier rather than corrections to the
     running buffer.
 
+    Before choosing, the entries ``query_rule`` reads (other than ``"age"``)
+    and ``reward_key`` are read again from the buffer, so the rule and the
+    counts of corrections see the rewards as they are stored now, for
+    instance after a :class:`RewardModelHook` relabelled them. Candidates whose
+    stored copies were all overwritten, or that are stored as checked, are
+    dropped. Only collected transitions are candidates: offline data (demos)
+    is never asked about.
+
+    With ``write_back=True`` the collected batch must hold
+    ``("label", "boundary")`` from :class:`LabelProvenance`, which the replay
+    hook keeps only if the offline data carries the provenance keys too.
+
     Args:
         replay_buffer (ReplayBufferEnsemble): buffer the transitions were
-            written to, with generation-tracking writers.
+            written to, in ``routing_mode="mask"`` with generation-tracking
+            writers. Any other buffer raises, since it returns no addresses to
+            revise its records through.
         query_rule (TensorDictModuleBase): writes a ``"score"`` per candidate;
             candidates scored zero are never asked about. It may read ``"age"``,
             the number of batches since the candidate was collected.
@@ -325,6 +372,7 @@ class RewardFeedbackHook(TrainerHookBase):
     ) -> None:
         if window < 1:
             raise ValueError(f"window must be positive, got {window}.")
+        _check_replay_buffer(replay_buffer, type(self).__name__, mask=True)
         self.replay_buffer = replay_buffer
         self.query_rule = query_rule
         self.answerer = answerer
@@ -334,15 +382,17 @@ class RewardFeedbackHook(TrainerHookBase):
         self.observation_key = unravel_key(observation_key)
         self.reward_key = unravel_key(reward_key)
         self.write_back = bool(write_back)
+        rule_keys = {unravel_key(k) for k in query_rule.in_keys} - {"age"}
         keys = {
             self.observation_key,
             self.reward_key,
-            BOUNDARY_KEY,
-            *(unravel_key(k) for k in query_rule.in_keys),
+            *rule_keys,
             *(unravel_key(k) for k in answerer.in_keys),
         }
-        keys.discard("age")
+        if self.write_back:
+            keys.add(BOUNDARY_KEY)
         self._keys = sorted(keys, key=str)
+        self._current_keys = sorted(rule_keys | {self.reward_key}, key=str)
         self._pool: list[TensorDictBase] = []
         self._batch_id = -1
         self._answers: list[TensorDictBase] = []
@@ -358,8 +408,28 @@ class RewardFeedbackHook(TrainerHookBase):
         return torch.cat(self._answers)
 
     def __call__(self, batch: TensorDictBase | None) -> TensorDictBase | None:
-        if batch is None or self.address_key not in batch.keys(True):
+        if batch is None:
             return batch
+        present = batch.keys(True)
+        if self.address_key not in present:
+            raise RuntimeError(
+                f"The batch holds no write addresses under {self.address_key!r}. "
+                "Register this hook after the OfflineToOnlineReplayBufferHook "
+                "writing to the same ensemble (OfflineToOnlineTrainer registers "
+                "one itself)."
+            )
+        missing = [key for key in self._keys if key not in present]
+        if missing:
+            hint = (
+                " Provenance keys are dropped when the offline data lacks them: "
+                "pass the offline data through LabelProvenance before writing it."
+                if BOUNDARY_KEY in missing
+                else ""
+            )
+            raise ValueError(
+                f"The collected batch is missing {missing}, needed to ask "
+                f"about it.{hint}"
+            )
         self._batch_id += 1
         frames = batch.shape[0]
         part = batch.select(*self._keys)
@@ -374,12 +444,62 @@ class RewardFeedbackHook(TrainerHookBase):
         return batch
 
     @torch.no_grad()
+    def _current(self, candidates: TensorDictBase) -> torch.Tensor:
+        """Reads the candidates' entries as stored now and says which can be asked about.
+
+        Each candidate is read from its last stored copy whose slot was not
+        overwritten. A candidate is eligible when such a copy exists and it is
+        not stored as checked.
+        """
+        address = candidates.get("address")
+        present = address.get("present")
+        index = address.get("index")
+        generation = address.get("index_generation")
+        found = torch.zeros_like(present[:, 0])
+        checked = torch.zeros_like(found)
+        for member_id in reversed(range(present.shape[-1])):
+            rows = (present[:, member_id] & ~found).nonzero().squeeze(-1)
+            if not rows.numel():
+                continue
+            member = self.replay_buffer[member_id]
+            local = index[rows, member_id]
+            live = member.writer.generations_of(local).reshape(-1).to(
+                generation.device
+            ) == generation[rows, member_id].reshape(-1)
+            rows, local = rows[live], local[live]
+            if not rows.numel():
+                continue
+            stored = _stored_entries(member, [*self._current_keys, CHECKED_KEY])
+            stored = stored[local.to(stored.device)]
+            for key in self._current_keys:
+                if key in stored.keys(True):
+                    value = candidates.get(key)
+                    value[rows] = stored.get(key).to(value.device, value.dtype)
+            if CHECKED_KEY in stored.keys(True):
+                checked[rows] = stored.get(CHECKED_KEY).reshape(-1).to(checked.device)
+            found[rows] = True
+        return found & ~checked
+
+    def _close(self, rows: torch.Tensor) -> None:
+        offset = 0
+        for part in self._pool:
+            local = rows[(rows >= offset) & (rows < offset + part.shape[0])] - offset
+            part.get("checked")[local] = True
+            offset += part.shape[0]
+
+    @torch.no_grad()
     def _ask(self, questions: int) -> None:
         candidates = torch.cat(self._pool)
         open_rows = (~candidates.get("checked")).nonzero().squeeze(-1)
         if not open_rows.numel():
             return
         open_candidates = candidates[open_rows]
+        eligible = self._current(open_candidates)
+        self._close(open_rows[~eligible])
+        open_rows = open_rows[eligible]
+        open_candidates = open_candidates[eligible]
+        if not open_rows.numel():
+            return
         open_candidates.set(
             "age", (self._batch_id - open_candidates.get("batch_id")).float()
         )
@@ -413,12 +533,7 @@ class RewardFeedbackHook(TrainerHookBase):
                 [k],
             )
         )
-        rows = open_rows[chosen]
-        offset = 0
-        for part in self._pool:
-            local = rows[(rows >= offset) & (rows < offset + part.shape[0])] - offset
-            part.get("checked")[local] = True
-            offset += part.shape[0]
+        self._close(open_rows[chosen])
 
     def metrics(self) -> dict[str, float]:
         answers = self.answers
@@ -470,17 +585,29 @@ class RewardModelHook(TrainerHookBase):
     labelled data (for instance demo frames whose success the demonstrator
     marked), the answers of a :class:`RewardFeedbackHook`, and optionally
     ``assumed_negatives`` unchecked online transitions labelled as failures, as
-    VICE does. Each stored transition that is not checked is then relabelled
-    with :func:`reward_patch` and stamped with the new
+    VICE does. Each transition of the online member that is not checked is then
+    relabelled with :func:`reward_patch` and stamped with the new
     :class:`LabelProvenance` version. The classifier is updated in place, so an
     environment transform holding the same module labels new transitions with
     it too.
 
+    Offline rewards are treated as checked: the rows of the offline members,
+    demos and the collected transitions copied there alike, keep the reward
+    they were stored with (answers of a :class:`RewardFeedbackHook` still
+    patch every copy). With ``relabel_offline=True`` their unchecked rows are
+    relabelled too, so demos whose reward must be kept should then be stored
+    with ``("label", "checked")`` set to ``True``.
+
+    The classifier is called on observations where they are stored: on the
+    replay storage device when relabelling and on the CPU when refitting. A
+    classifier kept on another device moves its inputs there itself; the refit
+    loss is computed on the device of its outputs.
+
     Args:
         classifier (nn.Module): maps an observation to ``(probability,
             prediction)`` and exposes ``logits(observation)`` for training.
-        replay_buffer (ReplayBufferEnsemble): buffer whose members are relabelled;
-            the last member is the online one.
+        replay_buffer (ReplayBufferEnsemble): buffer whose online member, the
+            last one, is relabelled, with generation-tracking writers.
         provenance (LabelProvenance): version stamp raised after each refit.
 
     Keyword Args:
@@ -501,6 +628,8 @@ class RewardModelHook(TrainerHookBase):
             relabelling. Defaults to ``("next", "success_prob")``.
         seed (int, optional): seed of the refit's minibatch sampling. Defaults
             to ``0``.
+        relabel_offline (bool, optional): whether the unchecked rows of the
+            offline members are relabelled as well. Defaults to ``False``.
     """
 
     def __init__(
@@ -519,9 +648,11 @@ class RewardModelHook(TrainerHookBase):
         observation_key: NestedKey = ("next", "observation"),
         prob_key: NestedKey = ("next", "success_prob"),
         seed: int = 0,
+        relabel_offline: bool = False,
     ) -> None:
         if refit_every < 1:
             raise ValueError(f"refit_every must be positive, got {refit_every}.")
+        _check_replay_buffer(replay_buffer, type(self).__name__, mask=False)
         self.classifier = classifier
         self.replay_buffer = replay_buffer
         self.provenance = provenance
@@ -535,6 +666,7 @@ class RewardModelHook(TrainerHookBase):
         self.observation_key = unravel_key(observation_key)
         self.prob_key = unravel_key(prob_key)
         self.generator = torch.Generator().manual_seed(seed)
+        self.relabel_offline = bool(relabel_offline)
         self._batch_id = -1
         self.refits = 0
         self.relabelled = 0
@@ -552,7 +684,8 @@ class RewardModelHook(TrainerHookBase):
         self.last_loss = self._refit(data.get("observation"), data.get("label"))
         self.provenance.version += 1
         self.refits += 1
-        for member in self.replay_buffer._rbs:
+        members = self.replay_buffer._rbs
+        for member in members if self.relabel_offline else members[-1:]:
             self.relabelled += self._relabel(member)
         return batch
 
@@ -588,11 +721,8 @@ class RewardModelHook(TrainerHookBase):
         return data if data.shape[0] else None
 
     def _refit(self, observation: torch.Tensor, label: torch.Tensor) -> float:
-        device = next(self.classifier.parameters()).device
-        observation = observation.to(device)
-        label = label.float().reshape(-1).to(device)
+        label = label.float().reshape(-1)
         pos_weight = (1 - label).sum() / label.sum().clamp_min(1)
-        loss_fn = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
         optimizer = torch.optim.Adam(self.classifier.parameters(), lr=self.lr)
         loss = torch.zeros(())
         with torch.enable_grad():
@@ -601,13 +731,19 @@ class RewardModelHook(TrainerHookBase):
                     len(label),
                     (min(self.batch_size, len(label)),),
                     generator=self.generator,
-                ).to(device)
-                logits = self.classifier.logits(observation[rows])
-                loss = loss_fn(logits.squeeze(-1), label[rows])
+                )
+                logits = self.classifier.logits(
+                    observation[rows.to(observation.device)]
+                ).squeeze(-1)
+                loss = nn.functional.binary_cross_entropy_with_logits(
+                    logits,
+                    label[rows].to(logits.device),
+                    pos_weight=pos_weight.to(logits.device),
+                )
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
-        return float(loss)
+        return float(loss.detach())
 
     @torch.no_grad()
     def _relabel(self, member) -> int:
@@ -618,13 +754,18 @@ class RewardModelHook(TrainerHookBase):
             member,
             [CHECKED_KEY, self.observation_key, ("next", "reward"), BOUNDARY_KEY],
         )
+        if CHECKED_KEY not in stored.keys(True):
+            raise ValueError(
+                f"A relabelled member stores no {CHECKED_KEY!r}, so the transitions "
+                "a person checked cannot be told apart. Pass the collected and the "
+                "offline data through LabelProvenance before writing them."
+            )
         index = torch.arange(size, device=member.storage.device)
         open_rows = ~stored.get(CHECKED_KEY).reshape(-1)
         if not open_rows.any():
             return 0
-        device = next(self.classifier.parameters()).device
         outputs = [
-            self.classifier(chunk.to(device))
+            self.classifier(chunk)
             for chunk in stored.get(self.observation_key).split(16 * self.batch_size)
         ]
         prob = torch.cat([chunk_prob for chunk_prob, _ in outputs])
@@ -707,7 +848,8 @@ class HumanFeedbackLogger(TrainerHookBase):
         query_seconds (float, optional): human seconds per answer. Defaults to ``3.0``.
         window (int, optional): batches averaged for the intervention rate.
             Defaults to ``20``.
-        audit_every (int, optional): batches between replay audits. Defaults to ``10``.
+        audit_every (int, optional): batches between replay audits, the first
+            batch included. Defaults to ``10``.
         episode_success_key (NestedKey, optional): ground-truth episode success
             at episode ends. Defaults to ``("next", "episode_success")``.
         episode_reward_key (NestedKey, optional): episode reward at episode ends.
@@ -739,6 +881,8 @@ class HumanFeedbackLogger(TrainerHookBase):
         self.reward_model = reward_model
         self.query_seconds = float(query_seconds)
         self.window = int(window)
+        if audit_every < 1:
+            raise ValueError(f"audit_every must be positive, got {audit_every}.")
         self.audit_every = int(audit_every)
         self.episode_success_key = unravel_key(episode_success_key)
         self.episode_reward_key = unravel_key(episode_reward_key)
@@ -779,7 +923,10 @@ class HumanFeedbackLogger(TrainerHookBase):
             out["reward/false_claims"] = float(self.false_claims)
             out["reward/false_claim_rate"] = self.false_claims / max(self.failures, 1)
             out["reward/missed"] = float(self.missed)
-            if self.replay_buffer is not None and self._batches % self.audit_every == 1:
+            if (
+                self.replay_buffer is not None
+                and (self._batches - 1) % self.audit_every == 0
+            ):
                 out.update(self._audit())
         done = batch.get(("next", "done")).reshape(-1)
         if done.any():

@@ -46,6 +46,8 @@ from torchrl.data import (
     LazyMemmapStorage,
     LazyTensorStorage,
     ListStorage,
+    OfflineToOnlineReplayBuffer,
+    ReplayBuffer,
     ReplayBufferEnsemble,
     SamplerWithoutReplacement,
     TensorDictPrioritizedReplayBuffer,
@@ -95,7 +97,10 @@ from torchrl.trainers.algorithms.ddpg import DDPGTrainer
 from torchrl.trainers.algorithms.dqn import DQNTrainer
 from torchrl.trainers.algorithms.grpo import GRPOTrainer
 from torchrl.trainers.algorithms.iql import IQLTrainer
-from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
+from torchrl.trainers.algorithms.offline_to_online import (
+    OfflineToOnlineReplayBufferHook,
+    OfflineToOnlineTrainer,
+)
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
 from torchrl.trainers.algorithms.sac import SACTrainer
@@ -4405,18 +4410,48 @@ def _feedback_batch(reward, success, observation=None):
 
 
 def _write(replay, data, copy):
-    routed = data.clone(False)
-    routed.set(
-        "route",
-        torch.stack([torch.tensor(copy), torch.ones(len(copy), dtype=torch.bool)], -1),
-    )
-    batch = data.clone()
-    batch.set("replay_address", replay.extend(routed))
-    return batch
+    data = data.clone()
+    data.set("intervention", torch.tensor(copy).unsqueeze(-1))
+    hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
+    return hook.extend(data)
 
 
 def _stored(member, key):
     return member.storage.get(torch.arange(len(member))).get(key).reshape(-1).tolist()
+
+
+class _ThresholdClassifier(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(()))
+
+    def logits(self, observation):
+        return self.scale * (observation[..., :1] - 2.5)
+
+    def forward(self, observation):
+        prob = torch.sigmoid(self.logits(observation))
+        return prob, prob > 0.5
+
+
+def _feedback_trainer(replay):
+    loss = make_fql_loss()
+    return OfflineToOnlineTrainer(
+        loss_module=loss,
+        optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+        replay_buffer=replay,
+        target_net_updater=SoftUpdate(loss, tau=0.1),
+        offline_copy_key="intervention",
+        enable_logging=False,
+        progress_bar=False,
+    )
+
+
+def _collect(trainer, data, intervention=None):
+    data = data.clone()
+    if intervention is None:
+        intervention = [False] * data.shape[0]
+    data.set("intervention", torch.tensor(intervention).unsqueeze(-1))
+    trainer.optim_steps(data, optim_steps_per_batch=0)
 
 
 class TestRewardFeedback:
@@ -4508,18 +4543,6 @@ class TestRewardFeedback:
         assert _stored(replay[1], ("label", "checked")) == [True, False, True, False]
 
     def test_reward_model_relabels_only_unchecked_transitions(self):
-        class ThresholdClassifier(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.scale = nn.Parameter(torch.ones(()))
-
-            def logits(self, observation):
-                return self.scale * (observation[..., :1] - 2.5)
-
-            def forward(self, observation):
-                prob = torch.sigmoid(self.logits(observation))
-                return prob, prob > 0.5
-
         replay = _feedback_ensemble()
         batch = _write(
             replay, _feedback_batch([1, 0, 0, 0, 0], [0, 0, 0, 1, 1]), [False] * 5
@@ -4529,7 +4552,7 @@ class TestRewardFeedback:
         )
         provenance = LabelProvenance()
         model = RewardModelHook(
-            ThresholdClassifier(),
+            _ThresholdClassifier(),
             replay,
             provenance,
             feedback=feedback,
@@ -4567,6 +4590,147 @@ class TestRewardFeedback:
         assert out["reward/missed"] == 1.0
         assert out["replay/label_error_online"] == 0.5
         assert out["replay/false_positive_rows_online"] == 1.0
+
+    def test_logger_audits_every_batch_with_audit_every_one(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([1, 0], [0, 0])
+        data.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        _write(replay, data, [False] * 2)
+        logger = HumanFeedbackLogger(
+            control_freq=1.0,
+            oracle_key=("next", "success"),
+            replay_buffer=replay,
+            audit_every=1,
+        )
+        audits = [logger(data).get("replay/label_error_online") for _ in range(2)]
+        assert audits == [0.5, 0.5]
+
+    def test_questions_follow_rewards_relabelled_since_collection(self):
+        replay = _feedback_ensemble()
+        trainer = _feedback_trainer(replay)
+        provenance = LabelProvenance()
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=200.0
+        )
+        feedback.register(trainer)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        ).register(trainer)
+        _collect(trainer, _feedback_batch([1, 0, 0], [0, 0, 0]))
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0]
+        _collect(trainer, _feedback_batch([0, 0, 0], [0, 0, 0]))
+        assert feedback.questions == 0
+        assert feedback.corrected == 0
+        assert feedback.false_positives == 0
+
+    def test_reward_model_keeps_offline_rewards(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1], observation=torch.zeros(2, 1))
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )
+        model.register(trainer)
+        _collect(
+            trainer,
+            _feedback_batch([0, 0, 0, 0], [0, 0, 0, 0]),
+            intervention=[True, False, False, False],
+        )
+        assert _stored(replay[0], ("next", "reward")) == [1.0, 1.0, 0.0]
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0, 1.0]
+
+    def test_offline_data_without_provenance(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1]).exclude("label")
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=500.0, write_back=False
+        )
+        feedback.register(trainer)
+        _collect(trainer, _feedback_batch([1, 0], [0, 0]))
+        assert feedback.questions == 1
+        assert feedback.false_positives == 1
+        batch = _feedback_batch([1], [0])
+        batch.set("intervention", torch.zeros(1, 1, dtype=torch.bool))
+        stored = trainer.replay_hook.extend(batch)
+        with pytest.raises(ValueError, match="LabelProvenance"):
+            RewardFeedbackHook(
+                replay, ClaimedPositives(), OracleAnswerer(), rate=500.0
+            )(stored)
+
+    def test_feedback_rejects_buffers_without_write_addresses(self):
+        members = [
+            TensorDictReplayBuffer(
+                storage=LazyTensorStorage(4),
+                writer=TensorDictRoundRobinWriter(track_generations=True),
+            )
+            for _ in range(2)
+        ]
+        with pytest.raises(ValueError, match="routing_mode='mask'"):
+            RewardFeedbackHook(
+                ReplayBufferEnsemble(*members, routing_key="route"),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+        offline = ReplayBuffer(storage=LazyTensorStorage(4))
+        offline.extend(_feedback_batch([0], [0]))
+        with pytest.raises(TypeError, match="ReplayBufferEnsemble"):
+            RewardFeedbackHook(
+                OfflineToOnlineReplayBuffer(offline_dataset=offline, online_capacity=4),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+
+    def test_reward_model_state_dict_roundtrip(self):
+        def make(replay):
+            return RewardModelHook(
+                _ThresholdClassifier(),
+                replay,
+                LabelProvenance(),
+                labelled=TensorDict(
+                    observation=torch.arange(4.0).unsqueeze(-1),
+                    label=torch.tensor([True, False, True, False]),
+                ).auto_batch_size_(),
+                refit_every=2,
+                steps=3,
+                batch_size=2,
+                seed=1,
+            )
+
+        replay = _feedback_ensemble()
+        batch = _write(replay, _feedback_batch([0], [0]), [False])
+        model = make(replay)
+        model(batch)
+        restored = make(replay)
+        restored.load_state_dict(model.state_dict())
+        for hook in (model, restored):
+            hook(batch)
+            hook(batch)
+        assert restored.provenance.version == model.provenance.version == 2
+        assert restored.refits == model.refits == 2
+        torch.testing.assert_close(
+            restored.classifier.state_dict(), model.classifier.state_dict()
+        )
 
 
 if __name__ == "__main__":
