@@ -12,6 +12,7 @@ from typing import Any
 
 import torch
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn.utils import _set_dispatch_td_nn_modules
 from tensordict.utils import NestedKey, unravel_key
 from torch import optim
 
@@ -55,7 +56,8 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     :meth:`~torchrl.data.ReplayBufferEnsemble.update_if_present`.
 
     Until the online member of an ensemble holds data, :meth:`sample` draws from
-    the offline member only, so offline updates can run before collection.
+    the offline member only, so offline updates can run before collection. The
+    ensemble's transform is applied to these batches as to mixed ones.
 
     With an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, the state dict
     holds the online buffer and the transitions copied to the offline buffer,
@@ -73,8 +75,11 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
         offline_copy_key (NestedKey, optional): boolean entry of the collected
             batch, one value per transition, marking transitions written to the
             offline member too. Requires a two-member ensemble in mask routing
-            mode or an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`.
-            Defaults to ``None`` (online buffer only).
+            mode or an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`. The
+            copies are written to the offline buffer's own storage: an offline
+            dataset that already fills its capacity has its oldest rows
+            overwritten, so give it room for the copies. Defaults to ``None``
+            (online buffer only).
         address_key (NestedKey, optional): entry of the returned batch holding the
             ensemble's write addresses. Defaults to ``"replay_address"``.
     """
@@ -190,10 +195,16 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     def _offline_only_sample(self, replay: ReplayBufferEnsemble) -> TensorDictBase:
         """Samples the offline member, with an index the ensemble can route back.
 
-        The member's own ``"index"`` is wrapped with ``"buffer_ids"`` set to the
-        offline member, so priority updates through the ensemble reach it.
+        The ensemble's own transform is applied after the member's, as
+        :meth:`~torchrl.data.ReplayBufferEnsemble.sample` does. The member's
+        ``"index"`` is wrapped with ``"buffer_ids"`` set to the offline member,
+        so priority updates through the ensemble reach it.
         """
         sample = replay[0].sample(self.batch_size or replay.batch_size)
+        transform = replay.transform
+        if transform is not None and len(transform):
+            with sample.unlock_(), _set_dispatch_td_nn_modules(True):
+                sample = transform(sample)
         index = sample.get("index", None)
         if isinstance(index, torch.Tensor):
             leading = sample.batch_size

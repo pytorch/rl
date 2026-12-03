@@ -27,6 +27,7 @@ from torchrl.data.datasets import utils as dataset_utils
 from torchrl.data.datasets.utils import load_dataset, register_dataset
 from torchrl.data.replay_buffers.offline_to_online import prefill_replay_buffer
 from torchrl.data.replay_buffers.samplers import ConsumingSampler, SliceSampler
+from torchrl.envs import RewardScaling
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.modules import FlowMatchingPolicy, MLP, OneStepPolicy, ValueOperator
 from torchrl.objectives import FQLLoss, SoftUpdate
@@ -1055,6 +1056,26 @@ class TestOfflineToOnlineTrainer:
 
         demo_index = demo.sample(256, return_info=True)[1]["index"]
         assert (demo_index == target).float().mean() > 0.95
+
+    def test_offline_only_sample_applies_ensemble_transform(self):
+        replay = ReplayBufferEnsemble(
+            TensorDictReplayBuffer(storage=LazyTensorStorage(16)),
+            TensorDictReplayBuffer(storage=LazyTensorStorage(16)),
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=4,
+            transform=RewardScaling(loc=0.0, scale=10.0, in_keys=["reward"]),
+        )
+        replay[0].extend(TensorDict(reward=torch.ones(8, 1), batch_size=[8]))
+        hook = OfflineToOnlineReplayBufferHook(replay)
+
+        offline_only = hook.sample(None)
+        replay[1].extend(TensorDict(reward=torch.ones(8, 1), batch_size=[8]))
+        mixed = hook.sample(None)
+
+        assert offline_only["reward"].reshape(-1).tolist() == [10.0] * 4
+        assert mixed["reward"].reshape(-1).tolist() == [10.0] * 4
 
     def test_online_requires_collector(self):
         from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
