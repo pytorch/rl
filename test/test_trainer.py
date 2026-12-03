@@ -4389,18 +4389,26 @@ def _feedback_ensemble(capacity: int = 16) -> ReplayBufferEnsemble:
     )
 
 
-def _feedback_batch(reward, success, observation=None):
+def _feedback_batch(reward, success, observation=None, terminated=None, truncated=None):
     n = len(reward)
     reward = torch.tensor(reward, dtype=torch.bool).unsqueeze(-1)
+    terminated = (
+        reward.clone() if terminated is None else torch.tensor(terminated).unsqueeze(-1)
+    )
+    truncated = (
+        torch.zeros(n, 1, dtype=torch.bool)
+        if truncated is None
+        else torch.tensor(truncated).unsqueeze(-1)
+    )
     data = TensorDict(
         {
             ("next", "observation"): observation
             if observation is not None
             else torch.arange(n, dtype=torch.float).unsqueeze(-1),
             ("next", "reward"): reward.float(),
-            ("next", "done"): reward.clone(),
-            ("next", "terminated"): reward.clone(),
-            ("next", "truncated"): torch.zeros(n, 1, dtype=torch.bool),
+            ("next", "done"): terminated | truncated,
+            ("next", "terminated"): terminated,
+            ("next", "truncated"): truncated,
             ("next", "success"): torch.tensor(success, dtype=torch.bool).unsqueeze(-1),
             ("next", "success_prob"): reward.float(),
         },
@@ -4700,6 +4708,100 @@ class TestRewardFeedback:
                 OracleAnswerer(),
                 rate=1.0,
             )
+
+    def test_reward_key_is_read_and_written(self):
+        key = ("next", "task", "reward")
+        claimed = torch.tensor([[1.0], [0.0], [1.0]])
+        data = TensorDict(
+            {
+                ("next", "observation"): torch.tensor([[0.0], [3.0], [1.0]]),
+                ("next", "reward"): torch.zeros(3, 1),
+                ("next", "done"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "task", "reward"): claimed,
+                ("next", "task", "done"): claimed.bool(),
+                ("next", "task", "terminated"): claimed.bool(),
+                ("next", "task", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "success"): torch.tensor([[False], [False], [True]]),
+                ("next", "success_prob"): claimed.clone(),
+            },
+            [3],
+        )
+        provenance = LabelProvenance(reward_key=key)
+        data = provenance(data)
+        replay = _feedback_ensemble()
+        batch = _write(replay, data, [False] * 3)
+        feedback = RewardFeedbackHook(
+            replay,
+            ClaimedPositives(reward_key=key),
+            OracleAnswerer(),
+            rate=1000.0,
+            reward_key=key,
+        )
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            feedback=feedback,
+            refit_every=1,
+            steps=0,
+            reward_key=key,
+        )
+        logger = HumanFeedbackLogger(control_freq=1.0, reward_key=key)
+
+        model(feedback(batch))
+        out = logger(data)
+
+        online = replay[1]
+        assert feedback.questions == 2
+        assert feedback.false_positives == 1
+        assert _stored(online, key) == [0.0, 1.0, 1.0]
+        assert _stored(online, ("next", "task", "terminated")) == [False, True, True]
+        assert _stored(online, ("next", "task", "truncated")) == [True, False, False]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "done")) == [False, False, False]
+        assert out["reward/claims"] == 2.0
+        assert out["human/intervention_rate"] == 0.0
+
+    def test_relabelling_keeps_failure_terminations(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch(
+            [0, 1, 0, 0],
+            [0, 0, 0, 0],
+            observation=torch.zeros(4, 1),
+            terminated=[True, True, False, False],
+            truncated=[False, False, True, False],
+        )
+        batch = _write(replay, data, [False] * 4)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )(batch)
+        online = replay[1]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "terminated")) == [True, False, False, False]
+        assert _stored(online, ("next", "truncated")) == [False, True, True, False]
+        assert _stored(online, ("next", "done")) == [True, True, True, False]
+
+    def test_overwritten_candidates_are_never_asked(self):
+        replay = _feedback_ensemble(capacity=2)
+        first = _write(replay, _feedback_batch([1, 1], [0, 0]), [False, False])
+        second = _write(replay, _feedback_batch([1, 1], [1, 1]), [False, False])
+        hook = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        hook(first)
+        hook(second)
+        assert hook.questions == 2
+        assert hook.false_positives == 0
+        assert _stored(replay[1], ("label", "checked")) == [True, True]
 
     def test_reward_model_state_dict_roundtrip(self):
         def make(replay):

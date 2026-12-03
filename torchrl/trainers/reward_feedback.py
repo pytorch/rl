@@ -40,7 +40,22 @@ __all__ = [
 CHECKED_KEY = ("label", "checked")
 VERSION_KEY = ("label", "version")
 BOUNDARY_KEY = ("label", "boundary")
+FAILURE_KEY = ("label", "failure")
 ANSWER_KEY = ("label", "answer")
+REWARD_KEY = ("next", "reward")
+
+
+def _end_keys(reward_key: NestedKey) -> tuple[NestedKey, NestedKey, NestedKey]:
+    """The done, terminated and truncated entries stored next to a reward entry.
+
+    They replace the last element of ``reward_key``, as for the reward and done
+    entries TorchRL environments write, nested ones included.
+    """
+    reward_key = unravel_key(reward_key)
+    parent = reward_key[:-1] if isinstance(reward_key, tuple) else ()
+    return tuple(
+        unravel_key((*parent, name)) for name in ("done", "terminated", "truncated")
+    )
 
 
 def _td_state(td: TensorDictBase) -> dict[str, Any]:
@@ -106,31 +121,66 @@ def _check_replay_buffer(
 
 
 def reward_patch(
-    label: torch.Tensor, boundary: torch.Tensor
+    label: torch.Tensor,
+    boundary: torch.Tensor,
+    *,
+    failure: torch.Tensor | None = None,
+    reward_key: NestedKey = REWARD_KEY,
 ) -> dict[NestedKey, torch.Tensor]:
     """Rewards and episode ends that follow from a success label.
 
-    A success ends the episode. A transition that ended its episode when it was
-    collected, by a claimed success or the time limit, and whose label says no
-    success becomes a time-out, so the critic keeps bootstrapping through it.
+    A success ends the episode. A failure termination, an episode the
+    environment ended without a claimed success, stays terminated whatever the
+    label. Any other transition that ended its episode when it was collected,
+    by a claimed success or the time limit, and whose label says no success
+    becomes a time-out, so the critic keeps bootstrapping through it.
 
     Args:
         label (torch.Tensor): boolean success label, one per transition.
         boundary (torch.Tensor): boolean, whether the transition ended its
             episode when it was collected.
 
+    Keyword Args:
+        failure (torch.Tensor, optional): boolean, whether the transition was a
+            failure termination when it was collected, as recorded by
+            :class:`LabelProvenance`. Defaults to ``None`` (no failure
+            terminations).
+        reward_key (NestedKey, optional): reward entry to write. The episode-end
+            entries are written next to it, replacing its last element with
+            ``"done"``, ``"terminated"`` and ``"truncated"``. Defaults to
+            ``("next", "reward")``.
+
     Returns:
-        A mapping from ``("next", "reward")``, ``("next", "terminated")``,
-        ``("next", "truncated")`` and ``("next", "done")`` to tensors of shape
-        ``[N, 1]``.
+        A mapping from ``reward_key`` and the three episode-end entries next to
+        it to tensors of shape ``[N, 1]``.
+
+    Examples:
+        >>> import torch
+        >>> from torchrl.trainers.reward_feedback import reward_patch
+        >>> patch = reward_patch(
+        ...     label=torch.tensor([True, False, False, False]),
+        ...     boundary=torch.tensor([True, True, True, False]),
+        ...     failure=torch.tensor([False, False, True, False]),
+        ... )
+        >>> patch["next", "terminated"].squeeze(-1)
+        tensor([ True, False,  True, False])
+        >>> patch["next", "truncated"].squeeze(-1)
+        tensor([False,  True, False, False])
     """
     label = label.reshape(-1, 1).bool()
-    truncated = boundary.reshape(-1, 1).bool() & ~label
+    boundary = boundary.reshape(-1, 1).bool().to(label.device)
+    if failure is None:
+        failure = torch.zeros_like(label)
+    else:
+        failure = failure.reshape(-1, 1).bool().to(label.device)
+    terminated = label | failure
+    truncated = boundary & ~terminated
+    done_key, terminated_key, truncated_key = _end_keys(reward_key)
     return {
-        ("next", "reward"): label.float(),
-        ("next", "terminated"): label,
-        ("next", "truncated"): truncated,
-        ("next", "done"): label | truncated,
+        unravel_key(reward_key): label.float(),
+        terminated_key: terminated,
+        truncated_key: truncated,
+        done_key: terminated | truncated,
     }
 
 
@@ -138,10 +188,16 @@ class LabelProvenance(TensorDictModuleBase):
     """Records how each transition's reward was produced, so it can be revised later.
 
     Writes ``("label", "checked")`` (``False``: nobody answered for it yet),
-    ``("label", "version")`` (the reward model version that labelled it) and
+    ``("label", "version")`` (the reward model version that labelled it),
     ``("label", "boundary")`` (whether it ended its episode when collected,
-    which :func:`reward_patch` needs to turn a false success into a time-out).
+    which :func:`reward_patch` needs to turn a false success into a time-out)
+    and ``("label", "failure")`` (whether the environment terminated it without
+    a claimed success, a positive reward, so a relabel keeps it terminated).
     :class:`RewardModelHook` raises :attr:`version` after each refit.
+
+    The episode-end entries are read next to ``reward_key``. Without a
+    terminated entry, a done transition that was not truncated counts as
+    terminated.
 
     Offline data (demos) should go through it as well before it is written.
     :class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`
@@ -154,35 +210,58 @@ class LabelProvenance(TensorDictModuleBase):
 
     Keyword Args:
         version (int, optional): starting reward model version. Defaults to ``0``.
+        reward_key (NestedKey, optional): reward entry, a positive value meaning
+            a claimed success. Defaults to ``("next", "reward")``.
 
     Examples:
         >>> import torch
         >>> from tensordict import TensorDict
         >>> from torchrl.trainers.reward_feedback import LabelProvenance
         >>> td = TensorDict(
-        ...     {("next", "done"): torch.tensor([[False], [True]]),
-        ...      ("next", "truncated"): torch.tensor([[False], [True]])},
-        ...     [2],
+        ...     {("next", "reward"): torch.tensor([[0.0], [1.0], [0.0], [0.0]]),
+        ...      ("next", "done"): torch.tensor([[False], [True], [True], [True]]),
+        ...      ("next", "terminated"): torch.tensor([[False], [True], [False], [True]]),
+        ...      ("next", "truncated"): torch.tensor([[False], [False], [True], [False]])},
+        ...     [4],
         ... )
-        >>> LabelProvenance()(td)["label", "boundary"].squeeze(-1)
-        tensor([False,  True])
+        >>> td = LabelProvenance()(td)
+        >>> td["label", "boundary"].squeeze(-1)
+        tensor([False,  True,  True,  True])
+        >>> td["label", "failure"].squeeze(-1)
+        tensor([False, False, False,  True])
     """
 
-    in_keys = [("next", "done"), ("next", "truncated")]
-    out_keys = [CHECKED_KEY, VERSION_KEY, BOUNDARY_KEY]
+    out_keys = [CHECKED_KEY, VERSION_KEY, BOUNDARY_KEY, FAILURE_KEY]
 
-    def __init__(self, *, version: int = 0) -> None:
+    def __init__(self, *, version: int = 0, reward_key: NestedKey = REWARD_KEY) -> None:
         super().__init__()
         self.version = int(version)
+        self.reward_key = unravel_key(reward_key)
+        self.done_key, self.terminated_key, self.truncated_key = _end_keys(
+            self.reward_key
+        )
+        self.in_keys = [
+            self.reward_key,
+            self.done_key,
+            self.terminated_key,
+            self.truncated_key,
+        ]
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        done = tensordict.get(("next", "done"))
-        truncated = tensordict.get(("next", "truncated"), torch.zeros_like(done))
+        done = tensordict.get(self.done_key)
+        truncated = tensordict.get(self.truncated_key, None)
+        if truncated is None:
+            truncated = torch.zeros_like(done)
+        terminated = tensordict.get(self.terminated_key, None)
+        if terminated is None:
+            terminated = done & ~truncated
+        claimed = tensordict.get(self.reward_key).reshape(done.shape) > 0
         tensordict.set(CHECKED_KEY, torch.zeros_like(done, dtype=torch.bool))
         tensordict.set(
             VERSION_KEY, torch.full_like(done, self.version, dtype=torch.int64)
         )
         tensordict.set(BOUNDARY_KEY, done | truncated)
+        tensordict.set(FAILURE_KEY, terminated & ~claimed)
         return tensordict
 
 
@@ -205,7 +284,7 @@ class ClaimedPositives(TensorDictModuleBase):
         self,
         *,
         order: Literal["oldest", "newest"] = "oldest",
-        reward_key: NestedKey = ("next", "reward"),
+        reward_key: NestedKey = REWARD_KEY,
     ) -> None:
         super().__init__()
         if order not in ("oldest", "newest"):
@@ -329,8 +408,9 @@ class RewardFeedbackHook(TrainerHookBase):
     is never asked about.
 
     With ``write_back=True`` the collected batch must hold
-    ``("label", "boundary")`` from :class:`LabelProvenance`, which the replay
-    hook keeps only if the offline data carries the provenance keys too.
+    ``("label", "boundary")`` and ``("label", "failure")`` from
+    :class:`LabelProvenance`, which the replay hook keeps only if the offline
+    data carries the provenance keys too.
 
     Args:
         replay_buffer (ReplayBufferEnsemble): buffer the transitions were
@@ -351,7 +431,9 @@ class RewardFeedbackHook(TrainerHookBase):
             Defaults to ``"replay_address"``.
         observation_key (NestedKey, optional): entry stored with each answer for
             refitting. Defaults to ``("next", "observation")``.
-        reward_key (NestedKey, optional): stored reward. Defaults to
+        reward_key (NestedKey, optional): stored reward, read to count the
+            corrections and written by the answers, along with the episode-end
+            entries next to it (see :func:`reward_patch`). Defaults to
             ``("next", "reward")``.
         write_back (bool, optional): whether answers patch the stored
             transitions. Defaults to ``True``.
@@ -367,7 +449,7 @@ class RewardFeedbackHook(TrainerHookBase):
         window: int = 20,
         address_key: NestedKey = "replay_address",
         observation_key: NestedKey = ("next", "observation"),
-        reward_key: NestedKey = ("next", "reward"),
+        reward_key: NestedKey = REWARD_KEY,
         write_back: bool = True,
     ) -> None:
         if window < 1:
@@ -390,7 +472,7 @@ class RewardFeedbackHook(TrainerHookBase):
             *(unravel_key(k) for k in answerer.in_keys),
         }
         if self.write_back:
-            keys.add(BOUNDARY_KEY)
+            keys.update((BOUNDARY_KEY, FAILURE_KEY))
         self._keys = sorted(keys, key=str)
         self._current_keys = sorted(rule_keys | {self.reward_key}, key=str)
         self._pool: list[TensorDictBase] = []
@@ -423,7 +505,7 @@ class RewardFeedbackHook(TrainerHookBase):
             hint = (
                 " Provenance keys are dropped when the offline data lacks them: "
                 "pass the offline data through LabelProvenance before writing it."
-                if BOUNDARY_KEY in missing
+                if BOUNDARY_KEY in missing or FAILURE_KEY in missing
                 else ""
             )
             raise ValueError(
@@ -511,7 +593,12 @@ class RewardFeedbackHook(TrainerHookBase):
         asked = open_candidates[chosen]
         label = self.answerer(asked.clone()).get(ANSWER_KEY).reshape(-1).bool()
         if self.write_back:
-            patch = reward_patch(label, asked.get(BOUNDARY_KEY))
+            patch = reward_patch(
+                label,
+                asked.get(BOUNDARY_KEY),
+                failure=asked.get(FAILURE_KEY),
+                reward_key=self.reward_key,
+            )
             patch[CHECKED_KEY] = torch.ones_like(label).reshape(-1, 1)
             address = asked.get("address")
             self.replay_buffer.update_if_present(
@@ -567,6 +654,8 @@ class RewardFeedbackHook(TrainerHookBase):
         self._pool = []
         if state_dict.get("pool") is not None:
             pool = _td_from_state(state_dict["pool"])
+            if self.write_back and FAILURE_KEY not in pool.keys(True):
+                pool.set(FAILURE_KEY, torch.zeros_like(pool.get(BOUNDARY_KEY)))
             for batch_id in pool.get("batch_id").unique(sorted=True).tolist():
                 self._pool.append(pool[pool.get("batch_id") == batch_id])
         self._answers = []
@@ -630,6 +719,9 @@ class RewardModelHook(TrainerHookBase):
             to ``0``.
         relabel_offline (bool, optional): whether the unchecked rows of the
             offline members are relabelled as well. Defaults to ``False``.
+        reward_key (NestedKey, optional): stored reward, rewritten on
+            relabelling along with the episode-end entries next to it (see
+            :func:`reward_patch`). Defaults to ``("next", "reward")``.
     """
 
     def __init__(
@@ -649,6 +741,7 @@ class RewardModelHook(TrainerHookBase):
         prob_key: NestedKey = ("next", "success_prob"),
         seed: int = 0,
         relabel_offline: bool = False,
+        reward_key: NestedKey = REWARD_KEY,
     ) -> None:
         if refit_every < 1:
             raise ValueError(f"refit_every must be positive, got {refit_every}.")
@@ -667,6 +760,7 @@ class RewardModelHook(TrainerHookBase):
         self.prob_key = unravel_key(prob_key)
         self.generator = torch.Generator().manual_seed(seed)
         self.relabel_offline = bool(relabel_offline)
+        self.reward_key = unravel_key(reward_key)
         self._batch_id = -1
         self.refits = 0
         self.relabelled = 0
@@ -752,7 +846,13 @@ class RewardModelHook(TrainerHookBase):
             return 0
         stored = _stored_entries(
             member,
-            [CHECKED_KEY, self.observation_key, ("next", "reward"), BOUNDARY_KEY],
+            [
+                CHECKED_KEY,
+                self.observation_key,
+                self.reward_key,
+                BOUNDARY_KEY,
+                FAILURE_KEY,
+            ],
         )
         if CHECKED_KEY not in stored.keys(True):
             raise ValueError(
@@ -771,9 +871,15 @@ class RewardModelHook(TrainerHookBase):
         prob = torch.cat([chunk_prob for chunk_prob, _ in outputs])
         pred = torch.cat([chunk_pred for _, chunk_pred in outputs])
         pred = pred.reshape(-1).to(open_rows.device)
-        changed = (pred != (stored.get(("next", "reward")).reshape(-1) > 0)) & open_rows
+        changed = (pred != (stored.get(self.reward_key).reshape(-1) > 0)) & open_rows
         rows = index[open_rows]
-        patch = reward_patch(pred[open_rows], stored.get(BOUNDARY_KEY)[open_rows])
+        failure = stored.get(FAILURE_KEY, None)
+        patch = reward_patch(
+            pred[open_rows],
+            stored.get(BOUNDARY_KEY)[open_rows],
+            failure=failure[open_rows] if failure is not None else None,
+            reward_key=self.reward_key,
+        )
         patch[self.prob_key] = prob.reshape(-1, 1).to(open_rows.device)[open_rows]
         patch[VERSION_KEY] = torch.full(
             (len(rows), 1), self.provenance.version, device=rows.device
@@ -836,8 +942,9 @@ class HumanFeedbackLogger(TrainerHookBase):
 
     Keyword Args:
         control_freq (float): control steps per second, to turn steps into seconds.
-        intervention_key (NestedKey, optional): boolean intervention flag.
-            Defaults to ``"intervention"``.
+        intervention_key (NestedKey, optional): boolean intervention flag. A
+            batch without it counts as not intervened. Defaults to
+            ``"intervention"``.
         oracle_key (NestedKey, optional): ground-truth success. Defaults to
             ``None`` (no ground-truth diagnostics).
         replay_buffer (ReplayBufferEnsemble, optional): buffer to audit.
@@ -854,6 +961,9 @@ class HumanFeedbackLogger(TrainerHookBase):
             at episode ends. Defaults to ``("next", "episode_success")``.
         episode_reward_key (NestedKey, optional): episode reward at episode ends.
             Defaults to ``("next", "episode_reward")``.
+        reward_key (NestedKey, optional): reward, a positive value meaning a
+            claimed success. Episode ends are read from the ``"done"`` entry
+            next to it. Defaults to ``("next", "reward")``.
     """
 
     def __init__(
@@ -871,6 +981,7 @@ class HumanFeedbackLogger(TrainerHookBase):
         audit_every: int = 10,
         episode_success_key: NestedKey = ("next", "episode_success"),
         episode_reward_key: NestedKey = ("next", "episode_reward"),
+        reward_key: NestedKey = REWARD_KEY,
     ) -> None:
         self.control_freq = float(control_freq)
         self.intervention_key = unravel_key(intervention_key)
@@ -886,6 +997,8 @@ class HumanFeedbackLogger(TrainerHookBase):
         self.audit_every = int(audit_every)
         self.episode_success_key = unravel_key(episode_success_key)
         self.episode_reward_key = unravel_key(episode_reward_key)
+        self.reward_key = unravel_key(reward_key)
+        self.done_key = _end_keys(self.reward_key)[0]
         self._recent: list[tuple[int, int]] = []
         self._batches = 0
         self.frames = 0
@@ -901,7 +1014,8 @@ class HumanFeedbackLogger(TrainerHookBase):
         batch = batch.reshape(-1)
         self._batches += 1
         frames = batch.shape[0]
-        intervened = int(batch.get(self.intervention_key).sum())
+        intervention = batch.get(self.intervention_key, None)
+        intervened = int(intervention.sum()) if intervention is not None else 0
         self.frames += frames
         self.intervened += intervened
         self._recent = (self._recent + [(intervened, frames)])[-self.window :]
@@ -912,7 +1026,7 @@ class HumanFeedbackLogger(TrainerHookBase):
             "human/seconds": self.intervened / self.control_freq
             + questions * self.query_seconds,
         }
-        claimed = batch.get(("next", "reward")).reshape(-1) > 0
+        claimed = batch.get(self.reward_key).reshape(-1) > 0
         self.claims += int(claimed.sum())
         out["reward/claims"] = float(self.claims)
         if self.oracle_key is not None:
@@ -928,7 +1042,7 @@ class HumanFeedbackLogger(TrainerHookBase):
                 and (self._batches - 1) % self.audit_every == 0
             ):
                 out.update(self._audit())
-        done = batch.get(("next", "done")).reshape(-1)
+        done = batch.get(self.done_key).reshape(-1)
         if done.any():
             if self.episode_success_key in batch.keys(True):
                 out["train/episode_success"] = float(
@@ -953,8 +1067,8 @@ class HumanFeedbackLogger(TrainerHookBase):
             size = len(member)
             if not size:
                 continue
-            stored = _stored_entries(member, [("next", "reward"), self.oracle_key])
-            reward = stored.get(("next", "reward")).reshape(-1) > 0
+            stored = _stored_entries(member, [self.reward_key, self.oracle_key])
+            reward = stored.get(self.reward_key).reshape(-1) > 0
             truth = stored.get(self.oracle_key).reshape(-1).bool()
             out[f"replay/label_error_{name}"] = float((reward != truth).float().mean())
             out[f"replay/false_positive_rows_{name}"] = float((reward & ~truth).sum())
