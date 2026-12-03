@@ -1203,34 +1203,47 @@ class ReplayBufferEnsemble(ReplayBuffer):
     @pin_memory_output
     def _sample_flat(self, batch_size: int) -> tuple[TensorDictBase, TensorDictBase]:
         with self._replay_lock, self._write_lock:
-            index, info = self._sampler.sample(self._storage, batch_size)
-            local_index = index.get("index")
             transforms = self._storage._transforms
             parts = []
             part_members = []
             generations = []
-            start = 0
-            counts = torch.bincount(
-                index.get("buffer_ids"), minlength=len(self._rbs)
-            ).tolist()
-            for member_id, count in enumerate(counts):
-                if not count:
-                    continue
-                member = self._rbs[member_id]
-                member_index = local_index[start : start + count]
-                start += count
-                storage_index = (
-                    member_index.unbind(-1)
-                    if member.storage.ndim > 1 and member_index.ndim == 2
-                    else member_index
-                )
-                data = member.storage.get(_storage_index(storage_index, member.storage))
+            # Direct member writes do not acquire the ensemble locks. Capture
+            # the sampled data and its generations under the member locks too.
+            with ExitStack() as locks:
+                for member in dict.fromkeys(self._rbs):
+                    locks.enter_context(member._replay_lock)
+                    locks.enter_context(member._write_lock)
+                index, info = self._sampler.sample(self._storage, batch_size)
+                local_index = index.get("index")
+                start = 0
+                counts = torch.bincount(
+                    index.get("buffer_ids"), minlength=len(self._rbs)
+                ).tolist()
+                for member_id, count in enumerate(counts):
+                    if not count:
+                        continue
+                    member = self._rbs[member_id]
+                    member_index = local_index[start : start + count]
+                    start += count
+                    storage_index = (
+                        member_index.unbind(-1)
+                        if member.storage.ndim > 1 and member_index.ndim == 2
+                        else member_index
+                    )
+                    parts.append(
+                        member.storage.get(
+                            _storage_index(storage_index, member.storage)
+                        )
+                    )
+                    part_members.append(member_id)
+                    if self._writer.tracks_generations:
+                        generations.append(member.writer.generations_of(member_index))
+            # Transforms operate on the snapshot without blocking member writers.
+            for position, member_id in enumerate(part_members):
+                data = parts[position]
                 if transforms is not None and transforms[member_id] is not None:
                     data = transforms[member_id](data)
-                parts.append(self._collate_fns[member_id](data))
-                part_members.append(member_id)
-                if self._writer.tracks_generations:
-                    generations.append(member.writer.generations_of(member_index))
+                parts[position] = self._collate_fns[member_id](data)
             info.set("index", index)
             if generations:
                 info.set("index_generation", torch.cat(generations))
