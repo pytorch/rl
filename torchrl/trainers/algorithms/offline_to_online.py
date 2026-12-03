@@ -182,10 +182,34 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     def sample(self, batch: TensorDictBase) -> TensorDictBase:
         replay = self.replay_buffer
         if isinstance(replay, ReplayBufferEnsemble) and not len(replay[1]):
-            sample = replay[0].sample(self.batch_size or replay.batch_size)
+            sample = self._offline_only_sample(replay)
         else:
             sample = replay.sample(self.batch_size)
         return sample.to(self.device) if self.device is not None else sample
+
+    def _offline_only_sample(self, replay: ReplayBufferEnsemble) -> TensorDictBase:
+        """Samples the offline member, with an index the ensemble can route back.
+
+        The member's own ``"index"`` is wrapped with ``"buffer_ids"`` set to the
+        offline member, so priority updates through the ensemble reach it.
+        """
+        sample = replay[0].sample(self.batch_size or replay.batch_size)
+        index = sample.get("index", None)
+        if isinstance(index, torch.Tensor):
+            leading = sample.batch_size
+            sample.set(
+                "index",
+                TensorDict(
+                    {
+                        "buffer_ids": torch.zeros(
+                            leading, dtype=torch.long, device=index.device
+                        ),
+                        "index": index,
+                    },
+                    batch_size=leading,
+                ),
+            )
+        return sample
 
     def _copies_state(self) -> dict:
         offline = self.replay_buffer.offline_buffer

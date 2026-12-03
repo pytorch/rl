@@ -16,6 +16,7 @@ from torchrl.data import (
     LazyTensorStorage,
     ListStorage,
     OfflineToOnlineReplayBuffer,
+    PrioritizedSampler,
     ReplayBuffer,
     ReplayBufferEnsemble,
     TensorDictMaxValueWriter,
@@ -1028,6 +1029,32 @@ class TestOfflineToOnlineTrainer:
         trainer.train()
         assert trainer.completed_steps == 2
         assert len(replay[1]) == 0
+
+    def test_offline_only_sample_updates_offline_priorities(self):
+        torch.manual_seed(0)
+        demo = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(16),
+            sampler=PrioritizedSampler(16, alpha=1.0, beta=1.0),
+        )
+        online = TensorDictReplayBuffer(storage=LazyTensorStorage(16))
+        replay = ReplayBufferEnsemble(
+            demo,
+            online,
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=8,
+        )
+        demo.extend(TensorDict(obs=torch.arange(16.0), batch_size=[16]))
+        sample = OfflineToOnlineReplayBufferHook(replay).sample(None)
+        target = sample["index", "index"][0]
+        hit = sample["index", "index"] == target
+        sample.set("td_error", torch.where(hit, 1e4, 1e-4))
+
+        replay.update_tensordict_priority(sample)
+
+        demo_index = demo.sample(256, return_info=True)[1]["index"]
+        assert (demo_index == target).float().mean() > 0.95
 
     def test_online_requires_collector(self):
         from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
