@@ -214,8 +214,9 @@ class InterventionModule(TensorDictModuleBase):
     At each step the intervener proposes an action and a take-over flag; where
     the flag is set, its action replaces the policy's. The policy's action and
     the flag are saved too, so intervened steps can be routed to a demo buffer.
-    Like :class:`EGreedyModule`, it only acts when the exploration type is
-    ``RANDOM`` or unset; otherwise the intervener is not called.
+    Like :class:`~torchrl.modules.EGreedyModule`, it only acts when the
+    exploration type is ``RANDOM`` or unset; otherwise the intervener is not
+    called.
 
     Reference: Luo et al., "Precise and Dexterous Robotic Manipulation via
     Human-in-the-Loop Reinforcement Learning", https://arxiv.org/abs/2410.21845.
