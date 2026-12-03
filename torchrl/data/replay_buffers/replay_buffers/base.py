@@ -919,7 +919,9 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         sampled_items = self._counter_value(self._sampled_item_count_value)
         self.shared = shared
         if self.shared:
-            self._write_lock = multiprocessing.Lock()
+            # Ensembles hold this lock across a member write and its metadata
+            # snapshot, while the member write also acquires it.
+            self._write_lock = multiprocessing.RLock()
             self._readiness_condition = multiprocessing.Condition()
             self._sample_call_count_value = multiprocessing.Value("q", sample_calls)
             self._sampled_item_count_value = multiprocessing.Value("q", sampled_items)
@@ -2572,7 +2574,13 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                     self._prefetch_queue.append(fut)
 
         index = result[1]["index"]
-        if isinstance(index, tuple):
+        buffer_ids = None
+        if is_tensor_collection(index):
+            buffer_ids = index.get("buffer_ids", None)
+            index = index.get("index")
+        if buffer_ids is not None:
+            sampled_items = buffer_ids.numel()
+        elif isinstance(index, tuple):
             sampled_items = torch.as_tensor(index[0]).numel()
         else:
             index = torch.as_tensor(index)

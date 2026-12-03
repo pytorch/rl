@@ -22,6 +22,7 @@ from tensordict import (
     TensorDict,
     TensorDictBase,
 )
+from tensordict.nn import TensorDictModule
 from torch.utils._pytree import tree_flatten
 
 from torchrl.checkpoint import Checkpoint
@@ -46,6 +47,7 @@ from torchrl.data.replay_buffers.samplers import (
     SamplerWithoutReplacement,
     SliceSampler,
     SliceSamplerWithoutReplacement,
+    StalenessAwareSampler,
     StreamingSliceSampler,
 )
 from torchrl.data.replay_buffers.storages import (
@@ -100,6 +102,67 @@ class TestEnsemble:
             sampler=sampler,
             writer=TensorDictRoundRobinWriter(track_generations=True),
         )
+
+    @pytest.mark.parametrize("routing_mode", ["id", "mask"])
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_routed_write_captures_generation_before_member_overwrite(
+        self, routing_mode, shared
+    ):
+        written = threading.Event()
+        resume = threading.Event()
+        overwrite_started = threading.Event()
+
+        class PausingReplayBuffer(TensorDictReplayBuffer):
+            def extend(self, data, **kwargs):
+                if data["value"].item() == 1:
+                    overwrite_started.set()
+                index = super().extend(data, **kwargs)
+                if data["value"].item() == 0:
+                    written.set()
+                    assert resume.wait(10)
+                return index
+
+        member = PausingReplayBuffer(
+            storage=LazyTensorStorage(1),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+            shared=shared,
+        )
+        rb = ReplayBufferEnsemble(
+            member, routing_key="route", routing_mode=routing_mode
+        )
+        data = TensorDict(
+            {
+                "value": torch.tensor([0]),
+                "route": torch.tensor([0] if routing_mode == "id" else [[True]]),
+            },
+            [1],
+        )
+        replacement = data.clone().set("value", torch.tensor([1]))
+        if routing_mode == "mask":
+            replacement = replacement.exclude("route")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            write = executor.submit(rb.extend, data)
+            try:
+                assert written.wait(10)
+                overwrite = executor.submit(member.extend, replacement)
+                assert overwrite_started.wait(10)
+                # A direct write must wait until the routed address is captured.
+                with pytest.raises(FuturesTimeoutError):
+                    overwrite.result(timeout=0.1)
+            finally:
+                resume.set()
+            address = write.result(timeout=10)
+            overwrite.result(timeout=10)
+
+        assert address["index_generation"].eq(0).all()
+        result = rb.update_if_present(
+            index=address,
+            generation=address["index_generation"],
+            patch={"value": torch.tensor([99])},
+        )
+        assert not result.updated.any()
+        assert member[:]["value"].tolist() == [1]
 
     def test_routed_write_and_conditional_update(self):
         members = [self._make_routed_member(2) for _ in range(2)]
@@ -522,6 +585,587 @@ class TestEnsemble:
         rb = ReplayBufferEnsemble(*members)
         with pytest.raises(RuntimeError, match="writes are disabled"):
             rb.extend(TensorDict({"value": torch.arange(2)}, [2]))
+
+    @staticmethod
+    def _routed_values(values, route):
+        return TensorDict(
+            {"value": torch.as_tensor(values), "route": torch.as_tensor(route)},
+            [len(values)],
+        )
+
+    def _make_demo_online(self, demo_size=4, online_size=4, **kwargs):
+        demo = self._make_routed_member(
+            8, sampler=PrioritizedSampler(8, alpha=1.0, beta=0.5, eps=1e-8)
+        )
+        online = self._make_routed_member(8)
+        rb = ReplayBufferEnsemble(demo, online, routing_key="route", **kwargs)
+        rb.extend(
+            self._routed_values(
+                torch.arange(demo_size + online_size),
+                [0] * demo_size + [1] * online_size,
+            )
+        )
+        return demo, online, rb
+
+    def test_mixed_member_samplers_fill_neutral_priority_weight(self):
+        demo, online, rb = self._make_demo_online(sample_from_all=True, batch_size=64)
+        demo.update_priority(torch.arange(4), torch.tensor([1.0, 100.0, 100.0, 100.0]))
+
+        sample = rb.sample()
+
+        from_demo = sample["index", "buffer_ids"] == 0
+        weight = sample["priority_weight"]
+        local_index = sample["index", "index"]
+        assert from_demo.any() and (~from_demo).any()
+        assert (weight[~from_demo] == 1).all()
+        expected = torch.where(local_index[from_demo] == 0, 1.0, 0.1)
+        torch.testing.assert_close(weight[from_demo], expected, atol=1e-4, rtol=0)
+
+    @pytest.mark.parametrize(
+        "strategy",
+        [{"p": [0.0, 1.0], "num_buffer_sampled": 1}, {"fractions": [0.0, 1.0]}],
+    )
+    def test_mixed_member_samplers_weight_every_batch(self, strategy):
+        demo = self._make_routed_member(
+            8, sampler=PrioritizedSampler(8, alpha=1.0, beta=0.5)
+        )
+        online = self._make_routed_member(8)
+        rb = ReplayBufferEnsemble(
+            demo,
+            online,
+            routing_key="route",
+            batch_size=4,
+            generator=torch.Generator().manual_seed(0),
+            **strategy,
+        )
+        rb.extend(self._routed_values(torch.arange(8), [0] * 4 + [1] * 4))
+        demo_weight = demo.sample(4)["priority_weight"]
+
+        batch = rb.sample()
+
+        assert (batch["index", "buffer_ids"] == 1).all()
+        weight = batch["priority_weight"]
+        assert weight.shape == batch.shape
+        assert weight.dtype == demo_weight.dtype
+        assert weight.device == demo_weight.device
+        assert (weight == 1).all()
+
+    def test_mixed_member_samplers_reject_other_missing_info(self):
+        stale = self._make_routed_member(8, sampler=StalenessAwareSampler())
+        plain = self._make_routed_member(8)
+        rb = ReplayBufferEnsemble(
+            stale, plain, routing_key="route", sample_from_all=True, batch_size=4
+        )
+        data = self._routed_values(torch.arange(4), [0, 0, 1, 1])
+        data.set("policy_version", torch.zeros(4, dtype=torch.long))
+        rb.extend(data)
+
+        with pytest.raises(KeyError, match=r"staleness.*member\(s\) \[1\]"):
+            rb.sample()
+
+    def test_mixed_member_index_layouts_raise(self):
+        sliced = self._make_routed_member(8, sampler=SliceSampler(slice_len=2))
+        plain = self._make_routed_member(8)
+        rb = ReplayBufferEnsemble(
+            sliced, plain, routing_key="route", sample_from_all=True, batch_size=4
+        )
+        data = self._routed_values(torch.arange(8), [0, 0, 0, 0, 1, 1, 1, 1])
+        data.set("episode", torch.zeros(8, dtype=torch.long))
+        rb.extend(data)
+
+        with pytest.raises(ValueError, match="index layouts"):
+            rb.sample()
+
+    @pytest.mark.parametrize(
+        "strategy", [{"sample_from_all": True}, {"fractions": [0.5, 0.5]}]
+    )
+    def test_update_tensordict_priority_routes_to_members(self, strategy):
+        demo, online, rb = self._make_demo_online(**strategy, batch_size=16)
+        sample = rb.sample()
+        local_index = sample["index", "index"]
+        from_demo = sample["index", "buffer_ids"] == 0
+        target = local_index[from_demo][0]
+        hit = from_demo & (local_index == target)
+        sample.set("td_error", torch.where(hit, 1e4, 1e-4))
+
+        rb.update_tensordict_priority(sample)
+
+        demo_index = demo.sample(256, return_info=True)[1]["index"]
+        assert (demo_index == target).float().mean() > 0.95
+
+    def test_update_priority_takes_routed_index(self):
+        demo, online, rb = self._make_demo_online()
+        index = TensorDict(
+            {"buffer_ids": torch.tensor([0, 1]), "index": torch.tensor([3, 0])}, [2]
+        )
+
+        rb.update_priority(index, torch.tensor([1e4, 1e4]))
+
+        demo_index = demo.sample(256, return_info=True)[1]["index"]
+        assert (demo_index == 3).float().mean() > 0.95
+
+    def test_update_priority_plain_index_keeps_previous_behavior(self):
+        demo, online, rb = self._make_demo_online()
+        before = demo.sampler.state_dict()
+
+        with pytest.warns(UserWarning, match="update_priority"):
+            rb.update_priority(torch.tensor([0, 1]), torch.tensor([1e4, 1e4]))
+
+        after = demo.sampler.state_dict()
+        assert all(
+            torch.equal(before[key], after[key])
+            for key in before
+            if isinstance(before[key], torch.Tensor)
+        )
+
+    @pytest.mark.parametrize(
+        "fractions,batch_size,expected",
+        [
+            ([0.25, 0.75], 8, [2, 6]),
+            ([0.5, 0.5], 3, [2, 1]),
+            ([0.3, 0.7], 256, [77, 179]),
+            ([1.0, 0.0], 5, [5, 0]),
+        ],
+    )
+    def test_fractions_largest_remainder_counts(self, fractions, batch_size, expected):
+        demo, online, rb = self._make_demo_online(fractions=fractions)
+
+        sample = rb.sample(batch_size)
+
+        counts = torch.bincount(sample["index", "buffer_ids"], minlength=2)
+        assert counts.tolist() == expected
+        assert sample.batch_size == (batch_size,)
+        ids, indices = sample["index", "buffer_ids"], sample["index", "index"]
+        assert ids.tolist() == [0] * expected[0] + [1] * expected[1]
+        torch.testing.assert_close(sample["value"], indices + 4 * ids)
+        assert (sample["priority_weight"][ids == 1] == 1).all()
+
+    @pytest.mark.parametrize(
+        "fractions,zero_member",
+        [([0.5 + 9e-7, 0.5], None), ([0.5 - 9e-7, 0.5, 0.0], 2)],
+    )
+    def test_fractions_near_one_sum_counts_add_up(self, fractions, zero_member):
+        sampler = SamplerEnsemble(
+            *[RandomSampler() for _ in fractions], fractions=fractions
+        )
+
+        counts = sampler.quota_counts(10**7)
+
+        assert sum(counts) == 10**7
+        if zero_member is not None:
+            assert counts[zero_member] == 0
+
+    @pytest.mark.parametrize(
+        "update", ["update_priority", "update_tensordict_priority"]
+    )
+    def test_priority_update_waits_for_a_running_sample(self, monkeypatch, update):
+        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=4)
+        batch = rb.sample()
+        batch.set("td_error", torch.ones(4))
+        entered, release = threading.Event(), threading.Event()
+        original_sample = demo.sampler.sample
+
+        def delayed_sample(*args, **kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("The test did not release the sample.")
+            return original_sample(*args, **kwargs)
+
+        monkeypatch.setattr(demo.sampler, "sample", delayed_sample)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            sampled = executor.submit(rb.sample)
+            assert entered.wait(5)
+            if update == "update_priority":
+                updated = executor.submit(
+                    rb.update_priority, batch["index"], torch.ones(4)
+                )
+            else:
+                updated = executor.submit(rb.update_tensordict_priority, batch)
+            with pytest.raises(FuturesTimeoutError):
+                updated.result(timeout=0.05)
+            release.set()
+            sampled.result(timeout=10)
+            updated.result(timeout=10)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_fractions_pin_memory(self):
+        demo, online, rb = self._make_demo_online(
+            fractions=[0.5, 0.5], batch_size=4, pin_memory=True
+        )
+
+        assert rb.sample()["value"].is_pinned()
+
+    def test_fractions_empty_member_blocks_sampling(self):
+        demo, online, rb = self._make_demo_online(
+            online_size=0, fractions=[0.5, 0.5], batch_size=4
+        )
+
+        assert not rb.can_sample(4)
+        with pytest.raises(RuntimeError, match=r"member\(s\) \[1\]"):
+            rb.sample()
+        rb.fractions = [1.0, 0.0]
+        assert rb.can_sample(4)
+        assert rb.sample()["index", "buffer_ids"].tolist() == [0, 0, 0, 0]
+
+    def test_fractions_member_subset_renormalizes(self):
+        demo, online, rb = self._make_demo_online(fractions=[0.25, 0.75], batch_size=4)
+
+        subset = rb[1:]
+
+        assert subset.fractions.tolist() == [1.0]
+        assert (subset.sample(4)["value"] >= 4).all()
+
+    def test_fractions_validation(self):
+        members = [self._make_routed_member() for _ in range(2)]
+        with pytest.raises(ValueError, match="fractions"):
+            ReplayBufferEnsemble(*members, fractions=[0.5, 0.5], p=[0.5, 0.5])
+        with pytest.raises(ValueError, match="fractions"):
+            ReplayBufferEnsemble(*members, fractions=[0.5, 0.5], sample_from_all=True)
+        with pytest.raises(ValueError, match="sum to 1"):
+            ReplayBufferEnsemble(*members, fractions=[0.5, 0.6])
+        with pytest.raises(ValueError, match="non-negative"):
+            ReplayBufferEnsemble(*members, fractions=[1.5, -0.5])
+        with pytest.raises(ValueError, match="one fraction per member"):
+            ReplayBufferEnsemble(*members, fractions=[1.0])
+        weighted = ReplayBufferEnsemble(*members, p=[0.9, 0.1])
+        with pytest.raises(ValueError, match="exclusive"):
+            weighted.fractions = [0.5, 0.5]
+        assert weighted.fractions is None
+
+    def test_fractions_slice_members_count_slices(self):
+        members = [
+            self._make_routed_member(
+                16, sampler=SliceSampler(slice_len=2, traj_key="episode")
+            )
+            for _ in range(2)
+        ]
+        rb = ReplayBufferEnsemble(*members, routing_key="route", fractions=[0.5, 0.5])
+        data = self._routed_values(torch.arange(16), [0] * 8 + [1] * 8)
+        data.set("episode", torch.arange(16) // 4)
+        rb.extend(data)
+
+        sample = rb.sample(8)
+
+        assert sample["index", "buffer_ids"].tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+        pairs = sample["value"].reshape(4, 2)
+        assert ((pairs[:, 1] - pairs[:, 0]) == 1).all()
+        assert torch.bincount(rb.sample(6)["index", "buffer_ids"]).tolist() == [4, 2]
+        for wait in (False, True):
+            with pytest.raises(ValueError, match="multiple of the slice length"):
+                rb.sample(7, wait=wait, timeout=1)
+        for member in members:
+            member.sampler.slice_len = 4
+        assert torch.bincount(rb.sample(12)["index", "buffer_ids"]).tolist() == [8, 4]
+
+    def test_fractions_members_with_different_keys_raise(self):
+        members = [self._make_routed_member(8) for _ in range(2)]
+        rb = ReplayBufferEnsemble(*members, fractions=[0.5, 0.5])
+        members[0].extend(
+            TensorDict({"value": torch.arange(4), "extra": torch.zeros(4)}, [4])
+        )
+        members[1].extend(TensorDict({"value": torch.arange(4)}, [4]))
+
+        with pytest.raises(ValueError, match=r"member 0 also has \['extra'\]"):
+            rb.sample(4)
+
+    def _make_mask_ensemble(self, **kwargs):
+        members = [self._make_routed_member(8) for _ in range(2)]
+        rb = ReplayBufferEnsemble(
+            *members, routing_key=("collector", "route"), routing_mode="mask", **kwargs
+        )
+        return members, rb
+
+    def test_mask_routing_writes_and_updates_every_copy(self):
+        members, rb = self._make_mask_ensemble()
+        mask = torch.tensor([[True, True], [False, True], [True, False]])
+        data = TensorDict(
+            {"value": torch.arange(6).reshape(3, 2), ("collector", "route"): mask}, [3]
+        )
+        addresses = rb.extend(data)
+
+        assert addresses.batch_size == (3, 2)
+        assert addresses["present"].tolist() == mask.tolist()
+        assert addresses["buffer_ids"].tolist() == [[0, 1], [0, 1], [0, 1]]
+        assert addresses["index"].tolist() == [[0, 0], [-1, 1], [1, -1]]
+        assert addresses["index_generation"].tolist() == [[0, 0], [-1, 0], [0, -1]]
+        assert members[0][:]["value"].tolist() == [[0, 1], [4, 5]]
+        assert members[1][:]["value"].tolist() == [[0, 1], [2, 3]]
+        assert ("collector", "route") not in members[1][:].keys(True)
+
+        result = rb.update_if_present(
+            index=addresses,
+            generation=addresses["index_generation"],
+            patch={"value": data["value"] + 100},
+        )
+        assert result.updated.tolist() == mask.tolist()
+        assert members[0][:]["value"].tolist() == [[100, 101], [104, 105]]
+        assert members[1][:]["value"].tolist() == [[100, 101], [102, 103]]
+
+    def test_mask_routing_validation(self):
+        members = [self._make_routed_member() for _ in range(2)]
+        with pytest.raises(ValueError, match="routing_mode"):
+            ReplayBufferEnsemble(*members, routing_key="route", routing_mode="ids")
+        with pytest.raises(ValueError, match="routing_key"):
+            ReplayBufferEnsemble(*members, routing_dim=0, routing_mode="mask")
+        rb = ReplayBufferEnsemble(*members, routing_key="route", routing_mode="mask")
+        with pytest.raises(TypeError, match="boolean"):
+            rb.extend(self._routed_values([0, 1], [[1, 1], [0, 1]]))
+        with pytest.raises(ValueError, match=r"\[\*B, 2\]"):
+            rb.extend(self._routed_values([0, 1], [[True], [False]]))
+
+    def test_mask_routing_fragmented_slices_never_cross_gaps(self):
+        def fragmented():
+            return SliceSampler(
+                slice_len=2,
+                traj_key=("collector", "traj_ids"),
+                step_key="step_count",
+                fragmented=True,
+            )
+
+        members = [self._make_routed_member(64, sampler=fragmented()) for _ in range(2)]
+        rb = ReplayBufferEnsemble(
+            *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+        )
+
+        def steps(values, demo_steps):
+            values = torch.as_tensor(values)
+            demo = torch.tensor([int(value) in demo_steps for value in values])
+            return TensorDict(
+                {
+                    "step_count": values.unsqueeze(-1),
+                    ("collector", "traj_ids"): torch.full_like(values, 7),
+                    "route": torch.stack([demo, torch.ones_like(demo)], -1),
+                },
+                [values.numel()],
+            )
+
+        rb.extend(steps(range(23), {0, 1, 2, 3, 10, 11, 12, 20, 21, 22}))
+        rb.extend(steps(range(23, 26), {23, 24, 25}))
+
+        demo_pairs = []
+        for _ in range(50):
+            sample = rb.sample(16)
+            from_demo = sample["index", "buffer_ids"] == 0
+            demo_pairs.append(sample["step_count"][from_demo].reshape(-1, 2))
+        demo_pairs = torch.cat(demo_pairs)
+        assert ((demo_pairs[:, 1] - demo_pairs[:, 0]) == 1).all()
+        assert ((demo_pairs[:, 0] == 22) & (demo_pairs[:, 1] == 23)).any()
+
+    def test_update_tensordict_priority_plain_members(self):
+        storages = StorageEnsemble(LazyTensorStorage(8), LazyTensorStorage(8))
+        for member, storage in enumerate(storages._storages):
+            storage.set(
+                torch.arange(4),
+                TensorDict({"value": torch.arange(4) + 4 * member}, [4]),
+            )
+        samplers = SamplerEnsemble(
+            PrioritizedSampler(8, alpha=1.0, beta=0.5),
+            RandomSampler(),
+            fractions=[0.5, 0.5],
+        )
+        rb = ReplayBufferEnsemble(
+            storages=storages,
+            samplers=samplers,
+            writers=WriterEnsemble(RoundRobinWriter(), RoundRobinWriter()),
+            batch_size=8,
+        )
+        sample = rb.sample()
+        from_demo = sample["index", "buffer_ids"] == 0
+        target = sample["index", "index"][from_demo][0]
+        hit = from_demo & (sample["index", "index"] == target)
+        sample.set("td_error", torch.where(hit, 1e4, 1e-4))
+
+        rb.update_tensordict_priority(sample)
+
+        member_index, _ = samplers[0].sample(storages._storages[0], 256)
+        assert (member_index == target).float().mean() > 0.95
+
+    def test_mask_routing_without_copies_keeps_generation(self):
+        members, rb = self._make_mask_ensemble()
+        addresses = rb.extend(
+            TensorDict(
+                {
+                    "value": torch.tensor([0, 1]),
+                    ("collector", "route"): torch.zeros(2, 2, dtype=torch.bool),
+                },
+                [2],
+            )
+        )
+
+        assert addresses["index_generation"].tolist() == [[-1, -1], [-1, -1]]
+        assert not addresses["present"].any()
+
+    def test_fractions_getter_returns_a_copy(self):
+        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
+
+        rb.fractions[:] = torch.tensor([0.25, 0.75])
+
+        assert rb.sample()["index", "buffer_ids"].tolist() == [0] * 4 + [1] * 4
+
+    def test_fractions_with_tensor_members(self):
+        members = [ReplayBuffer(storage=ListStorage(8)) for _ in range(2)]
+        members[0].extend(torch.arange(4))
+        members[1].extend(torch.arange(4) + 10)
+        rb = ReplayBufferEnsemble(*members, fractions=[0.25, 0.75])
+
+        sample = rb.sample(4)
+
+        assert sample.shape == (4,)
+        assert (sample[:1] < 4).all() and (sample[1:] >= 10).all()
+
+    def test_fractions_reject_batch_time_slices(self):
+        members = [
+            self._make_routed_member(
+                16,
+                sampler=SliceSampler(
+                    slice_len=2, traj_key="episode", output_layout="batch_time"
+                ),
+            )
+            for _ in range(2)
+        ]
+        with pytest.raises(ValueError, match="flat sampler output"):
+            ReplayBufferEnsemble(*members, fractions=[0.5, 0.5]).sampler.quota_counts(8)
+
+    @pytest.mark.parametrize("checkpoint", ["state_dict", "dumps"])
+    def test_fractions_checkpoint_restores_sampling(self, checkpoint, tmp_path):
+        _, _, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
+        _, _, restored = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
+        for fractions in ([0.25, 0.75], None):
+            rb.fractions = fractions
+            if checkpoint == "state_dict":
+                restored.load_state_dict(rb.state_dict())
+            else:
+                rb.dumps(tmp_path)
+                restored.loads(tmp_path)
+            if fractions is None:
+                assert restored.fractions is None
+                assert restored.sample().batch_size == (2, 4)
+            else:
+                assert (
+                    restored.sample()["index", "buffer_ids"].tolist()
+                    == [0] * 2 + [1] * 6
+                )
+
+    @pytest.mark.parametrize("owner", ["ensemble", "sampler"])
+    def test_fractions_change_during_prefetch_keeps_labels(self, owner, monkeypatch):
+        members = [self._make_routed_member(4) for _ in range(2)]
+        for member_id, member in enumerate(members):
+            member.extend(TensorDict({"member": torch.full((4,), member_id)}, [4]))
+        rb = ReplayBufferEnsemble(
+            *members, fractions=[0.25, 0.75], batch_size=4, prefetch=2
+        )
+        target = rb if owner == "ensemble" else rb.sampler
+        original_sample = rb.sampler.sample
+
+        def change_fractions_after_indices(*args, **kwargs):
+            result = original_sample(*args, **kwargs)
+            target.fractions = target.fractions.flip(0)
+            return result
+
+        monkeypatch.setattr(rb.sampler, "sample", change_fractions_after_indices)
+        try:
+            for expected in ([0, 1, 1, 1], [0, 0, 0, 1]):
+                sample = rb.sample()
+                assert sample["index", "buffer_ids"].tolist() == expected
+                assert sample["member"].tolist() == expected
+        finally:
+            rb.shutdown()
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_fractions_snapshot_generations_before_member_transforms(self, shared):
+        members = [self._make_routed_member(1) for _ in range(2)]
+        for member, value in zip(members, [0.0, 10.0]):
+            member.share(shared)
+            member.extend(TensorDict(value=torch.tensor([value]), batch_size=[1]))
+        transform = TensorDictModule(
+            torch.nn.Identity(), in_keys=["value"], out_keys=["value"]
+        )
+        members[0].append_transform(transform)
+        replay = ReplayBufferEnsemble(*members, fractions=[0.5, 0.5])
+        replacement = TensorDict(value=torch.tensor([1.0]), batch_size=[1])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def overwrite_during_transform(module, inputs):
+                executor.submit(members[0].extend, replacement).result(timeout=10)
+
+            handle = transform.register_forward_pre_hook(overwrite_during_transform)
+            try:
+                sample = replay.sample(2)
+            finally:
+                handle.remove()
+
+        assert sample["value"].tolist() == [0.0, 10.0]
+        result = replay.update_if_present(
+            index=sample["index"],
+            generation=sample["index_generation"],
+            patch={"value": torch.tensor([99.0, 77.0])},
+        )
+        assert result.updated.tolist() == [False, True]
+        assert members[0][:]["value"].tolist() == [1.0]
+        assert members[1][:]["value"].tolist() == [77.0]
+
+    def test_fractions_reject_non_strict_slices(self):
+        members = [
+            self._make_routed_member(
+                16,
+                sampler=SliceSampler(
+                    slice_len=4, traj_key="episode", strict_length=False
+                ),
+            )
+            for _ in range(2)
+        ]
+        with pytest.raises(ValueError, match="strict_length"):
+            ReplayBufferEnsemble(*members, fractions=[0.5, 0.5]).sampler.quota_counts(8)
+
+    def test_fractions_stats_count_multidim_members(self):
+        members = [
+            TensorDictReplayBuffer(storage=LazyTensorStorage(20, ndim=2))
+            for _ in range(2)
+        ]
+        for member in members:
+            member.extend(TensorDict({"obs": torch.arange(10).view(2, 5)}, [2, 5]))
+        rb = ReplayBufferEnsemble(*members, fractions=[0.5, 0.5])
+
+        rb.sample(6)
+
+        assert rb.stats()["samples_returned"] == 6
+
+    def test_update_priority_one_value_per_masked_record(self):
+        demo, online = (
+            TensorDictReplayBuffer(
+                storage=LazyTensorStorage(5),
+                sampler=PrioritizedSampler(5, alpha=1.0, beta=1.0),
+            )
+            for _ in range(2)
+        )
+        rb = ReplayBufferEnsemble(
+            demo, online, routing_key="route", routing_mode="mask"
+        )
+        meta = rb.extend(TensorDict({"route": torch.ones(3, 2, dtype=torch.bool)}, [3]))
+
+        rb.update_priority(meta, torch.tensor([1.0, 1.0, 1e4]))
+
+        for member in (demo, online):
+            index = member.sample(256, return_info=True)[1]["index"]
+            assert (index == 2).float().mean() > 0.95
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_fractions_mixed_index_devices(self):
+        demo = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(8, device="cuda"),
+            sampler=PrioritizedSampler(8, alpha=1.0, beta=0.5),
+        )
+        online = TensorDictReplayBuffer(storage=LazyTensorStorage(8, device="cuda"))
+        demo.extend(TensorDict({"value": torch.arange(4)}, [4], device="cuda"))
+        online.extend(TensorDict({"value": torch.arange(4) + 4}, [4], device="cuda"))
+        rb = ReplayBufferEnsemble(demo, online, fractions=[0.5, 0.5])
+
+        sample = rb.sample(8)
+
+        assert sample["value"].device.type == "cuda"
+        assert (sample["value"][:4] < 4).all() and (sample["value"][4:] >= 4).all()
 
     def _make_sampler(self, sampler_type):
         if sampler_type is SamplerWithoutReplacement:
