@@ -38,12 +38,13 @@ from torchrl.trainers.trainers import (
 
 
 class SACOptimizationStepper(OptimizationStepper):
-    """Updates SAC critics every step and the actor and temperature at a fixed interval.
+    """Update SAC critics every step and the actor and temperature at a fixed interval.
 
-    Actor and temperature updates start on the first step. Each step evaluates
-    the loss and backpropagates once, then clears all optimizer gradients,
-    including those of skipped updates. On the first step, a ``ValueError``
-    identifies parameters receiving gradients without an optimizer.
+    Use this to tune the critic-to-actor update ratio independently of collection.
+    Actor and temperature updates start on the first step. All losses and
+    gradients are computed each step; only optimizer steps are delayed.
+    Gradients are cleared even for skipped updates. The first step rejects
+    parameters that receive gradients but belong to no optimizer.
 
     HIL-SERL uses two critic updates per actor update
     (Luo et al., https://arxiv.org/abs/2410.21845).
@@ -232,22 +233,12 @@ class SACOptimizationStepper(OptimizationStepper):
 
 
 class SACTrainer(Trainer):
-    """A trainer class for Soft Actor-Critic (SAC) algorithm.
+    """Train Soft Actor-Critic with replay sampling and target-network updates.
 
-    See also :class:`~torchrl.trainers.algorithms.configs.SACTrainerConfig` for the
-    Hydra configuration counterpart.
-
-    This trainer implements the SAC algorithm, an off-policy actor-critic method that
-    optimizes a stochastic policy in an off-policy way, forming a bridge between
-    stochastic policy optimization and DDPG-style approaches. SAC incorporates the
-    entropy measure of the policy into the reward to encourage exploration.
-
-    The trainer handles:
-    - Replay buffer management for off-policy learning
-    - Target network updates with configurable update frequency
-    - Policy weight updates to the data collector
-    - Comprehensive logging of training metrics
-    - Gradient clipping and optimization steps
+    Manages optimization, collector weight synchronization and metric logging.
+    Use :class:`SACOptimizationStepper` for separate optimizers and delayed
+    actor updates. See :class:`~torchrl.trainers.algorithms.configs.SACTrainerConfig`
+    for Hydra configuration.
 
     Args:
         collector (BaseCollector): The data collector used to gather environment interactions.
