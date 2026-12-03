@@ -53,7 +53,7 @@ print(
 ```
 
 ```
-Collected 110 steps, total reward: 110
+Collected 112 steps, total reward: 112
 ```
 
 That's it! We wrapped a Gym environment, created a Q-value actor with an
@@ -421,11 +421,11 @@ collector.shutdown()
 ```
 
 ```
-Collected batch: torch.Size([200]), reward: -5.61
-Collected batch: torch.Size([200]), reward: -5.31
-Collected batch: torch.Size([200]), reward: -6.67
-Collected batch: torch.Size([200]), reward: -6.11
-Collected batch: torch.Size([200]), reward: -6.56
+Collected batch: torch.Size([200]), reward: -7.00
+Collected batch: torch.Size([200]), reward: -7.05
+Collected batch: torch.Size([200]), reward: -6.86
+Collected batch: torch.Size([200]), reward: -6.92
+Collected batch: torch.Size([200]), reward: -5.75
 ```
 
 For asynchronous collection (useful when training takes longer than
@@ -476,7 +476,7 @@ print("Prioritized sample indices:", info["index"][:5], "...") # First 5 indices
 ```
 
 ```
-Prioritized sample indices: tensor([22, 14, 33, 0, 1]) ...
+Prioritized sample indices: tensor([99, 16, 53, 76, 97]) ...
 ```
 
 ## Loss Functions
@@ -598,10 +598,10 @@ env.close()
 ```
 
 ```
-Step 0: loss=1.001
-Step 5: loss=0.672
-Step 10: loss=0.404
-Step 15: loss=0.233
+Step 0: loss=1.033
+Step 5: loss=0.697
+Step 10: loss=0.433
+Step 15: loss=0.255
 ```
 
 This is a minimal example - a production DQN would include target network
@@ -641,7 +641,7 @@ folder contains production-ready implementations of:
 - [GitHub](https://github.com/pytorch/rl)
 - [Contributing Guide](https://github.com/pytorch/rl/blob/main/CONTRIBUTING.md)
 
-**Total running time of the script:** (0 minutes 5.217 seconds)
+**Total running time of the script:** (0 minutes 5.339 seconds)
 
 [`Download Jupyter notebook: torchrl_demo.ipynb`](../_downloads/36fe09d5d4546649ee1a029c7144936e/torchrl_demo.ipynb)
 

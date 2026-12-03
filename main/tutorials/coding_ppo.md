@@ -792,26 +792,26 @@ for i, tensordict_data in enumerate(collector):
 
 ```
 0%| | 0/10000 [00:00<?, ?it/s]
- 10%|█ | 1000/10000 [00:02<00:20, 429.28it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.0848 (init= 9.0848), step count (max): 11, lr policy: 0.0003: 10%|█ | 1000/10000 [00:02<00:20, 429.28it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.0848 (init= 9.0848), step count (max): 11, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:18, 430.38it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1212 (init= 9.0848), step count (max): 16, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:18, 430.38it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1212 (init= 9.0848), step count (max): 16, lr policy: 0.0003: 30%|███ | 3000/10000 [00:06<00:16, 432.36it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1507 (init= 9.0848), step count (max): 13, lr policy: 0.0003: 30%|███ | 3000/10000 [00:06<00:16, 432.36it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1507 (init= 9.0848), step count (max): 13, lr policy: 0.0003: 40%|████ | 4000/10000 [00:09<00:13, 435.61it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1768 (init= 9.0848), step count (max): 16, lr policy: 0.0002: 40%|████ | 4000/10000 [00:09<00:13, 435.61it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.1768 (init= 9.0848), step count (max): 16, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:11<00:11, 437.72it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2092 (init= 9.0848), step count (max): 19, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:11<00:11, 437.72it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2092 (init= 9.0848), step count (max): 19, lr policy: 0.0002: 60%|██████ | 6000/10000 [00:13<00:09, 440.11it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2331 (init= 9.0848), step count (max): 23, lr policy: 0.0001: 60%|██████ | 6000/10000 [00:13<00:09, 440.11it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2331 (init= 9.0848), step count (max): 23, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:15<00:06, 441.63it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2212 (init= 9.0848), step count (max): 31, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:15<00:06, 441.63it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2212 (init= 9.0848), step count (max): 31, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:18<00:04, 442.84it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2455 (init= 9.0848), step count (max): 32, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:18<00:04, 442.84it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2455 (init= 9.0848), step count (max): 32, lr policy: 0.0001: 90%|█████████ | 9000/10000 [00:20<00:02, 442.24it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2443 (init= 9.0848), step count (max): 44, lr policy: 0.0000: 90%|█████████ | 9000/10000 [00:20<00:02, 442.24it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2443 (init= 9.0848), step count (max): 44, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 443.12it/s]
-eval cumulative reward: 83.0597 (init: 83.0597), eval step-count: 8, average reward= 9.2505 (init= 9.0848), step count (max): 39, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 443.12it/s]
+ 10%|█ | 1000/10000 [00:02<00:21, 419.39it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.0704 (init= 9.0704), step count (max): 10, lr policy: 0.0003: 10%|█ | 1000/10000 [00:02<00:21, 419.39it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.0704 (init= 9.0704), step count (max): 10, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:17, 450.55it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1169 (init= 9.0704), step count (max): 14, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:17, 450.55it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1169 (init= 9.0704), step count (max): 14, lr policy: 0.0003: 30%|███ | 3000/10000 [00:06<00:15, 459.80it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1642 (init= 9.0704), step count (max): 17, lr policy: 0.0003: 30%|███ | 3000/10000 [00:06<00:15, 459.80it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1642 (init= 9.0704), step count (max): 17, lr policy: 0.0003: 40%|████ | 4000/10000 [00:08<00:12, 469.10it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1987 (init= 9.0704), step count (max): 23, lr policy: 0.0002: 40%|████ | 4000/10000 [00:08<00:12, 469.10it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.1987 (init= 9.0704), step count (max): 23, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:10<00:10, 474.59it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2087 (init= 9.0704), step count (max): 30, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:10<00:10, 474.59it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2087 (init= 9.0704), step count (max): 30, lr policy: 0.0002: 60%|██████ | 6000/10000 [00:13<00:08, 461.55it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2361 (init= 9.0704), step count (max): 35, lr policy: 0.0001: 60%|██████ | 6000/10000 [00:13<00:08, 461.55it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2361 (init= 9.0704), step count (max): 35, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:15<00:06, 455.28it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2419 (init= 9.0704), step count (max): 32, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:15<00:06, 455.28it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2419 (init= 9.0704), step count (max): 32, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:17<00:04, 452.29it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2538 (init= 9.0704), step count (max): 44, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:17<00:04, 452.29it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2538 (init= 9.0704), step count (max): 44, lr policy: 0.0001: 90%|█████████ | 9000/10000 [00:20<00:02, 435.01it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2467 (init= 9.0704), step count (max): 60, lr policy: 0.0000: 90%|█████████ | 9000/10000 [00:20<00:02, 435.01it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2467 (init= 9.0704), step count (max): 60, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 437.01it/s]
+eval cumulative reward: 137.8710 (init: 137.8710), eval step-count: 14, average reward= 9.2581 (init= 9.0704), step count (max): 38, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 437.01it/s]
 ```
 
 ## Results
@@ -857,7 +857,7 @@ the environment after asking for rendering to get a visual rendering of the
 inverted pendulum in action. Check `torchrl.record` to
 know more.
 
-**Total running time of the script:** (0 minutes 23.491 seconds)
+**Total running time of the script:** (0 minutes 23.027 seconds)
 
 [`Download Jupyter notebook: coding_ppo.ipynb`](../_downloads/e2a5193e019585d9cfa26d3eebfd8be3/coding_ppo.ipynb)
 
