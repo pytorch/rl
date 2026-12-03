@@ -210,89 +210,62 @@ class EGreedyModule(TensorDictModuleBase):
 class InterventionModule(TensorDictModuleBase):
     """Lets a person or a script take over from the policy, as in HIL-SERL.
 
-    Put it after the policy in a TensorDictSequential. On every step it runs
-    the intervener, which proposes an action and says whether it takes over.
-    When it does, the intervener's action is executed; otherwise the policy's
-    action is used unchanged. The policy's own action and an intervention
-    flag are saved too, so a replay buffer can send intervened steps where it
-    needs to, for example to both a demo and an online buffer.
-
-    Like EGreedyModule, it acts when the exploration type is ``RANDOM`` or
-    unset. Under ``DETERMINISTIC``, ``MODE`` or ``MEAN`` the intervener is not
-    called and the policy acts alone, so evaluation run under one of those
-    types never includes help.
+    Put it after the policy in a :class:`~tensordict.nn.TensorDictSequential`.
+    At each step the intervener proposes an action and a take-over flag; where
+    the flag is set, its action replaces the policy's. The policy's action and
+    the flag are saved too, so intervened steps can be routed to a demo buffer.
+    Like :class:`EGreedyModule`, it only acts when the exploration type is
+    ``RANDOM`` or unset; otherwise the intervener is not called.
 
     Reference: Luo et al., "Precise and Dexterous Robotic Manipulation via
-    Human-in-the-Loop Reinforcement Learning" (HIL-SERL),
-    https://arxiv.org/abs/2410.21845.
+    Human-in-the-Loop Reinforcement Learning", https://arxiv.org/abs/2410.21845.
 
     .. note::
-        The saved action is the executed one, so use this module with
-        off-policy losses only. Log-probabilities from the policy describe
-        the policy's action, not the executed one.
+        The saved action is the executed one, so this module suits off-policy
+        losses.
 
     Args:
-        intervener (TensorDictModuleBase): a module that reads the policy's
-            input and writes a proposed action and a take-over flag. It runs
-            on every exploration step, so devices can be polled from it.
+        intervener (TensorDictModuleBase): reads the policy's input and writes
+            the proposed action and the take-over flag.
 
     Keyword Args:
-        action_key (NestedKey, optional): the action key. It holds the
-            policy's action on input and the executed action on output.
-            Defaults to "action".
+        action_key (NestedKey, optional): the policy's action, replaced by the
+            executed one. Defaults to ``"action"``.
         policy_action_key (NestedKey, optional): where the policy's action is
-            saved. Defaults to "policy_action".
+            saved. Defaults to ``"policy_action"``.
         intervention_key (NestedKey, optional): where the take-over flag is
-            saved, one value per action with a trailing dimension of 1. The
-            batch of actions is the batch size of the tensordict that holds
-            the action key, and every other dimension of the action belongs
-            to one action: a scalar discrete action of shape ``[B]`` gets a
-            flag of shape ``[B, 1]``, an action of shape ``[B, 3, 4]`` in a
-            tensordict of batch size ``[B]`` also gets ``[B, 1]``, and an
-            action under an ``"agents"`` sub-tensordict of batch size
-            ``[B, A]`` gets ``[B, A, 1]``. Defaults to "intervention".
-        intervener_action_key (NestedKey, optional): where the intervener
-            writes its action, shaped like the policy's action. Defaults to
-            ("intervener", "action").
-        intervener_active_key (NestedKey, optional): where the intervener
-            writes its take-over flag, one value per action (for example one
-            per agent), so it holds as many values as the batch size of the
-            tensordict that holds the action. Defaults to
-            ("intervener", "active"). The
-            intervener's outputs stay in the tensordict during exploration
-            but are not among this module's ``out_keys``, since they are not
-            written in deterministic mode.
+            saved, with a trailing dimension of 1. Defaults to
+            ``"intervention"``.
+        intervener_action_key (NestedKey, optional): the intervener's action.
+            Defaults to ``("intervener", "action")``.
+        intervener_active_key (NestedKey, optional): the intervener's take-over
+            flag, one value per element of the batch of the tensordict holding
+            the action (for example one per agent). Defaults to
+            ``("intervener", "active")``.
         spec (TensorSpec, optional): if given, the intervener's action is
-            clipped to this spec. Defaults to None.
+            projected onto it; a :class:`~torchrl.data.Composite` is indexed
+            with ``action_key``. Defaults to ``None``.
 
     Examples:
         >>> import torch
         >>> from tensordict import TensorDict
         >>> from tensordict.nn import TensorDictModule, TensorDictSequential
-        >>> from torchrl.data import Bounded
         >>> from torchrl.envs.utils import ExplorationType, set_exploration_type
         >>> from torchrl.modules import InterventionModule
         >>> actor = TensorDictModule(torch.nn.Linear(3, 2), in_keys=["observation"], out_keys=["action"])
-        >>> class Takeover(torch.nn.Module):
-        ...     def forward(self, observation):
-        ...         return torch.full((*observation.shape[:-1], 2), 5.0), observation[..., :1] > 0
-        >>> intervener = TensorDictModule(
-        ...     Takeover(), in_keys=["observation"], out_keys=[("intervener", "action"), ("intervener", "active")]
+        >>> takeover = TensorDictModule(
+        ...     lambda obs: (torch.zeros(*obs.shape[:-1], 2), obs[..., 0] > 0),
+        ...     in_keys=["observation"],
+        ...     out_keys=[("intervener", "action"), ("intervener", "active")],
         ... )
-        >>> policy = TensorDictSequential(actor, InterventionModule(intervener, spec=Bounded(-1.0, 1.0, shape=(2,))))
-        >>> td = TensorDict({"observation": torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]])}, batch_size=[2])
+        >>> policy = TensorDictSequential(actor, InterventionModule(takeover))
+        >>> td = TensorDict(observation=torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]), batch_size=[2])
         >>> with set_exploration_type(ExplorationType.RANDOM):
         ...     out = policy(td)
         >>> out["intervention"].squeeze(-1).tolist()
         [True, False]
         >>> out["action"][0].tolist()
-        [1.0, 1.0]
-        >>> bool((out["action"][1] == out["policy_action"][1]).all())
-        True
-        >>> with set_exploration_type(ExplorationType.DETERMINISTIC):
-        ...     evaluated = policy(td.exclude("action", "intervention", "policy_action"))
-        >>> evaluated["intervention"].any().item()
-        False
+        [0.0, 0.0]
     """
 
     def __init__(
@@ -332,12 +305,7 @@ class InterventionModule(TensorDictModuleBase):
         self.out_keys = [self.action_key, self.policy_action_key, self.intervention_key]
 
     def _action_holder(self, tensordict: TensorDictBase) -> TensorDictBase:
-        """Returns the tensordict that directly holds the action.
-
-        Its batch size is the batch of actions, so it decides how many flags
-        there are; every trailing dimension of the action belongs to one
-        action.
-        """
+        """The tensordict holding the action, whose batch size is the batch of actions."""
         if isinstance(self.action_key, tuple):
             return tensordict.get(self.action_key[:-1])
         return tensordict
