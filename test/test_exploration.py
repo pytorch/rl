@@ -22,6 +22,7 @@ from tensordict.nn import (
     TensorDictSequential,
     TensorDictSequential as Seq,
 )
+from tensordict.utils import expand_right
 from torch import nn
 from torchrl._utils import _replace_last
 
@@ -52,6 +53,7 @@ from torchrl.modules.tensordict_module.exploration import (
     AdditiveGaussianModule,
     EGreedyModule,
     EGreedyWrapper,
+    InterventionModule,
     OrnsteinUhlenbeckProcessModule,
     set_exploration_modules_spec_from_env,
 )
@@ -59,6 +61,7 @@ from torchrl.modules.tensordict_module.exploration import (
 from torchrl.testing import get_default_devices
 from torchrl.testing.mocking_classes import (
     ContinuousActionVecMockEnv,
+    CountingEnv,
     CountingEnvCountModule,
     NestedCountingEnv,
 )
@@ -270,6 +273,308 @@ class TestEGreedy:
             ValueError, match="Action spec shape does not match the action shape"
         ):
             explorative_policy(td)
+
+
+class _HoldEveryThird(nn.Module):
+    """Takes over with a zero action whenever the observed count is a multiple of 3."""
+
+    def forward(self, observation):
+        active = (observation.long() % 3 == 0).reshape(observation.shape[:-1])
+        return torch.zeros_like(observation), active
+
+
+class TestInterventionModule:
+    @staticmethod
+    def _intervener(action_key=("intervener", "action")):
+        return TensorDictModule(
+            _HoldEveryThird(),
+            in_keys=["observation"],
+            out_keys=[action_key, ("intervener", "active")],
+        )
+
+    def test_swaps_only_intervened_rows(self):
+        module = InterventionModule(self._intervener())
+        policy_action = torch.tensor([[7.0], [7.0], [7.0], [7.0]])
+        td = TensorDict(
+            {
+                "observation": torch.tensor([[3.0], [4.0], [6.0], [5.0]]),
+                "action": policy_action.clone(),
+            },
+            batch_size=[4],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = module(td)
+
+        assert out["intervention"].tolist() == [[True], [False], [True], [False]]
+        assert out["action"].squeeze(-1).tolist() == [0.0, 7.0, 0.0, 7.0]
+        assert torch.equal(out["policy_action"], policy_action)
+        out["action"].add_(1.0)
+        assert torch.equal(out["policy_action"], policy_action)
+
+    @pytest.mark.parametrize(
+        "mode", [ExplorationType.RANDOM, ExplorationType.DETERMINISTIC]
+    )
+    def test_scalar_discrete_action(self, mode):
+        class TakeOverFirst(nn.Module):
+            def forward(self, observation):
+                active = torch.zeros(observation.shape[:-1], dtype=torch.bool)
+                active[0] = True
+                return torch.full(observation.shape[:-1], 2), active
+
+        intervener = TensorDictModule(
+            TakeOverFirst(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        td = TensorDict(
+            {
+                "observation": torch.zeros(3, 4),
+                "action": torch.zeros(3, dtype=torch.long),
+            },
+            [3],
+        )
+
+        with set_exploration_type(mode):
+            out = InterventionModule(intervener)(td)
+
+        expected = [2, 0, 0] if mode == ExplorationType.RANDOM else [0, 0, 0]
+        assert out["action"].tolist() == expected
+        assert out["intervention"].tolist() == [[e == 2] for e in expected]
+        out["action"].add_(1)
+        assert out["policy_action"].tolist() == [0, 0, 0]
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_cpu_intervener_with_cuda_policy(self):
+        td = TensorDict(
+            {
+                "observation": torch.tensor([[3.0], [4.0]]),
+                "action": torch.full((2, 1), 7.0, device="cuda"),
+            },
+            batch_size=[2],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = InterventionModule(self._intervener())(td)
+
+        assert out["action"].device.type == "cuda"
+        assert out["action"].squeeze(-1).tolist() == [0.0, 7.0]
+
+    def test_intervener_action_takes_policy_dtype(self):
+        class DoubleAction(nn.Module):
+            def forward(self, observation):
+                return torch.full(
+                    observation.shape, 0.5, dtype=torch.float64
+                ), torch.ones(observation.shape[:-1], dtype=torch.bool)
+
+        intervener = TensorDictModule(
+            DoubleAction(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        td = TensorDict(
+            {"observation": torch.zeros(2, 1), "action": torch.zeros(2, 1)}, [2]
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = InterventionModule(intervener)(td)
+
+        assert out["action"].dtype == torch.float32
+        assert out["action"].tolist() == [[0.5], [0.5]]
+
+    def test_projects_intervener_action_onto_spec(self):
+        class Overshoot(nn.Module):
+            def forward(self, observation):
+                return torch.full_like(observation, 9.0), torch.ones(
+                    observation.shape[:-1], dtype=torch.bool
+                )
+
+        intervener = TensorDictModule(
+            Overshoot(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        module = InterventionModule(intervener, spec=Bounded(-1.0, 1.0, shape=(1,)))
+        td = TensorDict(
+            {"observation": torch.zeros(2, 1), "action": torch.zeros(2, 1)}, [2]
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            assert module(td)["action"].tolist() == [[1.0], [1.0]]
+
+    def test_deterministic_exploration_never_intervenes(self):
+        module = InterventionModule(self._intervener())
+        td = TensorDict(
+            {"observation": torch.tensor([[3.0], [6.0]]), "action": torch.ones(2, 1)},
+            [2],
+        )
+
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            out = module(td)
+
+        assert not out["intervention"].any()
+        assert out["action"].tolist() == [[1.0], [1.0]]
+        assert ("intervener", "active") not in out.keys(True)
+        out.select(*module.out_keys, strict=True)
+
+    @pytest.mark.parametrize("action_shape", [(), (3,)])
+    def test_one_flag_per_agent(self, action_shape):
+        class TakeOverPositive(nn.Module):
+            def forward(self, observation):
+                return (
+                    torch.zeros(*observation.shape[:-1], *action_shape),
+                    observation[..., 0] > 0,
+                )
+
+        intervener = TensorDictModule(
+            TakeOverPositive(),
+            in_keys=[("agents", "observation")],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        module = InterventionModule(
+            intervener,
+            action_key=("agents", "action"),
+            policy_action_key=("agents", "policy_action"),
+            intervention_key=("agents", "intervention"),
+        )
+        agents = TensorDict(
+            {
+                "observation": torch.tensor([[[1.0], [-1.0]], [[-1.0], [1.0]]]),
+                "action": torch.ones(2, 2, *action_shape),
+            },
+            [2, 2],
+        )
+        td = TensorDict({"agents": agents}, [2])
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = module(td.clone())
+
+        assert out["agents", "intervention"].tolist() == [
+            [[True], [False]],
+            [[False], [True]],
+        ]
+        expected = torch.tensor([[0.0, 1.0], [1.0, 0.0]])
+        assert torch.equal(
+            out["agents", "action"], expand_right(expected, (2, 2, *action_shape))
+        )
+
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            evaluated = module(td.clone())
+        assert evaluated["agents", "intervention"].shape == (2, 2, 1)
+        assert not evaluated["agents", "intervention"].any()
+        assert torch.equal(
+            evaluated["agents", "action"], torch.ones(2, 2, *action_shape)
+        )
+
+    def test_action_with_several_event_dims(self):
+        class TakeOverPositive(nn.Module):
+            def forward(self, observation):
+                return torch.zeros(observation.shape[0], 3, 4), observation > 0
+
+        intervener = TensorDictModule(
+            TakeOverPositive(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        td = TensorDict(
+            {
+                "observation": torch.tensor([[1.0], [-1.0]]),
+                "action": torch.ones(2, 3, 4),
+            },
+            [2],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = InterventionModule(intervener)(td)
+
+        assert out["intervention"].tolist() == [[True], [False]]
+        assert out["action"].sum((-2, -1)).tolist() == [0.0, 12.0]
+
+    def test_nested_action_key(self):
+        module = InterventionModule(
+            self._intervener(("intervener", "nested", "action")),
+            action_key=("agent", "action"),
+            policy_action_key=("agent", "policy_action"),
+            intervention_key=("agent", "intervention"),
+            intervener_action_key=("intervener", "nested", "action"),
+        )
+        td = TensorDict(
+            {
+                "observation": torch.tensor([[3.0], [4.0]]),
+                ("agent", "action"): torch.ones(2, 1),
+            },
+            [2],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = module(td)
+
+        assert out["agent", "action"].tolist() == [[0.0], [1.0]]
+        assert out["agent", "intervention"].tolist() == [[True], [False]]
+        assert out["agent", "policy_action"].tolist() == [[1.0], [1.0]]
+
+    def test_compile_fullgraph(self):
+        module = InterventionModule(
+            self._intervener(), spec=Bounded(-1.0, 1.0, shape=(1,))
+        )
+        td = TensorDict(
+            {"observation": torch.tensor([[3.0], [4.0]]), "action": torch.ones(2, 1)},
+            [2],
+        )
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            eager = module(td.clone())["action"]
+            compiled = torch.compile(module, backend="aot_eager", fullgraph=True)(
+                td.clone()
+            )["action"]
+
+        torch.testing.assert_close(compiled, eager)
+        assert eager.tolist() == [[0.0], [1.0]]
+
+    def test_rejects_intervener_without_required_keys(self):
+        intervener = TensorDictModule(
+            nn.Identity(), in_keys=["observation"], out_keys=[("intervener", "action")]
+        )
+        with pytest.raises(ValueError, match="active"):
+            InterventionModule(intervener)
+
+    def test_collector_executes_intervener_action(self):
+        class StandStill(nn.Module):
+            def forward(self, observation):
+                return torch.zeros_like(observation)
+
+        class PushOnEvenSteps(nn.Module):
+            def forward(self, step_count):
+                active = (step_count % 2 == 0).reshape(step_count.shape[:-1])
+                return torch.ones_like(step_count), active
+
+        env = TransformedEnv(CountingEnv(max_steps=100), StepCounter())
+        intervener = TensorDictModule(
+            PushOnEvenSteps(),
+            in_keys=["step_count"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+        policy = TensorDictSequential(
+            TensorDictModule(
+                StandStill(), in_keys=["observation"], out_keys=["action"]
+            ),
+            InterventionModule(intervener, spec=env.action_spec),
+        )
+        collector = Collector(env, policy, frames_per_batch=12, total_frames=12)
+
+        batch = next(iter(collector))
+        collector.shutdown()
+
+        step = batch["step_count"].squeeze(-1)
+        moved = batch["next", "observation"] - batch["observation"]
+        intervened = batch["intervention"].squeeze(-1)
+        assert intervened.tolist() == (step % 2 == 0).tolist()
+        assert moved.squeeze(-1).tolist() == intervened.long().tolist()
+        assert (batch["policy_action"] == 0).all()
+        assert (
+            batch["action"].squeeze(-1) == intervened.to(batch["action"].dtype)
+        ).all()
 
 
 @pytest.mark.parametrize("device", get_default_devices())
