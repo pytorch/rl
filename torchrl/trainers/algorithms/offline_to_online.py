@@ -37,15 +37,14 @@ __all__ = [
 class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     """Store collected transitions and sample offline/online training batches.
 
-    Writes on ``pre_epoch`` and samples on ``process_optim_batch``. By default,
-    collected data is restricted to the offline dataset's keys so policy outputs
-    and collector metadata do not prevent concatenation.
+    Writes on ``pre_epoch`` and samples on ``process_optim_batch``. Collected
+    data keeps the offline dataset's keys by default, allowing concatenation.
+    Ensembles require offline then online members. Before online data arrives,
+    sampling uses the offline member and applies the ensemble transform once.
 
-    A two-member ensemble places offline data first and online data second.
-    Mask routing can copy interventions to both, as in HIL-SERL (Luo et al.,
-    https://arxiv.org/abs/2410.21845), and returns ``address_key`` for later
-    feedback hooks. Until the online member has data, sampling uses only the
-    offline member and still applies the ensemble transform once.
+    ``offline_copy_key`` copies selected transitions to offline storage; mask
+    ensembles also return ``address_key`` for feedback updates. HIL-SERL uses
+    this for interventions (Luo et al., https://arxiv.org/abs/2410.21845).
 
     For :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, checkpoints save
     online data and appended offline copies. Restore with the original offline

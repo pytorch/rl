@@ -2,10 +2,11 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
-"""Human feedback and reward-model updates for stored transitions.
+"""Revise binary success rewards using human or oracle feedback.
 
-Record label provenance before storage, collect answers with RewardFeedbackHook,
-and refit and relabel unchecked transitions with RewardModelHook.
+Apply LabelProvenance before storage, RewardFeedbackHook to collect answers,
+and RewardModelHook to refit a classifier and relabel unchecked transitions.
+Success labels imply episode termination.
 """
 from __future__ import annotations
 
@@ -174,21 +175,16 @@ def reward_patch(
 
 
 class LabelProvenance(TensorDictModuleBase):
-    """Record the metadata needed to revise rewards safely.
+    """Record the metadata needed to revise binary success rewards.
 
-    Writes four entries under ``"label"``: ``"checked"`` (initially false),
-    ``"version"`` (reward-model version), ``"boundary"`` (original episode end),
-    and ``"failure"`` (termination without a positive reward). Relabelling keeps
-    these failure terminations intact. :class:`RewardModelHook` increments the
-    version after each refit.
+    Writes entries under ``"label"``: ``"checked"`` (initially false), ``"version"``
+    (model version), ``"boundary"`` (original episode end) and ``"failure"``
+    (termination without positive reward). Relabelling preserves failure terminations.
+    :class:`RewardModelHook` increments the version after each refit.
 
-    Episode-end keys are siblings of ``reward_key``. If ``"terminated"`` is
-    absent, it is inferred as ``done & ~truncated``.
-
-    Apply this module to offline data before storage too: the replay hook keeps
-    only keys present in the offline data. Missing provenance prevents feedback
-    write-back and model relabelling. Offline rows retain their rewards unless
-    ``RewardModelHook(relabel_offline=True)`` is used.
+    Episode-end keys are siblings of ``reward_key``; missing ``terminated`` is
+    inferred as ``done & ~truncated``. Apply this module to offline data too,
+    so replay schema alignment retains these keys for write-back and relabelling.
 
     Keyword Args:
         version (int, optional): starting reward model version. Defaults to ``0``.
@@ -362,19 +358,18 @@ class QueryBudget:
 
 
 class RewardFeedbackHook(TrainerHookBase):
-    """Query recent transitions and optionally correct every stored copy.
+    """Query recent success labels and optionally correct every stored copy.
 
-    Register after the replay hook on ``pre_epoch``. The hook uses returned
-    write addresses to retain the last ``window`` batches, refresh candidates
-    from storage, and ask about the highest positive scores within the budget.
-    Checked or overwritten candidates are excluded; offline demos are never
-    queried. Answers are retained for :class:`RewardModelHook`.
+    Register after the replay hook on ``pre_epoch``. Candidates come from the
+    last ``window`` collected batches and are refreshed from storage before
+    scoring. Checked or overwritten candidates and offline demos are excluded.
+    The budget selects the highest positive scores; answers are retained for
+    :class:`RewardModelHook`.
 
-    With ``write_back=True``, :func:`reward_patch` corrects each surviving copy
-    and marks it checked, protecting it from model relabelling. Both offline
-    and collected data must first pass through :class:`LabelProvenance`.
-    With ``write_back=False``, answers are recorded without changing replay.
-    ``feedback/corrected`` counts answer/reward disagreements in either mode.
+    Write-back applies :func:`reward_patch` and marks surviving copies checked,
+    protecting them from model relabelling. It requires :class:`LabelProvenance`
+    on both offline and collected data. Review-only mode records answers without
+    changing replay. ``feedback/corrected`` counts disagreements in either mode.
 
     Args:
         replay_buffer (ReplayBufferEnsemble): buffer the transitions were
@@ -394,9 +389,8 @@ class RewardFeedbackHook(TrainerHookBase):
             Defaults to ``"replay_address"``.
         observation_key (NestedKey, optional): entry stored with each answer for
             refitting. Defaults to ``("next", "observation")``.
-        reward_key (NestedKey, optional): stored reward, read to count the
-            corrections and written by the answers, along with the episode-end
-            entries next to it (see :func:`reward_patch`). Defaults to
+        reward_key (NestedKey, optional): reward read and corrected by answers.
+            Sibling episode-end keys follow :func:`reward_patch`. Defaults to
             ``("next", "reward")``.
         write_back (bool, optional): whether answers patch the stored
             transitions. Defaults to ``True``.
@@ -631,21 +625,17 @@ class RewardFeedbackHook(TrainerHookBase):
 
 
 class RewardModelHook(TrainerHookBase):
-    """Refit a success classifier and relabel unchecked replay transitions.
+    """Refit a binary success classifier and relabel unchecked replay transitions.
 
-    Every ``refit_every`` collected batches, fine-tune on ``labelled`` data,
-    feedback answers and optional assumed negatives. Relabel unchecked online
-    rows with :func:`reward_patch` and the new provenance version. Overwritten
-    rows and answers received during inference are protected. The classifier
-    changes in place, so transforms sharing it use the updated model.
+    Trains on ``labelled`` data, feedback answers and optional assumed negatives.
+    Each refit updates the classifier in place, increments the provenance version
+    and relabels unchecked online rows with :func:`reward_patch`. Overwrites and
+    answers received during inference are protected.
 
-    Offline rows, including copied interventions, keep their rewards unless
-    ``relabel_offline=True``. In that mode, mark trusted demos as checked to
-    protect them. Human feedback can still correct every stored copy.
-
-    Refit inputs are on CPU; relabelling inputs are on the storage device. A
-    classifier on another device must move its inputs. Training computes the
-    loss on the output device.
+    Offline rewards change only with ``relabel_offline=True``; mark trusted demos
+    checked to preserve them in that mode. Human feedback can correct every copy.
+    Refit inputs are on CPU and relabelling inputs on the storage device; the
+    classifier must move inputs if needed. Losses use the output device.
 
     Args:
         classifier (nn.Module): maps an observation to ``(probability,
@@ -674,9 +664,8 @@ class RewardModelHook(TrainerHookBase):
             to ``0``.
         relabel_offline (bool, optional): whether the unchecked rows of the
             offline members are relabelled as well. Defaults to ``False``.
-        reward_key (NestedKey, optional): stored reward, rewritten on
-            relabelling along with the episode-end entries next to it (see
-            :func:`reward_patch`). Defaults to ``("next", "reward")``.
+        reward_key (NestedKey, optional): relabelled reward. Sibling episode-end
+            keys follow :func:`reward_patch`. Defaults to ``("next", "reward")``.
     """
 
     def __init__(
