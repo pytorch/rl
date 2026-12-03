@@ -278,6 +278,9 @@
 - [DreamerV3UpdateRatioConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig.html)
 - [DreamerV3OptimizationStepper](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html)
 - [DreamerV3OptimizationStepperConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html)
+- [SAC optimization](trainers.html#sac-optimization)
+
+- [SACOptimizationStepper](generated/torchrl.trainers.algorithms.SACOptimizationStepper.html)
 - [torchrl._utils package](utils.html)
 
 - [implement_for](generated/torchrl.implement_for.html)

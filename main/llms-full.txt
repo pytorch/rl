@@ -235,6 +235,7 @@ and navigate to the previous ones whenever you want to learn more!
 - [Quick Example](reference/trainers.html#quick-example)
 - [Documentation Sections](reference/trainers.html#documentation-sections)
 - [DreamerV3 optimization](reference/trainers.html#dreamerv3-optimization)
+- [SAC optimization](reference/trainers.html#sac-optimization)
 - [torchrl._utils package](reference/utils.html)
 
 - [implement_for](reference/generated/torchrl.implement_for.html)
@@ -323385,6 +323386,14 @@ Keyword Arguments:
 decays to 0. Defaults to `total_frames`; pass `<= 0` to keep the
 fraction fixed.
 - **batch_size** (*int**,**optional*) - replay-buffer sampling batch size.
+- **optimization_stepper** (*OptimizationStepper**,**optional*) - runs each update in
+place of `optimizer`, e.g.
+[`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper).
+Defaults to `None`.
+- **collector_policy** (*TensorDictModuleBase**,**optional*) - policy synchronized
+before online collection and after updates. Must share the loss's
+actor parameters, including when wrapped for exploration. Defaults
+to `loss_module.actor_network`; requires the local learner backend.
 - **offline_steps** (*int*) - gradient updates before online collection (default zero).
 - **device** ([*device*](torchrl.data.Binary.html#torchrl.data.Binary.device)*,**optional*) - device for sampled training batches.
 - **compile_loss** (*bool*) - compile the loss module, retaining its checkpoint keys.
@@ -324019,26 +324028,103 @@ Examples
 
 ---
 
+# SACOptimizationStepper
+
+*class*torchrl.trainers.algorithms.SACOptimizationStepper(*critic_optimizer: [Optimizer](https://docs.pytorch.org/docs/stable/optim.html#torch.optim.Optimizer)*, *actor_optimizer: [Optimizer](https://docs.pytorch.org/docs/stable/optim.html#torch.optim.Optimizer)*, *alpha_optimizer: [Optimizer](https://docs.pytorch.org/docs/stable/optim.html#torch.optim.Optimizer) | None = None*, ***, *actor_update_interval: int = 1*, *loss_keys: Sequence[str] | None = None*, *log_keys: Sequence[str] = ('alpha', 'entropy')*, *compile: bool | Mapping[str, Any] = False*)[[source]](../../_modules/torchrl/trainers/algorithms/sac.html#SACOptimizationStepper)
+
+Update SAC critics every step and the actor and temperature at a fixed interval.
+
+Use this to tune the critic-to-actor update ratio independently of collection.
+Actor and temperature updates start on the first step. All losses and
+gradients are computed each step; only optimizer steps are delayed.
+Gradients are cleared even for skipped updates. The first step rejects
+parameters that receive gradients but belong to no optimizer.
+
+HIL-SERL uses two critic updates per actor update
+(Luo et al., [https://arxiv.org/abs/2410.21845](https://arxiv.org/abs/2410.21845)).
+
+Parameters:
+
+- **critic_optimizer** (*optim.Optimizer*) - optimizer of the Q-value networks,
+and of the state-value network of a version 1 `SACLoss`.
+- **actor_optimizer** (*optim.Optimizer*) - optimizer of the actor network.
+- **alpha_optimizer** (*optim.Optimizer**,**optional*) - optimizer of the entropy
+temperature. Defaults to `None`, which omits `"loss_alpha"`
+from the default objective and keeps the temperature fixed.
+
+Keyword Arguments:
+
+- **actor_update_interval** (*int**,**optional*) - critic updates per actor and
+temperature update. Defaults to `1`.
+- **loss_keys** (*sequence**of**str**,**optional*) - entries summed for backpropagation
+on every step. Defaults to `None`: use `"loss_qvalue"` and
+`"loss_actor"`, add `"loss_alpha"` when its optimizer is supplied,
+and add `"loss_value"` for SAC v1. An explicit sequence replaces
+these defaults; list each key once.
+- **log_keys** (*sequence**of**str**,**optional*) - entries of the loss output that are
+returned for logging, besides `loss_keys`. Missing entries are
+skipped. Defaults to `("alpha", "entropy")`.
+- **compile** (*bool**or**dict**,**optional*) - compile the loss and backward pass
+after one eager warm-up. A dict supplies [`torch.compile()`](https://docs.pytorch.org/docs/stable/generated/torch.compile.html#torch.compile)
+keyword arguments; optimizer steps remain eager. Defaults to `False`.
+
+`SACTrainerConfig` builds this
+stepper from the trainer's loss module when `actor_update_interval` or a
+per-network optimizer is set.
+
+Examples
+
+Build a stepper for SAC v2, then pass it as `optimization_stepper` to
+[`SACTrainer`](torchrl.trainers.algorithms.SACTrainer.html#torchrl.trainers.algorithms.SACTrainer) or [`OfflineToOnlineTrainer`](torchrl.trainers.algorithms.OfflineToOnlineTrainer.html#torchrl.trainers.algorithms.OfflineToOnlineTrainer).
+
+```
+>>> from torch import nn, optim
+>>> from tensordict.nn import NormalParamExtractor, TensorDictModule
+>>> from torchrl.modules import ProbabilisticActor, TanhNormal, ValueOperator
+>>> from torchrl.objectives import SACLoss
+>>> from torchrl.trainers.algorithms import SACOptimizationStepper
+>>> actor = ProbabilisticActor(
+... TensorDictModule(
+... nn.Sequential(nn.Linear(3, 4), NormalParamExtractor()),
+... in_keys=["observation"], out_keys=["loc", "scale"],
+... ),
+... in_keys=["loc", "scale"], distribution_class=TanhNormal,
+... )
+>>> critic = ValueOperator(nn.Linear(5, 1), in_keys=["observation", "action"])
+>>> loss = SACLoss(actor, critic, target_entropy=-2.0)
+>>> stepper = SACOptimizationStepper(
+... optim.Adam(loss.qvalue_network_params.flatten_keys().values()),
+... optim.Adam(loss.actor_network_params.flatten_keys().values()),
+... optim.Adam([loss.log_alpha]),
+... actor_update_interval=2,
+... )
+```
+
+step(*trainer: [Trainer](torchrl.trainers.Trainer.html#torchrl.trainers.Trainer)*, *sub_batch: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)*) → [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)[[source]](../../_modules/torchrl/trainers/algorithms/sac.html#SACOptimizationStepper.step)
+
+Perform one optimization step on a `sub_batch`.
+
+Parameters:
+
+- **trainer** ([*Trainer*](torchrl.trainers.Trainer.html#torchrl.trainers.Trainer)) - The trainer executing the optimization loop.
+- **sub_batch** (*TensorDictBase*) - Batch used for this optimization step.
+
+Returns:
+
+A TensorDict containing detached scalar metrics for logging.
+
+---
+
 # SACTrainer
 
 *class*torchrl.trainers.algorithms.SACTrainer(**args*, ***kwargs*)[[source]](../../_modules/torchrl/trainers/algorithms/sac.html#SACTrainer)
 
-A trainer class for Soft Actor-Critic (SAC) algorithm.
+Train Soft Actor-Critic with replay sampling and target-network updates.
 
-See also `SACTrainerConfig` for the
-Hydra configuration counterpart.
-
-This trainer implements the SAC algorithm, an off-policy actor-critic method that
-optimizes a stochastic policy in an off-policy way, forming a bridge between
-stochastic policy optimization and DDPG-style approaches. SAC incorporates the
-entropy measure of the policy into the reward to encourage exploration.
-
-The trainer handles:
-- Replay buffer management for off-policy learning
-- Target network updates with configurable update frequency
-- Policy weight updates to the data collector
-- Comprehensive logging of training metrics
-- Gradient clipping and optimization steps
+Manages optimization, collector weight synchronization and metric logging.
+Use [`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper) for separate optimizers and delayed
+actor updates. See `SACTrainerConfig`
+for Hydra configuration.
 
 Parameters:
 
@@ -324048,6 +324134,14 @@ Parameters:
 - **optim_steps_per_batch** (*int*) - Number of optimization steps per collected batch.
 - **loss_module** ([*LossModule*](torchrl.objectives.LossModule.html#torchrl.objectives.LossModule)*|**Callable*) - The SAC loss module or a callable that computes losses.
 - **optimizer** (*optim.Optimizer**,**optional*) - The optimizer for training. If None, must be configured elsewhere.
+- **optimization_stepper** (*OptimizationStepper**,**optional*) - runs each update in place of
+`optimizer`, for instance [`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper) to update the actor
+less often than the critic. Defaults to None.
+- **collector_policy** (*TensorDictModuleBase**,**optional*) - policy whose weights
+are sent to the collector, including any exploration wrapper. Must
+share the loss module's actor parameters; copies raise `ValueError`.
+Defaults to `loss_module.actor_network`. Requires
+`learner_backend="local"`.
 - **logger** (*Logger**,**optional*) - Logger for recording training metrics. Defaults to None.
 - **clip_grad_norm** (*bool**,**optional*) - Whether to clip gradient norms. Defaults to True.
 - **clip_norm** (*float**,**optional*) - Maximum gradient norm for clipping. Defaults to None.
@@ -326026,7 +326120,7 @@ Every kwarg accepted by `IQLTrainer.__init__` is exposed as a field here.
 
 # torchrl.trainers.algorithms.configs.trainers.OfflineToOnlineTrainerConfig
 
-*class*torchrl.trainers.algorithms.configs.trainers.OfflineToOnlineTrainerConfig(*collector: Any*, *total_frames: int*, *optim_steps_per_batch: int | None*, *loss_module: Any*, *optimizer: Any*, *logger: Any*, *save_trainer_file: Any*, *replay_buffer: Any*, *frame_skip: int = 1*, *clip_grad_norm: bool = True*, *clip_norm: float | None = None*, *progress_bar: bool = True*, *seed: int | None = None*, *save_trainer_interval: int = 10000*, *log_interval: int = 10000*, *create_env_fn: Any = None*, *actor_network: Any = None*, *critic_network: Any = None*, *target_net_updater: Any = None*, *async_collection: bool = False*, *log_timings: bool = False*, *auto_log_optim_steps: bool = True*, *batch_size: int | None = None*, *learner_backend: str = 'local'*, *learner_backend_options: dict[str, Any] | None = None*, *learner_poll_interval: float = 0.05*, *enable_logging: bool = True*, *log_rewards: bool = True*, *log_actions: bool = True*, *log_observations: bool = False*, *done_key: Any = 'done'*, *terminated_key: Any = 'terminated'*, *reward_key: Any = 'reward'*, *episode_reward_key: Any = 'reward_sum'*, *action_key: Any = 'action'*, *observation_key: Any = 'observation'*, *hooks: list[Any] | None = None*, *checkpoint: Any = None*, *checkpoint_rotation: Any = None*, *checkpoint_metadata: Any = None*, *_target_: str = 'torchrl.trainers.algorithms.configs.trainers._make_offline_to_online_trainer'*, *anneal_frames: int | None = None*, *offline_steps: int = 0*, *device: str | None = None*, *compile_loss: bool = False*)[[source]](../../_modules/torchrl/trainers/algorithms/configs/trainers.html#OfflineToOnlineTrainerConfig)
+*class*torchrl.trainers.algorithms.configs.trainers.OfflineToOnlineTrainerConfig(*collector: Any*, *total_frames: int*, *optim_steps_per_batch: int | None*, *loss_module: Any*, *optimizer: Any*, *logger: Any*, *save_trainer_file: Any*, *replay_buffer: Any*, *frame_skip: int = 1*, *clip_grad_norm: bool = True*, *clip_norm: float | None = None*, *progress_bar: bool = True*, *seed: int | None = None*, *save_trainer_interval: int = 10000*, *log_interval: int = 10000*, *create_env_fn: Any = None*, *actor_network: Any = None*, *critic_network: Any = None*, *target_net_updater: Any = None*, *async_collection: bool = False*, *log_timings: bool = False*, *auto_log_optim_steps: bool = True*, *batch_size: int | None = None*, *learner_backend: str = 'local'*, *learner_backend_options: dict[str, Any] | None = None*, *learner_poll_interval: float = 0.05*, *enable_logging: bool = True*, *log_rewards: bool = True*, *log_actions: bool = True*, *log_observations: bool = False*, *done_key: Any = 'done'*, *terminated_key: Any = 'terminated'*, *reward_key: Any = 'reward'*, *episode_reward_key: Any = 'reward_sum'*, *action_key: Any = 'action'*, *observation_key: Any = 'observation'*, *hooks: list[Any] | None = None*, *checkpoint: Any = None*, *checkpoint_rotation: Any = None*, *checkpoint_metadata: Any = None*, *optimization_stepper: Any = None*, *collector_policy: Any = None*, *optimizer_critic: Any = None*, *optimizer_actor: Any = None*, *optimizer_alpha: Any = None*, *actor_update_interval: int | None = None*, *_target_: str = 'torchrl.trainers.algorithms.configs.trainers._make_offline_to_online_trainer'*, *anneal_frames: int | None = None*, *offline_steps: int = 0*, *device: str | None = None*, *compile_loss: bool = False*)[[source]](../../_modules/torchrl/trainers/algorithms/configs/trainers.html#OfflineToOnlineTrainerConfig)
 
 Hydra configuration for [`OfflineToOnlineTrainer`](torchrl.trainers.algorithms.OfflineToOnlineTrainer.html#torchrl.trainers.algorithms.OfflineToOnlineTrainer).
 
@@ -326136,11 +326230,21 @@ performs a single optimization pass over each collected batch
 
 # torchrl.trainers.algorithms.configs.trainers.SACTrainerConfig
 
-*class*torchrl.trainers.algorithms.configs.trainers.SACTrainerConfig(*collector: Any*, *total_frames: int*, *optim_steps_per_batch: int | None*, *loss_module: Any*, *optimizer: Any*, *logger: Any*, *save_trainer_file: Any*, *replay_buffer: Any*, *frame_skip: int = 1*, *clip_grad_norm: bool = True*, *clip_norm: float | None = None*, *progress_bar: bool = True*, *seed: int | None = None*, *save_trainer_interval: int = 10000*, *log_interval: int = 10000*, *create_env_fn: Any = None*, *actor_network: Any = None*, *critic_network: Any = None*, *target_net_updater: Any = None*, *async_collection: bool = False*, *log_timings: bool = False*, *auto_log_optim_steps: bool = True*, *batch_size: int | None = None*, *learner_backend: str = 'local'*, *learner_backend_options: dict[str, Any] | None = None*, *learner_poll_interval: float = 0.05*, *enable_logging: bool = True*, *log_rewards: bool = True*, *log_actions: bool = True*, *log_observations: bool = False*, *done_key: Any = 'done'*, *terminated_key: Any = 'terminated'*, *reward_key: Any = 'reward'*, *episode_reward_key: Any = 'reward_sum'*, *action_key: Any = 'action'*, *observation_key: Any = 'observation'*, *hooks: list[Any] | None = None*, *checkpoint: Any = None*, *checkpoint_rotation: Any = None*, *checkpoint_metadata: Any = None*, *_target_: str = 'torchrl.trainers.algorithms.configs.trainers._make_sac_trainer'*)[[source]](../../_modules/torchrl/trainers/algorithms/configs/trainers.html#SACTrainerConfig)
+*class*torchrl.trainers.algorithms.configs.trainers.SACTrainerConfig(*collector: Any*, *total_frames: int*, *optim_steps_per_batch: int | None*, *loss_module: Any*, *optimizer: Any*, *logger: Any*, *save_trainer_file: Any*, *replay_buffer: Any*, *frame_skip: int = 1*, *clip_grad_norm: bool = True*, *clip_norm: float | None = None*, *progress_bar: bool = True*, *seed: int | None = None*, *save_trainer_interval: int = 10000*, *log_interval: int = 10000*, *create_env_fn: Any = None*, *actor_network: Any = None*, *critic_network: Any = None*, *target_net_updater: Any = None*, *async_collection: bool = False*, *log_timings: bool = False*, *auto_log_optim_steps: bool = True*, *batch_size: int | None = None*, *learner_backend: str = 'local'*, *learner_backend_options: dict[str, Any] | None = None*, *learner_poll_interval: float = 0.05*, *enable_logging: bool = True*, *log_rewards: bool = True*, *log_actions: bool = True*, *log_observations: bool = False*, *done_key: Any = 'done'*, *terminated_key: Any = 'terminated'*, *reward_key: Any = 'reward'*, *episode_reward_key: Any = 'reward_sum'*, *action_key: Any = 'action'*, *observation_key: Any = 'observation'*, *hooks: list[Any] | None = None*, *checkpoint: Any = None*, *checkpoint_rotation: Any = None*, *checkpoint_metadata: Any = None*, *optimization_stepper: Any = None*, *collector_policy: Any = None*, *optimizer_critic: Any = None*, *optimizer_actor: Any = None*, *optimizer_alpha: Any = None*, *actor_update_interval: int | None = None*, *_target_: str = 'torchrl.trainers.algorithms.configs.trainers._make_sac_trainer'*)[[source]](../../_modules/torchrl/trainers/algorithms/configs/trainers.html#SACTrainerConfig)
 
 Hydra configuration for [`SACTrainer`](torchrl.trainers.algorithms.SACTrainer.html#torchrl.trainers.algorithms.SACTrainer).
 
-Every kwarg accepted by `SACTrainer.__init__` is exposed as a field here.
+Exposes the trainer's constructor arguments. Setting `actor_update_interval`
+or `optimizer_critic`, `optimizer_actor` or `optimizer_alpha` builds a
+[`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper). Each optimizer
+factory receives parameters from the instantiated loss; `optimizer` is the
+fallback factory. Critics include SAC v1's value network, and a temperature
+optimizer is built only for trainable `log_alpha`. Alternatively, supply
+`optimization_stepper` without any optimizer fields or interval.
+
+`collector_policy` accepts a module sharing the loss's actor parameters or
+a factory called with that actor, such as a Hydra `_partial_` that wraps it
+in an exploration policy.
 
 ---
 
@@ -331339,6 +331443,9 @@ in the rollout loop
 - [DreamerV3UpdateRatioConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig.html)
 - [DreamerV3OptimizationStepper](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html)
 - [DreamerV3OptimizationStepperConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html)
+- [SAC optimization](trainers.html#sac-optimization)
+
+- [SACOptimizationStepper](generated/torchrl.trainers.algorithms.SACOptimizationStepper.html)
 - [torchrl._utils package](utils.html)
 
 - [implement_for](generated/torchrl.implement_for.html)
@@ -336460,6 +336567,14 @@ example script. See [DreamerV3 in a nutshell](dreamer_v3.html) for the loss and 
 | [`DreamerV3OptimizationStepper`](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html#torchrl.trainers.algorithms.DreamerV3OptimizationStepper)(loss_module, ...) | Execute a complete DreamerV3 forward/backward and optimizer update. |
 | [`DreamerV3OptimizationStepperConfig`](generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html#torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig)([...]) | Hydra configuration for [`DreamerV3OptimizationStepper`](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html#torchrl.trainers.algorithms.DreamerV3OptimizationStepper). |
 
+## SAC optimization
+
+Updates the critic on every step and the actor and temperature every few
+steps, as HIL-SERL does.
+
+| [`SACOptimizationStepper`](generated/torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper)(critic_optimizer, ...) | Update SAC critics every step and the actor and temperature at a fixed interval. |
+| --- | --- |
+
 ---
 
 # Trainer Basics
@@ -336503,7 +336618,7 @@ minimal mode.
 | [`A2CTrainer`](generated/torchrl.trainers.algorithms.A2CTrainer.html#torchrl.trainers.algorithms.A2CTrainer)(*args, **kwargs) | A2C (Advantage Actor-Critic) trainer implementation. |
 | [`PPOTrainer`](generated/torchrl.trainers.algorithms.PPOTrainer.html#torchrl.trainers.algorithms.PPOTrainer)(*args, **kwargs) | PPO (Proximal Policy Optimization) trainer implementation. |
 | [`ReinforceTrainer`](generated/torchrl.trainers.algorithms.ReinforceTrainer.html#torchrl.trainers.algorithms.ReinforceTrainer)(*args, **kwargs) | REINFORCE (policy gradient with baseline) trainer implementation. |
-| [`SACTrainer`](generated/torchrl.trainers.algorithms.SACTrainer.html#torchrl.trainers.algorithms.SACTrainer)(*args, **kwargs) | A trainer class for Soft Actor-Critic (SAC) algorithm. |
+| [`SACTrainer`](generated/torchrl.trainers.algorithms.SACTrainer.html#torchrl.trainers.algorithms.SACTrainer)(*args, **kwargs) | Train Soft Actor-Critic with replay sampling and target-network updates. |
 | [`OfflineToOnlineTrainer`](generated/torchrl.trainers.algorithms.OfflineToOnlineTrainer.html#torchrl.trainers.algorithms.OfflineToOnlineTrainer)(*args, **kwargs) | Train from offline replay before optional online fine-tuning. |
 | [`DQNTrainer`](generated/torchrl.trainers.algorithms.DQNTrainer.html#torchrl.trainers.algorithms.DQNTrainer)(*args, **kwargs) | A trainer class for Deep Q-Network (DQN) algorithm. |
 | [`DDPGTrainer`](generated/torchrl.trainers.algorithms.DDPGTrainer.html#torchrl.trainers.algorithms.DDPGTrainer)(*args, **kwargs) | A trainer class for Deep Deterministic Policy Gradient (DDPG) algorithm. |
@@ -337238,7 +337353,7 @@ loss.set_keys(
 
 # Computation times
 
-**06:27.384** total execution time for 32 files **from all galleries**:
+**06:27.466** total execution time for 32 files **from all galleries**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
@@ -337246,7 +337361,7 @@ loss.set_keys(
 | [MuJoCo scripted manipulation with human-readable robot actions](tutorials/mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`reference/generated/tutorials/mujoco_cube_bowl_macros.py`) | 00:56.793 | 0.0 |
 | [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`reference/generated/tutorials/multiagent_ppo.py`) | 00:29.366 | 0.0 |
 | [TorchRL objectives: Coding a DDPG loss](tutorials/coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`reference/generated/tutorials/coding_ddpg.py`) | 00:28.965 | 0.0 |
-| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:28.107 | 0.0 |
+| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:28.189 | 0.0 |
 | [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](tutorials/multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`reference/generated/tutorials/multiagent_competitive_ddpg.py`) | 00:26.086 | 0.0 |
 | [TorchRL envs](tutorials/torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`reference/generated/tutorials/torchrl_envs.py`) | 00:25.816 | 0.0 |
 | [Exporting TorchRL modules](tutorials/export.html#sphx-glr-tutorials-export-py) (`reference/generated/tutorials/export.py`) | 00:23.914 | 0.0 |
@@ -345093,7 +345208,7 @@ from heuristic_gait import MicroDuckGaitActor # noqa: E402
 ```
 
 ```
-/__w/_temp/lerobot-gallery-tGHvA5/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
+/__w/_temp/lerobot-gallery-UJAgNz/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
  warnings.warn(
 ```
 
@@ -345181,13 +345296,13 @@ Video(filename=str(quick_video_paths[0]), embed=True, width=QUICK_WIDTH)
 ```
 
 ```
-2026-12-03 09:59:03,788 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
-/__w/_temp/lerobot-gallery-tGHvA5/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+2026-12-03 10:14:37,361 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
+/__w/_temp/lerobot-gallery-UJAgNz/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
-2026-12-03 09:59:07,143 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
+2026-12-03 10:14:40,499 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 2562.45 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 2516.68 examples/s]
 ```
 
  Your browser does not support the video tag.
@@ -345307,7 +345422,7 @@ first_batch = next(collector_iterator)
 ```
 
 ```
-/__w/_temp/lerobot-gallery-tGHvA5/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+/__w/_temp/lerobot-gallery-UJAgNz/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
 ```
 
@@ -345376,7 +345491,7 @@ frames = replay[:]
 ```
 
 ```
-2026-12-03 09:59:12,439 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
+2026-12-03 10:14:45,988 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
 ```
 
 During off-policy training, we would sample batches like this one to update a
@@ -345570,13 +345685,13 @@ assert loaded.num_frames == len(replay)
 
 ```
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 75%|███████▌ | 188/250 [00:00<00:00, 1852.17 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1783.33 examples/s]
+Map: 75%|███████▌ | 188/250 [00:00<00:00, 1854.05 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1788.43 examples/s]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 76%|███████▌ | 190/250 [00:00<00:00, 1880.64 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1817.56 examples/s]
-2026-12-03 09:59:28,506 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-1iea4lzr/dataset [END]
+Map: 75%|███████▍ | 187/250 [00:00<00:00, 1851.61 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1789.51 examples/s]
+2026-12-03 10:15:02,167 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-kovebpud/dataset [END]
 ```
 
 ## Loading the data back into TorchRL
@@ -345711,7 +345826,7 @@ sampling from LeRobot datasets in TorchRL.
 - [LeRobot dataset v3](https://huggingface.co/docs/lerobot/lerobot-dataset-v3)
 and [visualization tools](https://huggingface.co/docs/lerobot/using_dataset_tools).
 
-**Total running time of the script:** (0 minutes 28.107 seconds)
+**Total running time of the script:** (0 minutes 28.189 seconds)
 
 [`Download Jupyter notebook: lerobot_export.ipynb`](../_downloads/61d38028156aeff4fa28fed78de648c2/lerobot_export.ipynb)
 
@@ -354311,7 +354426,7 @@ separate from policy observations. For API details, see
 
 # Computation times
 
-**06:27.384** total execution time for 32 files **from tutorials**:
+**06:27.466** total execution time for 32 files **from tutorials**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
@@ -354319,7 +354434,7 @@ separate from policy observations. For API details, see
 | [MuJoCo scripted manipulation with human-readable robot actions](mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`mujoco_cube_bowl_macros.py`) | 00:56.793 | 0.0 |
 | [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`multiagent_ppo.py`) | 00:29.366 | 0.0 |
 | [TorchRL objectives: Coding a DDPG loss](coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`coding_ddpg.py`) | 00:28.965 | 0.0 |
-| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:28.107 | 0.0 |
+| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:28.189 | 0.0 |
 | [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`multiagent_competitive_ddpg.py`) | 00:26.086 | 0.0 |
 | [TorchRL envs](torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`torchrl_envs.py`) | 00:25.816 | 0.0 |
 | [Exporting TorchRL modules](export.html#sphx-glr-tutorials-export-py) (`export.py`) | 00:23.914 | 0.0 |

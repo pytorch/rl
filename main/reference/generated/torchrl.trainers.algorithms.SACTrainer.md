@@ -2,22 +2,12 @@
 
 *class*torchrl.trainers.algorithms.SACTrainer(**args*, ***kwargs*)[[source]](../../_modules/torchrl/trainers/algorithms/sac.html#SACTrainer)
 
-A trainer class for Soft Actor-Critic (SAC) algorithm.
+Train Soft Actor-Critic with replay sampling and target-network updates.
 
-See also `SACTrainerConfig` for the
-Hydra configuration counterpart.
-
-This trainer implements the SAC algorithm, an off-policy actor-critic method that
-optimizes a stochastic policy in an off-policy way, forming a bridge between
-stochastic policy optimization and DDPG-style approaches. SAC incorporates the
-entropy measure of the policy into the reward to encourage exploration.
-
-The trainer handles:
-- Replay buffer management for off-policy learning
-- Target network updates with configurable update frequency
-- Policy weight updates to the data collector
-- Comprehensive logging of training metrics
-- Gradient clipping and optimization steps
+Manages optimization, collector weight synchronization and metric logging.
+Use [`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper) for separate optimizers and delayed
+actor updates. See `SACTrainerConfig`
+for Hydra configuration.
 
 Parameters:
 
@@ -27,6 +17,14 @@ Parameters:
 - **optim_steps_per_batch** (*int*) - Number of optimization steps per collected batch.
 - **loss_module** ([*LossModule*](torchrl.objectives.LossModule.html#torchrl.objectives.LossModule)*|**Callable*) - The SAC loss module or a callable that computes losses.
 - **optimizer** (*optim.Optimizer**,**optional*) - The optimizer for training. If None, must be configured elsewhere.
+- **optimization_stepper** (*OptimizationStepper**,**optional*) - runs each update in place of
+`optimizer`, for instance [`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper) to update the actor
+less often than the critic. Defaults to None.
+- **collector_policy** (*TensorDictModuleBase**,**optional*) - policy whose weights
+are sent to the collector, including any exploration wrapper. Must
+share the loss module's actor parameters; copies raise `ValueError`.
+Defaults to `loss_module.actor_network`. Requires
+`learner_backend="local"`.
 - **logger** (*Logger**,**optional*) - Logger for recording training metrics. Defaults to None.
 - **clip_grad_norm** (*bool**,**optional*) - Whether to clip gradient norms. Defaults to True.
 - **clip_norm** (*float**,**optional*) - Maximum gradient norm for clipping. Defaults to None.

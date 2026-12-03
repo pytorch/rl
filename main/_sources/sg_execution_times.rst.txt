@@ -6,7 +6,7 @@
 
 Computation times
 =================
-**06:27.384** total execution time for 32 files **from all galleries**:
+**06:27.466** total execution time for 32 files **from all galleries**:
 
 .. container::
 
@@ -45,7 +45,7 @@ Computation times
      - 00:28.965
      - 0.0
    * - :ref:`sphx_glr_tutorials_lerobot_export.py` (``reference/generated/tutorials/lerobot_export.py``)
-     - 00:28.107
+     - 00:28.189
      - 0.0
    * - :ref:`sphx_glr_tutorials_multiagent_competitive_ddpg.py` (``reference/generated/tutorials/multiagent_competitive_ddpg.py``)
      - 00:26.086

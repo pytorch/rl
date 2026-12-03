@@ -228,6 +228,7 @@ and navigate to the previous ones whenever you want to learn more!
 - [Quick Example](reference/trainers.html#quick-example)
 - [Documentation Sections](reference/trainers.html#documentation-sections)
 - [DreamerV3 optimization](reference/trainers.html#dreamerv3-optimization)
+- [SAC optimization](reference/trainers.html#sac-optimization)
 - [torchrl._utils package](reference/utils.html)
 
 - [implement_for](reference/generated/torchrl.implement_for.html)

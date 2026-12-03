@@ -761,6 +761,7 @@
 - [OnPolicyTrainer](reference/generated/torchrl.trainers.algorithms.OnPolicyTrainer.md)
 - [PPOTrainer](reference/generated/torchrl.trainers.algorithms.PPOTrainer.md)
 - [ReinforceTrainer](reference/generated/torchrl.trainers.algorithms.ReinforceTrainer.md)
+- [SACOptimizationStepper](reference/generated/torchrl.trainers.algorithms.SACOptimizationStepper.md)
 - [SACTrainer](reference/generated/torchrl.trainers.algorithms.SACTrainer.md)
 - [TD3Trainer](reference/generated/torchrl.trainers.algorithms.TD3Trainer.md)
 - [TdMpc2OptimizationStepper](reference/generated/torchrl.trainers.algorithms.TdMpc2OptimizationStepper.md)
