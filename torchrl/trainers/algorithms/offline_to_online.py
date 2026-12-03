@@ -54,6 +54,16 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     written, so later hooks in ``pre_epoch`` can revise stored records with
     :meth:`~torchrl.data.ReplayBufferEnsemble.update_if_present`.
 
+    Until the online member of an ensemble holds data, :meth:`sample` draws from
+    the offline member only, so offline updates can run before collection.
+
+    With an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, the state dict
+    holds the online buffer and the transitions copied to the offline buffer,
+    not the offline dataset: on loading, the offline buffer must hold the
+    dataset rows it held before the first copy, and the copies are written
+    after them again. If the copies wrapped around the offline buffer's
+    capacity, the whole offline buffer is saved instead.
+
     Keyword Args:
         batch_size (int, optional): batch size for :meth:`sample`; falls back to
             the buffer's configured ``batch_size``.
@@ -107,6 +117,8 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
         self.offline_copy_key = offline_copy_key
         self.address_key = unravel_key(address_key)
         self._offline_keys = None
+        self._copy_base = 0
+        self._copy_count = 0
 
     def _offline_member(self) -> ReplayBuffer:
         if isinstance(self.replay_buffer, OfflineToOnlineReplayBuffer):
@@ -160,27 +172,67 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
             return batch
         self.replay_buffer.extend(batch)
         if copy is not None and copy.any():
-            self.replay_buffer.offline_buffer.extend(batch[copy])
+            offline = self.replay_buffer.offline_buffer
+            if not self._copy_count:
+                self._copy_base = len(offline)
+            offline.extend(batch[copy])
+            self._copy_count += int(copy.sum())
         return batch
 
     def sample(self, batch: TensorDictBase) -> TensorDictBase:
-        sample = self.replay_buffer.sample(self.batch_size)
+        replay = self.replay_buffer
+        if isinstance(replay, ReplayBufferEnsemble) and not len(replay[1]):
+            sample = replay[0].sample(self.batch_size or replay.batch_size)
+        else:
+            sample = replay.sample(self.batch_size)
         return sample.to(self.device) if self.device is not None else sample
+
+    def _copies_state(self) -> dict:
+        offline = self.replay_buffer.offline_buffer
+        state = {"base": self._copy_base, "count": self._copy_count}
+        if len(offline) == self._copy_base + self._copy_count:
+            rows = offline.storage.get(torch.arange(self._copy_base, len(offline)))
+            if isinstance(rows, TensorDictBase):
+                state["rows"] = rows.cpu().to_dict()
+                return state
+        state["offline_buffer"] = offline.state_dict()
+        return state
+
+    def _load_copies(self, state: dict) -> None:
+        offline = self.replay_buffer.offline_buffer
+        if "offline_buffer" in state:
+            offline.load_state_dict(state["offline_buffer"])
+        else:
+            if len(offline) != state["base"]:
+                raise ValueError(
+                    f"The checkpoint holds {state['count']} transitions copied to "
+                    f"the offline buffer after its first {state['base']} rows, but "
+                    f"the offline buffer holds {len(offline)} rows. Load it into an "
+                    "offline buffer holding only the offline dataset."
+                )
+            offline.extend(TensorDict(state["rows"], batch_size=[state["count"]]))
+        self._copy_base = state["base"]
+        self._copy_count = state["count"]
 
     def state_dict(self) -> dict:
         if not isinstance(self.replay_buffer, OfflineToOnlineReplayBuffer):
             return self.replay_buffer.state_dict()
-        return {
+        state = {
             "online_buffer": self.replay_buffer.online_buffer.state_dict(),
             "offline_fraction": self.replay_buffer._offline_fraction,
             "base_offline_fraction": self.replay_buffer._base_offline_fraction,
         }
+        if self._copy_count:
+            state["offline_copies"] = self._copies_state()
+        return state
 
     def load_state_dict(self, state_dict: dict) -> None:
         if not isinstance(self.replay_buffer, OfflineToOnlineReplayBuffer):
             self.replay_buffer.load_state_dict(state_dict)
             return
         self.replay_buffer.online_buffer.load_state_dict(state_dict["online_buffer"])
+        if "offline_copies" in state_dict:
+            self._load_copies(state_dict["offline_copies"])
         self.replay_buffer._offline_fraction = state_dict.get(
             "offline_fraction", self.replay_buffer._offline_fraction
         )
