@@ -195,7 +195,7 @@ class OfflinePretrainingCollector:
             return
         collector = self.get_collector()
         collector.update_policy_weights_(
-            TensorDict.from_module(trainer.loss_module.actor_network)
+            TensorDict.from_module(trainer.collector_policy)
         )
         for batch in collector:
             if ("collector", "mask") in batch.keys(True):
@@ -215,7 +215,7 @@ class OfflinePretrainingCollector:
     def update_policy_weights_(self, weights: TensorDictBase | None = None) -> None:
         if self.collector is not None:
             if weights is None:
-                weights = TensorDict.from_module(self.trainer.loss_module.actor_network)
+                weights = TensorDict.from_module(self.trainer.collector_policy)
             self.collector.update_policy_weights_(weights)
 
     def set_seed(self, seed: int, **kwargs) -> int:
@@ -277,8 +277,11 @@ class OfflineToOnlineTrainer(SACTrainer):
             :class:`~torchrl.trainers.algorithms.sac.SACOptimizationStepper`.
             Defaults to ``None``.
         collector_policy (TensorDictModuleBase, optional): module whose weights
-            are sent to the collector when its policy wraps the actor. Defaults
-            to the loss module's ``actor_network``.
+            are sent to the collector when its policy wraps the actor, both
+            during online training and when collection starts after
+            ``offline_steps``. It must contain the loss module's
+            ``actor_network`` parameters themselves. Defaults to the loss
+            module's ``actor_network``.
         offline_steps (int): gradient updates before online collection (default zero).
         device (device, optional): device for sampled training batches.
         compile_loss (bool): compile the loss module, retaining its checkpoint keys.

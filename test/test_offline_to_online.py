@@ -7,12 +7,14 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import inspect
+from copy import deepcopy
 
 import pytest
 import torch
 from tensordict import TensorDict
-from tensordict.nn import NormalParamExtractor, TensorDictModule
+from tensordict.nn import NormalParamExtractor, TensorDictModule, TensorDictSequential
 
+from torchrl.collectors import Collector
 from torchrl.data import (
     Bounded,
     LazyTensorStorage,
@@ -27,9 +29,16 @@ from torchrl.data.datasets.utils import load_dataset, register_dataset
 from torchrl.data.replay_buffers.offline_to_online import prefill_replay_buffer
 from torchrl.data.replay_buffers.samplers import ConsumingSampler, SliceSampler
 from torchrl.envs.libs.gym import _has_gym
-from torchrl.modules import MLP, ProbabilisticActor, TanhNormal, ValueOperator
+from torchrl.modules import (
+    AdditiveGaussianModule,
+    MLP,
+    ProbabilisticActor,
+    TanhNormal,
+    ValueOperator,
+)
 from torchrl.objectives import SACLoss, SoftUpdate
 from torchrl.testing.gym_helpers import PENDULUM_VERSIONED
+from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 
@@ -811,7 +820,7 @@ class TestOfflineToOnlineTrainer:
             collected_frames=0,
             total_frames=1,
             save_trainer=MagicMock(),
-            loss_module=SimpleNamespace(actor_network=torch.nn.Linear(1, 1)),
+            collector_policy=torch.nn.Linear(1, 1),
         )
         collector = MagicMock(spec=BaseCollector)
         collector.__iter__.return_value = iter(())
@@ -1139,6 +1148,79 @@ class TestOfflineToOnlineTrainer:
         trainer.train()
         moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
         assert moved == [True, False, True, False]
+
+    @pytest.mark.skipif(
+        not _LOSS_RUNNABLE,
+        reason="needs a tensordict supporting to_module(preserve_module_state)",
+    )
+    def test_collector_policy_weights_reach_collector_after_offline_steps(self):
+        torch.manual_seed(0)
+        dim = 7
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(
+                    torch.nn.Linear(dim, 2 * dim), NormalParamExtractor()
+                ),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            spec=Bounded(-1.0, 1.0, (dim,)),
+        )
+        loss = SACLoss(
+            actor,
+            ValueOperator(
+                MLP(2 * dim, 1, num_cells=[8]), in_keys=["observation", "action"]
+            ),
+        )
+        loss.make_value_estimator(gamma=0.9)
+        policy = TensorDictSequential(
+            actor, AdditiveGaussianModule(Bounded(-1.0, 1.0, (dim,)), sigma_init=0.1)
+        )
+        replay = TensorDictReplayBuffer(storage=LazyTensorStorage(64), batch_size=4)
+        for data in Collector(
+            ContinuousActionVecMockEnv(),
+            deepcopy(policy),
+            frames_per_batch=8,
+            total_frames=8,
+            auto_register_policy_transforms=True,
+        ):
+            replay.extend(data.reshape(-1))
+        remote_policy = deepcopy(policy)
+        trainer = OfflineToOnlineTrainer(
+            collector=Collector(
+                ContinuousActionVecMockEnv(),
+                remote_policy,
+                frames_per_batch=4,
+                total_frames=8,
+                auto_register_policy_transforms=True,
+            ),
+            total_frames=8,
+            loss_module=loss,
+            replay_buffer=replay,
+            optimization_stepper=SACOptimizationStepper(
+                torch.optim.SGD(
+                    loss.qvalue_network_params.flatten_keys().values(), lr=0.1
+                ),
+                torch.optim.SGD(
+                    loss.actor_network_params.flatten_keys().values(), lr=0.1
+                ),
+            ),
+            collector_policy=policy,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=2,
+            batch_size=4,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        initial = deepcopy(policy.state_dict())
+        trainer.train()
+        assert any(
+            not torch.equal(value, initial[key])
+            for key, value in policy.state_dict().items()
+        )
+        torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
 
 
 if __name__ == "__main__":

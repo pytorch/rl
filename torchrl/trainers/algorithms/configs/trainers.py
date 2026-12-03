@@ -126,8 +126,16 @@ class SACTrainerConfig(TrainerConfig):
     :class:`~torchrl.trainers.algorithms.SACOptimizationStepper` from the
     instantiated loss module, with ``optimizer`` as the partial for any network
     whose own optimizer is unset; the temperature optimizer is only built when
-    the loss learns ``log_alpha``. ``optimization_stepper`` takes a stepper built
-    elsewhere instead, and cannot be combined with these fields or ``optimizer``.
+    the loss learns ``log_alpha``. The critic optimizer also covers the
+    state-value network of a version 1 ``SACLoss``. ``optimization_stepper``
+    takes a stepper built elsewhere instead, and cannot be combined with these
+    fields or ``optimizer``.
+
+    ``collector_policy`` is either a module that contains the loss module's
+    ``actor_network`` or, since Hydra instantiates every node separately, a
+    callable (for instance a ``_partial_`` config) that is called with the
+    instantiated loss module's ``actor_network`` and returns the collector's
+    policy, e.g. the actor followed by an exploration module.
     """
 
     collector: Any
@@ -242,9 +250,13 @@ def _make_sac_optimization(
         if optimizer is not None and not isinstance(optimizer, torch.optim.Optimizer):
             optimizer = optimizer(params=loss_module.parameters())
         return optimizer, None
+    critic_params = list(loss_module.qvalue_network_params.flatten_keys().values())
+    value_params = getattr(loss_module, "value_network_params", None)
+    if value_params is not None:
+        critic_params += list(value_params.flatten_keys().values())
     critic_optimizer = _sac_optimizer(
         optimizer if optimizer_critic is None else optimizer_critic,
-        list(loss_module.qvalue_network_params.flatten_keys().values()),
+        critic_params,
         "optimizer_critic",
     )
     actor_optimizer = _sac_optimizer(
@@ -267,6 +279,15 @@ def _make_sac_optimization(
         alpha_optimizer,
         actor_update_interval=actor_update_interval,
     )
+
+
+def _make_collector_policy(
+    collector_policy: Any, loss_module: LossModule
+) -> torch.nn.Module | None:
+    """Return the collector policy, calling a factory with the loss module's actor."""
+    if collector_policy is None or isinstance(collector_policy, torch.nn.Module):
+        return collector_policy
+    return collector_policy(loss_module.actor_network)
 
 
 def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
@@ -362,6 +383,7 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
         actor_update_interval=actor_update_interval,
         optimization_stepper=optimization_stepper,
     )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
     if not isinstance(collector, BaseCollector):
@@ -533,6 +555,7 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         actor_update_interval=actor_update_interval,
         optimization_stepper=optimization_stepper,
     )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
     if (

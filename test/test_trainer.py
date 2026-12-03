@@ -4362,7 +4362,9 @@ class TestTdMpc2Trainer:
             )
 
 
-def _small_sac_loss(obs_dim: int = 3, act_dim: int = 2) -> SACLoss:
+def _small_sac_loss(
+    obs_dim: int = 3, act_dim: int = 2, value_network: bool = False
+) -> SACLoss:
     actor = ProbabilisticActor(
         TensorDictModule(
             nn.Sequential(nn.Linear(obs_dim, 2 * act_dim), NormalParamExtractor()),
@@ -4377,7 +4379,13 @@ def _small_sac_loss(obs_dim: int = 3, act_dim: int = 2) -> SACLoss:
         MLP(in_features=obs_dim + act_dim, out_features=1, num_cells=[8]),
         in_keys=["observation", "action"],
     )
-    loss = SACLoss(actor, qvalue, num_qvalue_nets=2)
+    value = None
+    if value_network:
+        value = ValueOperator(
+            MLP(in_features=obs_dim, out_features=1, num_cells=[8]),
+            in_keys=["observation"],
+        )
+    loss = SACLoss(actor, qvalue, value_network=value, num_qvalue_nets=2)
     loss.make_value_estimator(gamma=0.9)
     return loss
 
@@ -4467,6 +4475,56 @@ class TestSACOptimizationStepper:
         assert loss.log_alpha.grad is None
         assert torch.equal(loss.log_alpha.detach(), alpha)
 
+    def test_actor_holds_no_gradient_after_skipped_update(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=2)
+        batch = _sac_batch()
+        stepper.step(trainer, batch)
+        stepper.step(trainer, batch)
+        assert all(p.grad is None for p in loss.actor_network.parameters())
+        assert loss.log_alpha.grad is None
+
+    def test_value_network_of_sac_v1_is_trained(self):
+        torch.manual_seed(0)
+        loss = _small_sac_loss(value_network=True)
+        stepper = SACOptimizationStepper(
+            torch.optim.SGD(
+                [
+                    *loss.qvalue_network_params.flatten_keys().values(),
+                    *loss.value_network_params.flatten_keys().values(),
+                ],
+                lr=0.1,
+            ),
+            torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
+            actor_update_interval=2,
+        )
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        value = loss.value_network_params.detach().clone()
+        out = stepper.step(trainer, _sac_batch())
+        assert "loss_value" in out.keys()
+        assert not (loss.value_network_params == value).all()
+
+    def test_parameters_outside_every_optimizer_raise(self):
+        loss = _small_sac_loss(value_network=True)
+        stepper = _sac_stepper(loss, interval=2)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        with pytest.raises(ValueError, match="value_network_params"):
+            stepper.step(trainer, _sac_batch())
+
     def test_state_dict_rejects_mismatched_temperature_optimizer(self):
         _, with_alpha, _ = self._make(interval=2)
         _, without_alpha, _ = self._make(interval=2, alpha=False)
@@ -4532,6 +4590,21 @@ class TestSACTrainerOptimizationStepper:
             for key, value in policy.state_dict().items()
         )
         torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
+
+    def test_collector_policy_copy_rejected(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="not a copy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=deepcopy(TensorDictSequential(loss.actor_network)),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
 
     def test_collector_policy_rejected_with_ray_learner(self):
         loss = _small_sac_loss()

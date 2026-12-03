@@ -48,8 +48,14 @@ class SACOptimizationStepper(OptimizationStepper):
     updates. HIL-SERL updates the critic twice per actor update
     (Luo et al., https://arxiv.org/abs/2410.21845).
 
+    The first update checks that every parameter of the trainer's loss module
+    that received a gradient belongs to one of the optimizers, and raises a
+    ``ValueError`` naming the others, since nothing would ever step or clear
+    their gradients.
+
     Args:
-        critic_optimizer (optim.Optimizer): optimizer of the Q-value networks.
+        critic_optimizer (optim.Optimizer): optimizer of the Q-value networks,
+            and of the state-value network of a version 1 ``SACLoss``.
         actor_optimizer (optim.Optimizer): optimizer of the actor network.
         alpha_optimizer (optim.Optimizer, optional): optimizer of the entropy
             temperature. ``None`` keeps the temperature fixed: ``"loss_alpha"``
@@ -63,7 +69,8 @@ class SACOptimizationStepper(OptimizationStepper):
         loss_keys (sequence of str, optional): loss entries that are summed and
             backpropagated. Defaults to ``("loss_qvalue", "loss_actor", "loss_alpha")``
             with an ``alpha_optimizer`` and to ``("loss_qvalue", "loss_actor")``
-            without one.
+            without one; the default also includes ``"loss_value"`` whenever the
+            loss outputs it, as a version 1 ``SACLoss`` does.
         log_keys (sequence of str, optional): entries of the loss output that are
             returned for logging, besides ``loss_keys``. Missing entries are
             skipped. Defaults to ``("alpha", "entropy")``.
@@ -108,6 +115,7 @@ class SACOptimizationStepper(OptimizationStepper):
         self.actor_optimizer = actor_optimizer
         self.alpha_optimizer = alpha_optimizer
         self.actor_update_interval = int(actor_update_interval)
+        self._value_loss_by_default = loss_keys is None
         if loss_keys is None:
             loss_keys = ("loss_qvalue", "loss_actor")
             if alpha_optimizer is not None:
@@ -133,14 +141,39 @@ class SACOptimizationStepper(OptimizationStepper):
         else:
             torch.nn.utils.clip_grad_value_(params, trainer.clip_norm)
 
+    def _check_optimized(self, trainer: Trainer) -> None:
+        loss_module = trainer.loss_module
+        if not isinstance(loss_module, torch.nn.Module):
+            return
+        optimized = {
+            id(p)
+            for optimizer in self._optimizers().values()
+            for group in optimizer.param_groups
+            for p in group["params"]
+        }
+        orphans = [
+            name
+            for name, param in loss_module.named_parameters()
+            if param.grad is not None and id(param) not in optimized
+        ]
+        if orphans:
+            raise ValueError(
+                "SACOptimizationStepper: the loss module's parameters "
+                f"{orphans} receive gradients but belong to no optimizer."
+            )
+
     def _make_grads(self, trainer: Trainer):
         loss_keys = self.loss_keys
         log_keys = self.log_keys
+        value_loss_by_default = self._value_loss_by_default
 
         def grads(sub_batch: TensorDictBase) -> TensorDictBase:
             losses = trainer.compute_loss(sub_batch)
-            sum(losses.get(key) for key in loss_keys).backward()
-            keys = [*loss_keys, *(k for k in log_keys if k in losses.keys())]
+            keys = loss_keys
+            if value_loss_by_default and "loss_value" in losses.keys():
+                keys = (*keys, "loss_value")
+            sum(losses.get(key) for key in keys).backward()
+            keys = [*keys, *(k for k in log_keys if k in losses.keys())]
             return losses.select(*keys).detach()
 
         if not self.compile:
@@ -151,11 +184,14 @@ class SACOptimizationStepper(OptimizationStepper):
     def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
         update_actor = self._update_count % self.actor_update_interval == 0
         self._update_count += 1
-        if self._grads is None:
+        first = self._grads is None
+        if first:
             self._grads = self._make_grads(trainer)
         if self.compile:
             torch.compiler.cudagraph_mark_step_begin()
         out = self._grads(sub_batch).clone()
+        if first:
+            self._check_optimized(trainer)
         stepped = [self.critic_optimizer]
         if update_actor:
             stepped.append(self.actor_optimizer)
@@ -220,9 +256,10 @@ class SACTrainer(Trainer):
             less often than the critic. Defaults to None.
         collector_policy (TensorDictModuleBase, optional): module whose weights are sent
             to the collector, when the collector's policy wraps the actor, for instance
-            ``TensorDictSequential(actor, InterventionModule(...))``. Defaults to the
-            loss module's ``actor_network``. Only supported with
-            ``learner_backend="local"``.
+            ``TensorDictSequential(actor, AdditiveGaussianModule(...))``. It must
+            contain the loss module's ``actor_network`` parameters themselves, not a
+            copy, or a ``ValueError`` is raised. Defaults to the loss module's
+            ``actor_network``. Only supported with ``learner_backend="local"``.
         logger (Logger, optional): Logger for recording training metrics. Defaults to None.
         clip_grad_norm (bool, optional): Whether to clip gradient norms. Defaults to True.
         clip_norm (float, optional): Maximum gradient norm for clipping. Defaults to None.
@@ -340,6 +377,15 @@ class SACTrainer(Trainer):
                 "learner_backend='ray': the remote learner sends the weights of "
                 "the loss module's actor_network to the collector."
             )
+        actor_network = getattr(loss_module, "actor_network", None)
+        if collector_policy is not None and actor_network is not None:
+            actor_params = {id(p) for p in actor_network.parameters()}
+            if not actor_params <= {id(p) for p in collector_policy.parameters()}:
+                raise ValueError(
+                    "collector_policy must contain the parameters of the loss "
+                    "module's actor_network, not a copy: its weights are what the "
+                    "collector receives, so a copy would never be trained."
+                )
         if learner_backend == "ray" and async_collection and enable_logging:
             raise ValueError(
                 "SACTrainer cannot run batch logging hooks with asynchronous "
@@ -399,12 +445,12 @@ class SACTrainer(Trainer):
         if learner_backend == "local":
             self.register_op("post_optim", TargetNetUpdaterHook(target_net_updater))
 
+        self.collector_policy = (
+            collector_policy if collector_policy is not None else actor_network
+        )
         if learner_backend == "local":
             policy_weights_getter = partial(
-                TensorDict.from_module,
-                collector_policy
-                if collector_policy is not None
-                else self.loss_module.actor_network,
+                TensorDict.from_module, self.collector_policy
             )
             update_weights = UpdateWeights(
                 self.collector, 1, policy_weights_getter=policy_weights_getter
