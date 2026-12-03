@@ -17,6 +17,7 @@ from tensordict import TensorDict
 from torchrl.data.replay_buffers.storages import StorageEnsemble
 
 from .base import Sampler
+from .prioritized import PrioritizedSampler
 
 _PRIORITY_WEIGHT_KEY = "priority_weight"
 
@@ -263,7 +264,9 @@ class SamplerEnsemble(Sampler):
         device = index_parts[0].device
         index_parts = [part.to(device) for part in index_parts]
         infos = [info.to(device) for info in infos]
-        infos = self._fill_neutral_infos(infos, buffer_ids, index_parts)
+        infos = self._fill_neutral_infos(
+            infos, buffer_ids, index_parts, storage, device=device
+        )
         flat_buffer_ids = torch.empty(batch_size, dtype=torch.long, device=device)
         start = 0
         for member_id, part in zip(member_ids, index_parts):
@@ -460,7 +463,9 @@ class SamplerEnsemble(Sampler):
                 else TensorDict()
                 for info in infos
             ]
-        infos = torch.stack(self._fill_neutral_infos(infos, buffer_ids, index_parts))
+        infos = torch.stack(
+            self._fill_neutral_infos(infos, buffer_ids, index_parts, storage)
+        )
         return samples, infos
 
     @staticmethod
@@ -479,55 +484,90 @@ class SamplerEnsemble(Sampler):
                 "samplers, or none) across members."
             )
 
-    @staticmethod
-    def _fill_neutral_infos(infos, buffer_ids, index_parts):
+    def _neutral_priority_weight(
+        self,
+        storage: StorageEnsemble,
+        infos: list[TensorDict],
+        keys: list[set],
+        device: torch.device | None,
+    ) -> tuple[torch.dtype, torch.device] | None:
+        """Returns the dtype and device of the priority weights of a batch.
+
+        Returns None when no member provides priority weights. The presence
+        of the weights depends on the member samplers only, not on which
+        members a batch draws from.
+        """
+        for info, member_keys in zip(infos, keys):
+            if _PRIORITY_WEIGHT_KEY in member_keys:
+                weight = info.get(_PRIORITY_WEIGHT_KEY)
+                return weight.dtype, weight.device
+        for sampler, member_storage in zip(self._samplers, storage._storages):
+            if isinstance(sampler, PrioritizedSampler):
+                dtype = (
+                    torch.float64
+                    if sampler.dtype in (torch.float64, torch.DoubleTensor)
+                    else torch.float32
+                )
+                if device is None:
+                    device = (
+                        sampler._tree_device_from_storage(member_storage)
+                        or sampler.device
+                    )
+                return dtype, device
+        return None
+
+    def _fill_neutral_infos(
+        self,
+        infos: list[TensorDict],
+        buffer_ids: torch.Tensor,
+        index_parts: list[torch.Tensor],
+        storage: StorageEnsemble,
+        device: torch.device | None = None,
+    ) -> list[TensorDict]:
         keys = [set(info.keys(True, True)) for info in infos]
         all_keys = set().union(*keys)
         if all(member_keys == all_keys for member_keys in keys):
+            if _PRIORITY_WEIGHT_KEY in all_keys:
+                return infos
+        else:
+            member_ids = buffer_ids.tolist()
+            for key in all_keys - {_PRIORITY_WEIGHT_KEY}:
+                missing = [
+                    member_id
+                    for member_id, member_keys in zip(member_ids, keys)
+                    if key not in member_keys
+                ]
+                if missing:
+                    raise KeyError(
+                        f"Ensemble members return different sampler info: {key!r} "
+                        f"is missing from member(s) {sorted(set(missing))}. Only "
+                        f"{_PRIORITY_WEIGHT_KEY!r} is filled for members that do not "
+                        "provide it."
+                    )
+        reference = self._neutral_priority_weight(storage, infos, keys, device)
+        if reference is None:
             return infos
-        member_ids = buffer_ids.tolist()
-        for key in all_keys:
-            missing = [
-                member_id
-                for member_id, member_keys in zip(member_ids, keys)
-                if key not in member_keys
-            ]
-            if missing and key != _PRIORITY_WEIGHT_KEY:
-                raise KeyError(
-                    f"Ensemble members return different sampler info: {key!r} "
-                    f"is missing from member(s) {sorted(set(missing))}. Only "
-                    f"{_PRIORITY_WEIGHT_KEY!r} is filled for members that do not "
-                    "provide it."
-                )
-        if _PRIORITY_WEIGHT_KEY not in all_keys:
-            return infos
-        reference = next(
-            info.get(_PRIORITY_WEIGHT_KEY)
-            for info, member_keys in zip(infos, keys)
-            if _PRIORITY_WEIGHT_KEY in member_keys
-        )
+        dtype, device = reference
         filled = []
         for info, member_keys, sample in zip(infos, keys, index_parts):
             if _PRIORITY_WEIGHT_KEY not in member_keys:
                 info = info.clone(False)
                 info.set(
                     _PRIORITY_WEIGHT_KEY,
-                    torch.ones(
-                        sample.shape[:1],
-                        dtype=reference.dtype,
-                        device=reference.device,
-                    ),
+                    torch.ones(sample.shape[:1], dtype=dtype, device=device),
                 )
             filled.append(info)
         return filled
 
     def can_sample(self, storage: StorageEnsemble, batch_size: int) -> bool:
-        """Returns whether the selected ensemble strategy can serve a batch."""
+        """Returns whether the selected ensemble strategy can serve a batch.
+
+        With fractions set, a batch size the fractions cannot split (see
+        :meth:`quota_counts`) raises a ValueError instead of returning False,
+        since adding data would not make it sampleable.
+        """
         if self._fractions is not None:
-            try:
-                counts = self.quota_counts(batch_size)
-            except ValueError:
-                return False
+            counts = self.quota_counts(batch_size)
             return all(
                 sampler.can_sample(member_storage, count)
                 for count, sampler, member_storage in zip(

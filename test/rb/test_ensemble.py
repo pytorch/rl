@@ -559,6 +559,37 @@ class TestEnsemble:
         expected = torch.where(local_index[from_demo] == 0, 1.0, 0.1)
         torch.testing.assert_close(weight[from_demo], expected, atol=1e-4, rtol=0)
 
+    @pytest.mark.parametrize(
+        "strategy",
+        [{"p": [0.5, 0.5], "num_buffer_sampled": 1}, {"fractions": [0.0, 1.0]}],
+    )
+    def test_mixed_member_samplers_weight_every_batch(self, strategy):
+        demo = self._make_routed_member(
+            8, sampler=PrioritizedSampler(8, alpha=1.0, beta=0.5)
+        )
+        online = self._make_routed_member(8)
+        rb = ReplayBufferEnsemble(
+            demo,
+            online,
+            routing_key="route",
+            batch_size=4,
+            generator=torch.Generator().manual_seed(0),
+            **strategy,
+        )
+        rb.extend(self._routed_values(torch.arange(8), [0] * 4 + [1] * 4))
+        demo_weight = demo.sample(4)["priority_weight"]
+
+        batches = [rb.sample() for _ in range(10)]
+
+        assert any((batch["index", "buffer_ids"] == 1).all() for batch in batches)
+        for batch in batches:
+            weight = batch["priority_weight"]
+            from_online = batch["index", "buffer_ids"] == 1
+            assert weight.shape == batch.shape
+            assert weight.dtype == demo_weight.dtype
+            assert weight.device == demo_weight.device
+            assert (weight[from_online] == 1).all()
+
     def test_mixed_member_samplers_reject_other_missing_info(self):
         stale = self._make_routed_member(8, sampler=StalenessAwareSampler())
         plain = self._make_routed_member(8)
@@ -768,6 +799,32 @@ class TestEnsemble:
         assert torch.bincount(rb.sample(6)["index", "buffer_ids"]).tolist() == [4, 2]
         with pytest.raises(ValueError, match="multiple of the slice length"):
             rb.sample(7)
+
+    def test_fractions_members_with_different_keys_raise(self):
+        members = [self._make_routed_member(8) for _ in range(2)]
+        rb = ReplayBufferEnsemble(*members, fractions=[0.5, 0.5])
+        members[0].extend(
+            TensorDict({"value": torch.arange(4), "extra": torch.zeros(4)}, [4])
+        )
+        members[1].extend(TensorDict({"value": torch.arange(4)}, [4]))
+
+        with pytest.raises(ValueError, match=r"member 0 also has \['extra'\]"):
+            rb.sample(4)
+
+    def test_fractions_configuration_error_is_not_waited_on(self):
+        members = [
+            self._make_routed_member(
+                16, sampler=SliceSampler(slice_len=2, traj_key="episode")
+            )
+            for _ in range(2)
+        ]
+        rb = ReplayBufferEnsemble(*members, routing_key="route", fractions=[0.5, 0.5])
+        data = self._routed_values(torch.arange(16), [0] * 8 + [1] * 8)
+        data.set("episode", torch.arange(16) // 4)
+        rb.extend(data)
+
+        with pytest.raises(ValueError, match="multiple of the slice length"):
+            rb.sample(7, wait=True, timeout=1)
 
     def test_fractions_flat_priority_round_trip(self):
         demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)

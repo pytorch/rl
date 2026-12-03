@@ -133,6 +133,10 @@ class ReplayBufferEnsemble(ReplayBuffer):
             Every batch gets the same counts. An empty member makes sampling
             fail instead of taking more from the others, and a member with
             fewer records than its share repeats records. The members' outputs are concatenated, so collate_fn is not used.
+            For the same reason, every member must store the same keys
+            (after its transform); sampling raises a ValueError naming the
+            differing keys otherwise. p and sample_from_all accept members
+            with different keys.
             With prefetch, a change of fractions applies after the batches
             already prefetched. Cannot be combined with p, sample_from_all or
             num_buffer_sampled, including when set after construction.
@@ -1203,11 +1207,10 @@ class ReplayBufferEnsemble(ReplayBuffer):
             local_index = index.get("index")
             transforms = self._storage._transforms
             parts = []
+            part_members = []
             generations = []
             start = 0
-            counts = torch.bincount(
-                index.get("buffer_ids").reshape(-1), minlength=len(self._rbs)
-            ).tolist()
+            counts = self._sampler.quota_counts(batch_size)
             for member_id, count in enumerate(counts):
                 if not count:
                     continue
@@ -1223,12 +1226,13 @@ class ReplayBufferEnsemble(ReplayBuffer):
                 if transforms is not None and transforms[member_id] is not None:
                     data = transforms[member_id](data)
                 parts.append(self._collate_fns[member_id](data))
+                part_members.append(member_id)
                 if self._writer.tracks_generations:
                     generations.append(member.writer.generations_of(member_index))
             info.set("index", index)
             if generations:
                 info.set("index_generation", torch.cat(generations))
-        data = torch.cat(parts)
+        data = self._cat_member_parts(parts, part_members)
         is_td = is_tensor_collection(data)
         if self._transform is not None and len(self._transform):
             with (
@@ -1238,6 +1242,32 @@ class ReplayBufferEnsemble(ReplayBuffer):
         if is_td:
             data.update(info)
         return data, info
+
+    @staticmethod
+    def _cat_member_parts(
+        parts: list[TensorDictBase | torch.Tensor], member_ids: list[int]
+    ) -> TensorDictBase | torch.Tensor:
+        """Concatenates the members' shares of a flat batch.
+
+        Raises a ValueError naming the keys that are not stored by every
+        member, as a flat batch has one set of keys.
+        """
+        if len(parts) > 1 and is_tensor_collection(parts[0]):
+            key_sets = [set(part.keys(True, True)) for part in parts]
+            common = set.intersection(*key_sets)
+            if any(keys != common for keys in key_sets):
+                details = "; ".join(
+                    f"member {member_id} also has {sorted(keys - common, key=str)}"
+                    for member_id, keys in zip(member_ids, key_sets)
+                    if keys != common
+                )
+                raise ValueError(
+                    "With fractions, the members' records are concatenated into "
+                    f"one flat batch, so all members must store the same keys: "
+                    f"{details}. Remove the extra keys with a member transform, "
+                    "or use p or sample_from_all, which keep one batch per member."
+                )
+        return torch.cat(parts)
 
     def _sample(self, *args, **kwargs):
         if self._sampler.fractions is not None:

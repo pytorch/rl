@@ -165,9 +165,11 @@ ReplayBufferEnsemble can serve RLPD, offline-to-online and
 HIL-SERL style training from one buffer per data source:
 
 - fractions sets the share of each batch taken from each member. Every batch
-  gets the same counts, and the batch is flat, one row per record.
-- Members may use different samplers. Rows from a uniform member next to a
-  prioritized one get an importance weight of 1.
+  gets the same counts, and the batch is flat, one row per record, so all
+  members must store the same keys.
+- Members may use different samplers. When any member is prioritized, every
+  batch has a priority_weight entry, and rows from uniform members get a
+  weight of 1.
 - routing_mode="mask" writes a record to several members at once (HIL-SERL
   stores intervened steps in both buffers) and returns the address of every
   copy, so one update_if_present call can fix all copies of a record.
