@@ -115,6 +115,7 @@ from torchrl.trainers.reward_feedback import (
     OracleAnswerer,
     RewardFeedbackHook,
     RewardModelHook,
+    TopConfidence,
 )
 from torchrl.trainers.trainers import (
     _has_tqdm,
@@ -4464,92 +4465,88 @@ def _collect(trainer, data, intervention=None):
 
 
 class TestRewardFeedback:
-    def test_answers_patch_every_stored_copy(self):
+    @pytest.mark.parametrize("write_back", [True, False])
+    def test_answers_and_optional_writeback(self, write_back):
         replay = _feedback_ensemble()
-        data = _feedback_batch([1, 0, 1, 0, 0, 1], [0, 0, 1, 0, 0, 0])
-        batch = _write(replay, data, [True, False, False, False, False, True])
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0, 1, 1], [0, 0, 1, 0]),
+            [True, False, False, True],
+        )
         hook = RewardFeedbackHook(
-            replay, ClaimedPositives(), OracleAnswerer(), rate=500.0
+            replay,
+            ClaimedPositives(),
+            OracleAnswerer(),
+            rate=750.0,
+            write_back=write_back,
         )
         hook(batch)
+        # More credit must not cause an answered transition to be queried again.
+        hook(_write(replay, _feedback_batch([0, 0], [0, 0]), [False, False]))
         online, demo = replay[1], replay[0]
-        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-        assert _stored(online, ("next", "truncated")) == [
-            True,
-            False,
-            False,
-            False,
-            False,
-            True,
-        ]
+        rewards = (
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            if write_back
+            else [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]
+        )
+        checked = [True, False, True, True, False, False] if write_back else [False] * 6
+        truncated = (
+            [True, False, False, True, False, False] if write_back else [False] * 6
+        )
+        assert _stored(online, ("next", "reward")) == rewards
+        assert _stored(online, ("next", "truncated")) == truncated
         assert _stored(online, ("next", "done")) == [
             True,
             False,
             True,
-            False,
-            False,
             True,
+            False,
+            False,
         ]
-        assert _stored(online, ("label", "checked")) == [
-            True,
-            False,
-            True,
-            False,
-            False,
-            True,
-        ]
-        assert _stored(demo, ("next", "reward")) == [0.0, 0.0]
-        assert _stored(demo, ("label", "checked")) == [True, True]
+        assert _stored(online, ("label", "checked")) == checked
+        assert _stored(demo, ("next", "reward")) == [float(not write_back)] * 2
+        assert _stored(demo, ("label", "checked")) == [write_back] * 2
         assert hook.questions == 3
-        assert hook.corrected == 2
-        assert hook.false_positives == 2
+        assert hook.corrected == hook.false_positives == 2
         assert sorted(hook.answers.get("label").tolist()) == [False, False, True]
 
-    def test_review_records_answers_without_patching(self):
+    def test_restored_candidates_and_fractional_budget(self):
         replay = _feedback_ensemble()
-        data = _feedback_batch([1, 0, 1, 0, 0, 1], [0, 0, 1, 0, 0, 0])
-        batch = _write(replay, data, [True, False, False, False, False, True])
+        first = _write(replay, _feedback_batch([1, 0, 0], [0, 0, 0]), [False] * 3)
         hook = RewardFeedbackHook(
-            replay, ClaimedPositives(), OracleAnswerer(), rate=500.0, write_back=False
-        )
-        hook(batch)
-        hook(_write(replay, _feedback_batch([0, 0], [0, 0]), [False, False]))
-        online, demo = replay[1], replay[0]
-        assert _stored(online, ("next", "reward")) == [
-            1.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-        ]
-        assert _stored(online, ("label", "checked")) == [False] * 8
-        assert _stored(demo, ("next", "reward")) == [1.0, 1.0]
-        assert hook.questions == 3
-        assert hook.false_positives == 2
-        assert sorted(hook.answers.get("label").tolist()) == [False, False, True]
-
-    def test_restored_candidates_are_still_asked_about(self):
-        replay = _feedback_ensemble()
-        first = _write(
-            replay,
-            _feedback_batch([1, 0, 1], [0, 0, 1]),
-            [False, False, False],
-        )
-        hook = RewardFeedbackHook(
-            replay, ClaimedPositives(), OracleAnswerer(), rate=0.0
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
         )
         hook(first)
+        assert hook.questions == 0  # Three frames earn three quarters of a question.
         restored = RewardFeedbackHook(
-            replay, ClaimedPositives(), OracleAnswerer(), rate=2000.0
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
         )
         restored.load_state_dict(hook.state_dict())
-        second = _write(replay, _feedback_batch([0], [0]), [False])
-        restored(second)
-        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 1.0, 0.0]
-        assert _stored(replay[1], ("label", "checked")) == [True, False, True, False]
+        restored(_write(replay, _feedback_batch([0], [0]), [False]))
+        assert restored.questions == 1
+        assert _stored(replay[1], ("next", "reward")) == [0.0] * 4
+        assert _stored(replay[1], ("label", "checked")) == [True, False, False, False]
+
+    @pytest.mark.parametrize(
+        "rule,expected",
+        [
+            (ClaimedPositives(), [4.0, 0.0, 1.0]),
+            (ClaimedPositives(order="newest"), [0.25, 0.0, 1.0]),
+            (TopConfidence(prob_key=("model", "prob")), [0.2, 0.8, 0.5]),
+        ],
+    )
+    def test_query_rules_rank_candidates(self, rule, expected):
+        data = TensorDict(
+            {
+                ("next", "reward"): torch.tensor([1.0, 0.0, 1.0]),
+                "age": torch.tensor([3, 2, 0]),
+                ("model", "prob"): torch.tensor([0.2, 0.8, 0.5]),
+            },
+            [3],
+        )
+        torch.testing.assert_close(
+            rule(data)["score"], torch.tensor(expected), atol=2e-6, rtol=0
+        )
 
     def test_reward_model_relabels_only_unchecked_transitions(self):
         replay = _feedback_ensemble()
@@ -4696,13 +4693,16 @@ class TestRewardFeedback:
         assert (classifier(observation)[1] == label).all()
         assert _stored(replay[1], ("next", "reward")) == [float(label)] * 4
 
-    def test_logger_reports_false_claims_and_replay_label_error(self):
+    def test_logger_reports_false_claims_and_refreshes_replay_audit(self):
         replay = _feedback_ensemble()
         data = _feedback_batch([1, 1, 0, 0], [1, 0, 0, 1])
         data.set("intervention", torch.tensor([[True], [False], [False], [False]]))
         _write(replay, data, [False] * 4)
         logger = HumanFeedbackLogger(
-            control_freq=2.0, oracle_key=("next", "success"), replay_buffer=replay
+            control_freq=2.0,
+            oracle_key=("next", "success"),
+            replay_buffer=replay,
+            audit_every=1,
         )
         out = logger(data)
         assert out["human/intervention_rate"] == 0.25
@@ -4713,20 +4713,13 @@ class TestRewardFeedback:
         assert out["reward/missed"] == 1.0
         assert out["replay/label_error_online"] == 0.5
         assert out["replay/false_positive_rows_online"] == 1.0
-
-    def test_logger_audits_every_batch_with_audit_every_one(self):
-        replay = _feedback_ensemble()
-        data = _feedback_batch([1, 0], [0, 0])
-        data.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
-        _write(replay, data, [False] * 2)
-        logger = HumanFeedbackLogger(
-            control_freq=1.0,
-            oracle_key=("next", "success"),
-            replay_buffer=replay,
-            audit_every=1,
+        # A second audit must reflect corrections made since the first one.
+        corrected = data.clone().set(
+            ("next", "reward"), data["next", "success"].float()
         )
-        audits = [logger(data).get("replay/label_error_online") for _ in range(2)]
-        assert audits == [0.5, 0.5]
+        replay[1].empty()
+        replay[1].extend(corrected)
+        assert logger(data)["replay/label_error_online"] == 0.0
 
     def test_questions_follow_rewards_relabelled_since_collection(self):
         replay = _feedback_ensemble()

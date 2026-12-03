@@ -35,51 +35,40 @@ __all__ = [
 
 
 class OfflineToOnlineReplayBufferHook(TrainerHookBase):
-    """Trainer hook driving an offline/online replay buffer.
+    """Store collected transitions and sample offline/online training batches.
 
-    Routes freshly collected experience to the online buffer on ``pre_epoch`` and
-    draws a mixed offline/online batch on ``process_optim_batch``. Online
-    transitions are projected onto the offline dataset's key schema before being
-    stored, so the offline/online concat in
-    :meth:`OfflineToOnlineReplayBuffer.sample` does not raise on the policy
-    outputs (``loc``/``scale``/``log_prob``) and ``collector`` subtree the
-    offline dataset lacks.
+    Writes on ``pre_epoch`` and samples on ``process_optim_batch``. By default,
+    collected data is restricted to the offline dataset's keys so policy outputs
+    and collector metadata do not prevent concatenation.
 
-    The buffer is an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, a
-    :class:`~torchrl.data.ReplayBufferEnsemble` of an offline member followed
-    by an online member, or a regular replay buffer. With an ensemble in mask
-    routing mode, ``offline_copy_key`` marks the collected transitions that are
-    written to the offline member as well, which is how HIL-SERL stores human
-    interventions in both buffers (Luo et al., https://arxiv.org/abs/2410.21845).
-    The returned batch then holds, under ``address_key``, where each record was
-    written, so later hooks in ``pre_epoch`` can revise stored records with
-    :meth:`~torchrl.data.ReplayBufferEnsemble.update_if_present`.
+    A two-member ensemble places offline data first and online data second.
+    Mask routing can copy interventions to both, as in HIL-SERL (Luo et al.,
+    https://arxiv.org/abs/2410.21845), and returns ``address_key`` for later
+    feedback hooks. Until the online member has data, sampling uses only the
+    offline member and still applies the ensemble transform once.
 
-    Until the online member of an ensemble holds data, :meth:`sample` draws from
-    the offline member only, so offline updates can run before collection. The
-    ensemble's transform is applied to these batches as to mixed ones.
+    For :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, checkpoints save
+    online data and appended offline copies. Restore with the original offline
+    dataset already loaded. If copies have overwritten original rows, the full
+    offline buffer is saved instead.
 
-    With an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`, the state dict
-    holds the online buffer and the transitions copied to the offline buffer,
-    not the offline dataset: on loading, the offline buffer must hold the
-    dataset rows it held before the first copy, and the copies are written
-    after them again. If the copies wrapped around the offline buffer's
-    capacity, the whole offline buffer is saved instead.
+    Args:
+        replay_buffer (ReplayBuffer, OfflineToOnlineReplayBuffer or ReplayBufferEnsemble):
+            replay storage; an ensemble must contain offline and online members.
 
     Keyword Args:
-        batch_size (int, optional): batch size for :meth:`sample`; falls back to
-            the buffer's configured ``batch_size``.
-        device (device, optional): device the sampled batch is moved to.
+        batch_size (int, optional): sample size. Defaults to ``None``, using
+            the buffer's configured batch size.
+        device (device, optional): destination for sampled batches. Defaults to
+            ``None`` (keep the sampled device).
         align_to_offline_keys (bool, optional): project stored online
             transitions onto the offline schema (default ``True``).
         offline_copy_key (NestedKey, optional): boolean entry of the collected
             batch, one value per transition, marking transitions written to the
             offline member too. Requires a two-member ensemble in mask routing
             mode or an :class:`~torchrl.data.OfflineToOnlineReplayBuffer`. The
-            copies are written to the offline buffer's own storage: an offline
-            dataset that already fills its capacity has its oldest rows
-            overwritten, so give it room for the copies. Defaults to ``None``
-            (online buffer only).
+            copies use offline storage capacity and may overwrite old rows.
+            Defaults to ``None`` (online buffer only).
         address_key (NestedKey, optional): entry of the returned batch holding the
             ensemble's write addresses. Defaults to ``"replay_address"``.
     """

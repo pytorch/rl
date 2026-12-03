@@ -749,25 +749,7 @@ class TestOfflineToOnlineReplayBufferHook:
         ]
         assert "loc" not in replay[1][0].keys()
 
-    def test_offline_copy_key_with_offline_to_online_buffer(self):
-        offline = ReplayBuffer(storage=LazyTensorStorage(8))
-        offline.extend(_make_online_data(4))
-        replay = OfflineToOnlineReplayBuffer(
-            offline_dataset=offline,
-            online_capacity=8,
-            offline_fraction=0.5,
-            batch_size=4,
-        )
-        hook = OfflineToOnlineReplayBufferHook(
-            replay, offline_copy_key=("collector", "human")
-        )
-        batch = _make_online_data(3)
-        batch.set(("collector", "human"), torch.tensor([False, True, False]))
-        hook.extend(batch)
-        assert len(replay.online_buffer) == 3
-        assert len(replay.offline_buffer) == 5
-
-    def test_offline_copies_survive_state_dict(self):
+    def test_offline_copies_and_state_dict(self):
         def make_replay(dataset):
             offline = ReplayBuffer(storage=LazyTensorStorage(8))
             offline.extend(dataset)
@@ -777,13 +759,20 @@ class TestOfflineToOnlineReplayBufferHook:
 
         dataset = _make_online_data(4)
         replay = make_replay(dataset)
-        hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="human")
+        hook = OfflineToOnlineReplayBufferHook(
+            replay, offline_copy_key=("collector", "human")
+        )
         batch = _make_online_data(3)
-        batch.set("human", torch.tensor([True, False, True]))
+        batch.set(("collector", "human"), torch.tensor([True, False, True]))
         hook.extend(batch)
+        assert len(replay.online_buffer) == 3
+        assert len(replay.offline_buffer) == 6
+        torch.testing.assert_close(
+            replay.offline_buffer[4:]["observation"], batch[[0, 2]]["observation"]
+        )
         restored = make_replay(dataset)
         OfflineToOnlineReplayBufferHook(
-            restored, offline_copy_key="human"
+            restored, offline_copy_key=("collector", "human")
         ).load_state_dict(hook.state_dict())
         torch.testing.assert_close(restored.offline_buffer[:], replay.offline_buffer[:])
 

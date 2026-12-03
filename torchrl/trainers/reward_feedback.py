@@ -2,13 +2,10 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
-"""Revisable rewards for human-in-the-loop training.
+"""Human feedback and reward-model updates for stored transitions.
 
-Rewards produced by a learned model are stored with where they came from, so
-they can be revised after the fact: a person (or anything standing in for
-one) answers questions about stored transitions, answers are written back to
-every stored copy, and a reward model refit on the answers relabels the
-transitions nobody checked.
+Record label provenance before storage, collect answers with RewardFeedbackHook,
+and refit and relabel unchecked transitions with RewardModelHook.
 """
 from __future__ import annotations
 
@@ -81,13 +78,7 @@ def _td_from_state(state: dict[str, Any]) -> TensorDictBase:
 
 
 def _stored_entries(member, keys: Sequence[NestedKey]) -> TensorDictBase:
-    """The rows stored in a replay buffer, reading only ``keys``.
-
-    Selecting the entries before indexing returns views instead of copying
-    every stored entry: a buffer that also holds images would otherwise be
-    copied whole at every audit or refit, in blocks a caching allocator cannot
-    reuse as the buffer grows.
-    """
+    """Read selected entries without copying unrelated storage, such as images."""
     storage = member.storage
     size = len(member)
     data = getattr(storage, "_storage", None)
@@ -127,13 +118,11 @@ def reward_patch(
     failure: torch.Tensor | None = None,
     reward_key: NestedKey = REWARD_KEY,
 ) -> dict[NestedKey, torch.Tensor]:
-    """Rewards and episode ends that follow from a success label.
+    """Build reward and episode-end updates from success labels.
 
-    A success ends the episode. A failure termination, an episode the
-    environment ended without a claimed success, stays terminated whatever the
-    label. Any other transition that ended its episode when it was collected,
-    by a claimed success or the time limit, and whose label says no success
-    becomes a time-out, so the critic keeps bootstrapping through it.
+    Successes and recorded failure terminations remain terminal. Other original
+    episode boundaries become truncations, allowing the critic to bootstrap
+    when a claimed success is corrected to failure.
 
     Args:
         label (torch.Tensor): boolean success label, one per transition.
@@ -185,28 +174,21 @@ def reward_patch(
 
 
 class LabelProvenance(TensorDictModuleBase):
-    """Records how each transition's reward was produced, so it can be revised later.
+    """Record the metadata needed to revise rewards safely.
 
-    Writes ``("label", "checked")`` (``False``: nobody answered for it yet),
-    ``("label", "version")`` (the reward model version that labelled it),
-    ``("label", "boundary")`` (whether it ended its episode when collected,
-    which :func:`reward_patch` needs to turn a false success into a time-out)
-    and ``("label", "failure")`` (whether the environment terminated it without
-    a claimed success, a positive reward, so a relabel keeps it terminated).
-    :class:`RewardModelHook` raises :attr:`version` after each refit.
+    Writes four entries under ``"label"``: ``"checked"`` (initially false),
+    ``"version"`` (reward-model version), ``"boundary"`` (original episode end),
+    and ``"failure"`` (termination without a positive reward). Relabelling keeps
+    these failure terminations intact. :class:`RewardModelHook` increments the
+    version after each refit.
 
-    The episode-end entries are read next to ``reward_key``. Without a
-    terminated entry, a done transition that was not truncated counts as
-    terminated.
+    Episode-end keys are siblings of ``reward_key``. If ``"terminated"`` is
+    absent, it is inferred as ``done & ~truncated``.
 
-    Offline data (demos) should go through it as well before it is written.
-    :class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`
-    stores collected transitions with the keys of the offline data, so when
-    the offline data lacks these keys they are dropped from the collected
-    transitions too, and :class:`RewardFeedbackHook` (with ``write_back=True``)
-    and :class:`RewardModelHook` raise. Whatever their checked flag, offline
-    rows are never relabelled unless :class:`RewardModelHook` is built with
-    ``relabel_offline=True``.
+    Apply this module to offline data before storage too: the replay hook keeps
+    only keys present in the offline data. Missing provenance prevents feedback
+    write-back and model relabelling. Offline rows retain their rewards unless
+    ``RewardModelHook(relabel_offline=True)`` is used.
 
     Keyword Args:
         version (int, optional): starting reward model version. Defaults to ``0``.
@@ -325,12 +307,10 @@ class TopConfidence(TensorDictModuleBase):
 
 
 class OracleAnswerer(TensorDictModuleBase):
-    """Answers success questions from a stored ground-truth entry.
+    """Answer success questions using a stored ground-truth flag.
 
-    Stands in for a person in simulation: it copies ``answer_key`` (for
-    instance the simulator's success flag) to ``("label", "answer")``. Keeping
-    the ground truth behind an answerer means nothing else in training reads
-    it, and a person can replace this module without changing the learner.
+    Copies ``answer_key`` to the boolean ``("label", "answer")`` output. Use
+    this in simulation in place of a human answerer.
 
     Keyword Args:
         answer_key (NestedKey, optional): ground-truth entry. Defaults to
@@ -382,41 +362,24 @@ class QueryBudget:
 
 
 class RewardFeedbackHook(TrainerHookBase):
-    """Asks questions about recently stored transitions and writes the answers back.
+    """Query recent transitions and optionally correct every stored copy.
 
-    Registered on ``pre_epoch`` after
-    :class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`,
-    it reads the write addresses that hook returns. It keeps the last ``window``
-    batches as candidates, lets ``query_rule`` score the unchecked ones, asks
-    ``answerer`` about the top scores the budget allows, and patches every
-    stored copy of each answered transition with :func:`reward_patch`, marking it
-    checked so a reward model never overwrites it. Answers are kept for
-    :class:`RewardModelHook`.
+    Register after the replay hook on ``pre_epoch``. The hook uses returned
+    write addresses to retain the last ``window`` batches, refresh candidates
+    from storage, and ask about the highest positive scores within the budget.
+    Checked or overwritten candidates are excluded; offline demos are never
+    queried. Answers are retained for :class:`RewardModelHook`.
 
-    With ``write_back=False`` the stored rewards are left as they are and the
-    answers are only recorded. This is how HIL-SERL reviews a classifier: a
-    person checks the successes it claims during training, and the false ones
-    become negatives for the next classifier rather than corrections to the
-    running buffer.
-
-    Before choosing, the entries ``query_rule`` reads (other than ``"age"``)
-    and ``reward_key`` are read again from the buffer, so the rule and the
-    counts of corrections see the rewards as they are stored now, for
-    instance after a :class:`RewardModelHook` relabelled them. Candidates whose
-    stored copies were all overwritten, or that are stored as checked, are
-    dropped. Only collected transitions are candidates: offline data (demos)
-    is never asked about.
-
-    With ``write_back=True`` the collected batch must hold
-    ``("label", "boundary")`` and ``("label", "failure")`` from
-    :class:`LabelProvenance`, which the replay hook keeps only if the offline
-    data carries the provenance keys too.
+    With ``write_back=True``, :func:`reward_patch` corrects each surviving copy
+    and marks it checked, protecting it from model relabelling. Both offline
+    and collected data must first pass through :class:`LabelProvenance`.
+    With ``write_back=False``, answers are recorded without changing replay.
+    ``feedback/corrected`` counts answer/reward disagreements in either mode.
 
     Args:
         replay_buffer (ReplayBufferEnsemble): buffer the transitions were
-            written to, in ``routing_mode="mask"`` with generation-tracking
-            writers. Any other buffer raises, since it returns no addresses to
-            revise its records through.
+            written to. Requires ``routing_mode="mask"`` and member writers
+            with ``track_generations=True``.
         query_rule (TensorDictModuleBase): writes a ``"score"`` per candidate;
             candidates scored zero are never asked about. It may read ``"age"``,
             the number of batches since the candidate was collected.
@@ -668,29 +631,21 @@ class RewardFeedbackHook(TrainerHookBase):
 
 
 class RewardModelHook(TrainerHookBase):
-    """Refits a success classifier on answers and relabels the transitions nobody checked.
+    """Refit a success classifier and relabel unchecked replay transitions.
 
-    Every ``refit_every`` collected batches the classifier is fine-tuned on the
-    labelled data (for instance demo frames whose success the demonstrator
-    marked), the answers of a :class:`RewardFeedbackHook`, and optionally
-    ``assumed_negatives`` unchecked online transitions labelled as failures, as
-    VICE does. Each transition of the online member that is not checked is then
-    relabelled with :func:`reward_patch` and stamped with the new
-    :class:`LabelProvenance` version. The classifier is updated in place, so an
-    environment transform holding the same module labels new transitions with
-    it too.
+    Every ``refit_every`` collected batches, fine-tune on ``labelled`` data,
+    feedback answers and optional assumed negatives. Relabel unchecked online
+    rows with :func:`reward_patch` and the new provenance version. Overwritten
+    rows and answers received during inference are protected. The classifier
+    changes in place, so transforms sharing it use the updated model.
 
-    Offline rewards are treated as checked: the rows of the offline members,
-    demos and the collected transitions copied there alike, keep the reward
-    they were stored with (answers of a :class:`RewardFeedbackHook` still
-    patch every copy). With ``relabel_offline=True`` their unchecked rows are
-    relabelled too, so demos whose reward must be kept should then be stored
-    with ``("label", "checked")`` set to ``True``.
+    Offline rows, including copied interventions, keep their rewards unless
+    ``relabel_offline=True``. In that mode, mark trusted demos as checked to
+    protect them. Human feedback can still correct every stored copy.
 
-    The classifier is called on observations where they are stored: on the
-    replay storage device when relabelling and on the CPU when refitting. A
-    classifier kept on another device moves its inputs there itself; the refit
-    loss is computed on the device of its outputs.
+    Refit inputs are on CPU; relabelling inputs are on the storage device. A
+    classifier on another device must move its inputs. Training computes the
+    loss on the output device.
 
     Args:
         classifier (nn.Module): maps an observation to ``(probability,
@@ -935,24 +890,18 @@ class RewardModelHook(TrainerHookBase):
 
 
 class HumanFeedbackLogger(TrainerHookBase):
-    """Logs what the human costs and how far the rewards are from the truth.
+    """Log intervention cost, success predictions and reward-label errors.
 
-    Logged on ``pre_steps_log`` for each collected batch:
+    Runs on ``pre_steps_log``. ``human/intervention_rate`` averages the last
+    ``window`` batches; ``human/seconds`` includes intervention time and answers.
+    ``reward/claims`` counts positive rewards. With ``oracle_key``, also reports
+    false claims, missed successes and false claims divided by true failures.
+    Replay audits report ``replay/label_error_<member>`` (disagreement rate) and
+    ``replay/false_positive_rows_<member>`` (count).
 
-    - ``human/intervention_rate`` over the last ``window`` batches, and the
-      ``human/seconds`` spent intervening and answering, counting
-      ``query_seconds`` per answer.
-    - ``reward/claims``: rewarded transitions collected so far.
-    - With ``oracle_key``, which only diagnostics may read:
-      ``reward/false_claims`` and ``reward/false_claim_rate`` (claimed successes
-      that did not happen, per failure), ``reward/missed``, and, with
-      ``replay_buffer``, ``replay/label_error`` per member: the share of stored
-      transitions whose reward disagrees with the truth at this moment. These
-      are the reward-hacking signals.
-    - ``train/episode_success`` and ``train/predicted_success`` over episodes
-      that ended in the batch, from ``episode_success_key`` and the episode
-      reward.
-    - Answers and refits of ``feedback`` and ``reward_model`` hooks.
+    At episode ends, logs mean ``train/episode_success`` and the fraction with
+    positive episode reward as ``train/predicted_success``, when those entries
+    exist. Attached feedback and reward-model hooks contribute their metrics.
 
     Keyword Args:
         control_freq (float): control steps per second, to turn steps into seconds.
@@ -961,11 +910,15 @@ class HumanFeedbackLogger(TrainerHookBase):
             ``"intervention"``.
         oracle_key (NestedKey, optional): ground-truth success. Defaults to
             ``None`` (no ground-truth diagnostics).
-        replay_buffer (ReplayBufferEnsemble, optional): buffer to audit.
-        member_names (sequence of str, optional): names of the members in the
-            logged keys. Defaults to ``("offline", "online")``.
+        replay_buffer (ReplayBufferEnsemble, optional): buffer to audit. Defaults
+            to ``None`` (no replay audit).
+        member_names (sequence of str, optional): log-key suffixes paired with
+            members in order. Supply one unique name per member. Defaults to
+            ``("offline", "online")``.
         feedback (RewardFeedbackHook, optional): source of question counts.
+            Defaults to ``None``.
         reward_model (RewardModelHook, optional): source of refit counts.
+            Defaults to ``None``.
         query_seconds (float, optional): human seconds per answer. Defaults to ``3.0``.
         window (int, optional): batches averaged for the intervention rate.
             Defaults to ``20``.
