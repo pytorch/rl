@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModuleBase
 from tensordict.utils import NestedKey
 from torch import optim
 
@@ -23,7 +24,7 @@ from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.record.loggers import Logger
 from torchrl.trainers.algorithms.sac import SACTrainer
-from torchrl.trainers.trainers import Trainer, TrainerHookBase
+from torchrl.trainers.trainers import OptimizationStepper, Trainer, TrainerHookBase
 
 __all__ = [
     "OfflineToOnlineReplayBufferHook",
@@ -194,7 +195,7 @@ class OfflinePretrainingCollector:
             return
         collector = self.get_collector()
         collector.update_policy_weights_(
-            TensorDict.from_module(trainer.loss_module.actor_network)
+            TensorDict.from_module(trainer.collector_policy)
         )
         for batch in collector:
             if ("collector", "mask") in batch.keys(True):
@@ -214,7 +215,7 @@ class OfflinePretrainingCollector:
     def update_policy_weights_(self, weights: TensorDictBase | None = None) -> None:
         if self.collector is not None:
             if weights is None:
-                weights = TensorDict.from_module(self.trainer.loss_module.actor_network)
+                weights = TensorDict.from_module(self.trainer.collector_policy)
             self.collector.update_policy_weights_(weights)
 
     def set_seed(self, seed: int, **kwargs) -> int:
@@ -271,6 +272,14 @@ class OfflineToOnlineTrainer(SACTrainer):
             decays to 0. Defaults to ``total_frames``; pass ``<= 0`` to keep the
             fraction fixed.
         batch_size (int, optional): replay-buffer sampling batch size.
+        optimization_stepper (OptimizationStepper, optional): runs each update in
+            place of ``optimizer``, e.g.
+            :class:`~torchrl.trainers.algorithms.sac.SACOptimizationStepper`.
+            Defaults to ``None``.
+        collector_policy (TensorDictModuleBase, optional): policy synchronized
+            before online collection and after updates. Must share the loss's
+            actor parameters, including when wrapped for exploration. Defaults
+            to ``loss_module.actor_network``; requires the local learner backend.
         offline_steps (int): gradient updates before online collection (default zero).
         device (device, optional): device for sampled training batches.
         compile_loss (bool): compile the loss module, retaining its checkpoint keys.
@@ -303,6 +312,8 @@ class OfflineToOnlineTrainer(SACTrainer):
         anneal_frames: int | None = None,
         batch_size: int | None = None,
         optimizer: optim.Optimizer | None = None,
+        optimization_stepper: OptimizationStepper | None = None,
+        collector_policy: TensorDictModuleBase | None = None,
         logger: Logger | None = None,
         clip_grad_norm: bool = True,
         clip_norm: float | None = None,
@@ -352,6 +363,8 @@ class OfflineToOnlineTrainer(SACTrainer):
             optim_steps_per_batch=optim_steps_per_batch,
             loss_module=loss_module,
             optimizer=optimizer,
+            optimization_stepper=optimization_stepper,
+            collector_policy=collector_policy,
             logger=logger,
             clip_grad_norm=clip_grad_norm,
             clip_norm=clip_norm,

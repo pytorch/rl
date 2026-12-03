@@ -81,7 +81,7 @@ from torchrl.modules import (
     ValueOperator,
 )
 from torchrl.modules.tensordict_module.exploration import AdditiveGaussianModule
-from torchrl.objectives import DQNLoss, SoftUpdate
+from torchrl.objectives import DQNLoss, SACLoss, SoftUpdate
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.ppo import ClipPPOLoss, KLPENPPOLoss, PPOLoss
 from torchrl.record.loggers import (
@@ -92,12 +92,14 @@ from torchrl.record.loggers.trackio import TrackioLogger
 from torchrl.record.loggers.wandb import WandbLogger
 from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv, CountingEnv
 from torchrl.trainers import OptimizationStepper, TargetNetUpdaterHook, Trainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 from torchrl.trainers.trainers import CountFramesLog
 
 # Test if configs can be imported (requires hydra)
 try:
     from hydra import compose, initialize_config_dir
     from hydra.core.global_hydra import GlobalHydra
+    from hydra.errors import InstantiationException
     from hydra.utils import instantiate as instantiate_config
     from torchrl.trainers.algorithms import configs as algorithm_configs
     from torchrl.trainers.algorithms.configs.modules import (
@@ -3995,6 +3997,121 @@ class TestTrainerConfigs:
         assert trainer.loss_module.actor_network is networks["actor_network"]
         if trainer_name == "iql":
             assert trainer.loss_module.value_network is networks["value_network"]
+
+    def _sac_loss(self, value_network=False):
+        loss = SACLoss(
+            self._tanh_normal_actor(),
+            ValueOperator(MLP(4, 1, num_cells=[8]), in_keys=["observation", "action"]),
+            value_network=ValueOperator(
+                MLP(3, 1, num_cells=[8]), in_keys=["observation"]
+            )
+            if value_network
+            else None,
+            target_entropy=-1.0,
+        )
+        loss.make_value_estimator(gamma=0.9)
+        return loss
+
+    def _sac_config(self, config_name, loss_module=None, **kwargs):
+        return getattr(algorithm_configs, config_name)(
+            collector=self._mock_collector,
+            total_frames=16,
+            optim_steps_per_batch=1,
+            loss_module=self._sac_loss() if loss_module is None else loss_module,
+            target_net_updater=partial(SoftUpdate, eps=0.99),
+            replay_buffer=ReplayBuffer(storage=LazyTensorStorage(4)),
+            logger=None,
+            save_trainer_file=None,
+            progress_bar=False,
+            enable_logging=False,
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize(
+        "config_name,value_network",
+        [
+            ("SACTrainerConfig", False),
+            ("OfflineToOnlineTrainerConfig", False),
+            ("SACTrainerConfig", True),
+        ],
+    )
+    def test_sac_stepper_built_from_trainer_loss(self, config_name, value_network):
+
+        torch.manual_seed(0)
+        cfg = self._sac_config(
+            config_name,
+            loss_module=self._sac_loss(value_network=value_network),
+            optimizer=partial(torch.optim.SGD, lr=0.1),
+            actor_update_interval=2,
+            collector_policy=partial(TensorDictSequential),
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = instantiate_config(cfg)
+        assert trainer.optimizer is None
+        loss = trainer.loss_module
+        assert trainer.collector_policy[0] is loss.actor_network
+        batch = TensorDict(
+            {
+                "observation": torch.randn(8, 3),
+                "action": torch.rand(8, 1) * 2 - 1,
+                ("next", "observation"): torch.randn(8, 3),
+                ("next", "reward"): torch.randn(8, 1),
+                ("next", "done"): torch.zeros(8, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.zeros(8, 1, dtype=torch.bool),
+            },
+            [8],
+        )
+        moved = []
+        for _ in range(2):
+            actor = loss.actor_network_params.detach().clone()
+            critic = loss.qvalue_network_params.detach().clone()
+            alpha = loss.log_alpha.detach().clone()
+            value = (
+                loss.value_network_params.detach().clone() if value_network else None
+            )
+            trainer.optimization_stepper.step(trainer, batch)
+            if value_network:
+                assert not (loss.value_network_params == value).all()
+            moved.append(
+                (
+                    not (loss.actor_network_params == actor).all(),
+                    not (loss.qvalue_network_params == critic).all(),
+                    not torch.equal(loss.log_alpha.detach(), alpha),
+                )
+            )
+        assert moved == [(True, True, True), (False, True, False)]
+
+    def test_sac_config_rejects_collector_policy_copy(self):
+
+        cfg = self._sac_config(
+            "SACTrainerConfig",
+            optimizer=partial(torch.optim.SGD, lr=0.1),
+            collector_policy=TensorDictSequential(self._tanh_normal_actor()),
+        )
+        with warnings.catch_warnings(), pytest.raises(
+            InstantiationException, match="not a copy"
+        ):
+            warnings.simplefilter("ignore")
+            instantiate_config(cfg)
+
+    def test_sac_config_rejects_stepper_of_another_loss(self):
+
+        other = self._sac_loss()
+        stepper = SACOptimizationStepper(
+            torch.optim.SGD(
+                other.qvalue_network_params.flatten_keys().values(), lr=0.1
+            ),
+            torch.optim.SGD(other.actor_network_params.flatten_keys().values(), lr=0.1),
+        )
+        cfg = self._sac_config(
+            "SACTrainerConfig", optimizer=None, optimization_stepper=stepper
+        )
+        with warnings.catch_warnings(), pytest.raises(
+            InstantiationException, match="not in the trainer's"
+        ):
+            warnings.simplefilter("ignore")
+            instantiate_config(cfg)
 
 
 _DQN_TRAINER_YAML = """

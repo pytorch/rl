@@ -18,7 +18,7 @@ from torchrl.objectives import TdMpc2Loss
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.objectives.value.advantages import GAE
-from torchrl.trainers import TrainerHookBase
+from torchrl.trainers import OptimizationStepper, TrainerHookBase
 from torchrl.trainers.algorithms.a2c import A2CTrainer
 from torchrl.trainers.algorithms.configs.common import _normalize_hydra_key, ConfigBase
 from torchrl.trainers.algorithms.cql import CQLTrainer
@@ -30,7 +30,7 @@ from torchrl.trainers.algorithms.iql import IQLTrainer
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
 from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 
@@ -120,7 +120,17 @@ def _register_trainer_hooks(trainer: Any, hooks: list[Any] | None) -> None:
 class SACTrainerConfig(TrainerConfig):
     """Hydra configuration for :class:`~torchrl.trainers.algorithms.SACTrainer`.
 
-    Every kwarg accepted by ``SACTrainer.__init__`` is exposed as a field here.
+    Exposes the trainer's constructor arguments. Setting ``actor_update_interval``
+    or ``optimizer_critic``, ``optimizer_actor`` or ``optimizer_alpha`` builds a
+    :class:`~torchrl.trainers.algorithms.SACOptimizationStepper`. Each optimizer
+    factory receives parameters from the instantiated loss; ``optimizer`` is the
+    fallback factory. Critics include SAC v1's value network, and a temperature
+    optimizer is built only for trainable ``log_alpha``. Alternatively, supply
+    ``optimization_stepper`` without any optimizer fields or interval.
+
+    ``collector_policy`` accepts a module sharing the loss's actor parameters or
+    a factory called with that actor, such as a Hydra ``_partial_`` that wraps it
+    in an exploration policy.
     """
 
     collector: Any
@@ -163,12 +173,116 @@ class SACTrainerConfig(TrainerConfig):
     checkpoint: Any = None
     checkpoint_rotation: Any = None
     checkpoint_metadata: Any = None
+    optimization_stepper: Any = None
+    collector_policy: Any = None
+    optimizer_critic: Any = None
+    optimizer_actor: Any = None
+    optimizer_alpha: Any = None
+    actor_update_interval: int | None = None
 
     _target_: str = "torchrl.trainers.algorithms.configs.trainers._make_sac_trainer"
 
     def __post_init__(self) -> None:
         """Post-initialization hook for SAC trainer configuration."""
         super().__post_init__()
+
+
+def _sac_optimizer(
+    factory: Any, params: list[torch.nn.Parameter], name: str
+) -> torch.optim.Optimizer:
+    if factory is None or isinstance(factory, torch.optim.Optimizer):
+        raise TypeError(
+            f"{name} must be an optimizer partial taking params to build the SAC "
+            f"stepper from the loss module, got {type(factory)}."
+        )
+    return factory(params=params)
+
+
+def _make_sac_optimization(
+    loss_module: LossModule,
+    *,
+    optimizer: Any,
+    optimizer_critic: Any,
+    optimizer_actor: Any,
+    optimizer_alpha: Any,
+    actor_update_interval: int | None,
+    optimization_stepper: OptimizationStepper | None,
+) -> tuple[torch.optim.Optimizer | None, OptimizationStepper | None]:
+    """Return the SAC optimizer or stepper, with every optimizer bound to ``loss_module``."""
+    stepper_fields = (
+        optimizer_critic,
+        optimizer_actor,
+        optimizer_alpha,
+        actor_update_interval,
+    )
+    if optimization_stepper is not None:
+        if optimizer is not None or any(f is not None for f in stepper_fields):
+            raise ValueError(
+                "Provide optimization_stepper or optimizer, optimizer_critic, "
+                "optimizer_actor, optimizer_alpha and actor_update_interval, not both."
+            )
+        if isinstance(optimization_stepper, SACOptimizationStepper):
+            loss_params = {id(p) for p in loss_module.parameters()}
+            optimizers = (
+                optimization_stepper.critic_optimizer,
+                optimization_stepper.actor_optimizer,
+                optimization_stepper.alpha_optimizer,
+            )
+            if any(
+                id(p) not in loss_params
+                for opt in optimizers
+                if opt is not None
+                for group in opt.param_groups
+                for p in group["params"]
+            ):
+                raise ValueError(
+                    "optimization_stepper has optimizers over parameters that are "
+                    "not in the trainer's loss_module. Set actor_update_interval "
+                    "to build the stepper from the loss module instead."
+                )
+        return None, optimization_stepper
+    if all(f is None for f in stepper_fields):
+        if optimizer is not None and not isinstance(optimizer, torch.optim.Optimizer):
+            optimizer = optimizer(params=loss_module.parameters())
+        return optimizer, None
+    critic_params = list(loss_module.qvalue_network_params.flatten_keys().values())
+    value_params = getattr(loss_module, "value_network_params", None)
+    if value_params is not None:
+        critic_params += list(value_params.flatten_keys().values())
+    critic_optimizer = _sac_optimizer(
+        optimizer if optimizer_critic is None else optimizer_critic,
+        critic_params,
+        "optimizer_critic",
+    )
+    actor_optimizer = _sac_optimizer(
+        optimizer if optimizer_actor is None else optimizer_actor,
+        list(loss_module.actor_network_params.flatten_keys().values()),
+        "optimizer_actor",
+    )
+    alpha_optimizer = None
+    if loss_module.log_alpha.requires_grad:
+        alpha_optimizer = _sac_optimizer(
+            optimizer if optimizer_alpha is None else optimizer_alpha,
+            [loss_module.log_alpha],
+            "optimizer_alpha",
+        )
+    if actor_update_interval is None:
+        actor_update_interval = 1
+    return None, SACOptimizationStepper(
+        critic_optimizer,
+        actor_optimizer,
+        alpha_optimizer,
+        actor_update_interval=actor_update_interval,
+    )
+
+
+def _make_collector_policy(
+    collector_policy: Any, loss_module: LossModule
+) -> torch.nn.Module | None:
+    """Return the collector policy, calling a factory with the loss module's actor."""
+    if collector_policy is None or isinstance(collector_policy, torch.nn.Module):
+        return collector_policy
+    return collector_policy(loss_module.actor_network)
 
 
 def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
@@ -218,6 +332,12 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
+    optimizer_critic = kwargs.pop("optimizer_critic", None)
+    optimizer_actor = kwargs.pop("optimizer_actor", None)
+    optimizer_alpha = kwargs.pop("optimizer_alpha", None)
+    actor_update_interval = kwargs.pop("actor_update_interval", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -249,16 +369,25 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     if not isinstance(target_net_updater, TargetNetUpdater):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
-        # then it's a partial config
-        optimizer = optimizer(params=loss_module.parameters())
+    optimizer, optimization_stepper = _make_sac_optimization(
+        loss_module,
+        optimizer=optimizer,
+        optimizer_critic=optimizer_critic,
+        optimizer_actor=optimizer_actor,
+        optimizer_alpha=optimizer_alpha,
+        actor_update_interval=actor_update_interval,
+        optimization_stepper=optimization_stepper,
+    )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
     if not isinstance(collector, BaseCollector):
         raise ValueError(f"collector must be a BaseCollector, got {type(collector)}")
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -272,6 +401,8 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
         optim_steps_per_batch=optim_steps_per_batch,
         loss_module=loss_module,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,
@@ -380,6 +511,12 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
+    optimizer_critic = kwargs.pop("optimizer_critic", None)
+    optimizer_actor = kwargs.pop("optimizer_actor", None)
+    optimizer_alpha = kwargs.pop("optimizer_alpha", None)
+    actor_update_interval = kwargs.pop("actor_update_interval", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -404,9 +541,16 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     ):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
-        # then it's a partial config
-        optimizer = optimizer(params=loss_module.parameters())
+    optimizer, optimization_stepper = _make_sac_optimization(
+        loss_module,
+        optimizer=optimizer,
+        optimizer_critic=optimizer_critic,
+        optimizer_actor=optimizer_actor,
+        optimizer_alpha=optimizer_alpha,
+        actor_update_interval=actor_update_interval,
+        optimization_stepper=optimization_stepper,
+    )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
     if (
@@ -419,7 +563,9 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         )
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -439,6 +585,8 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         compile_loss=compile_loss,
         batch_size=batch_size,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,
