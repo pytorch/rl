@@ -52,6 +52,10 @@ jobs:
         # and 3.14 run only on non-PR events via tests-cpu-mid below.
         python_version: ["3.10", "3.13", "3.15"]
         shard: ["bulk", "collectors", "mp"]
+        include:
+          # PyTorch 2.14 is the last release supporting Python 3.10.
+          - python_version: "3.10"
+            torch_stable_version: "2.14.*"
       fail-fast: false
     uses: pytorch/test-infra/.github/workflows/linux_job_v3.yml@main
     with:
@@ -66,8 +70,9 @@ jobs:
           export TORCH_VERSION=stable
         else
           export RELEASE=0
-          export TORCH_VERSION=nightly
+          export TORCH_VERSION="${{ matrix.torch_stable_version && 'stable' || 'nightly' }}"
         fi
+        export TORCH_STABLE_VERSION="${{ matrix.torch_stable_version }}"
         export TD_GET_DEFAULTS_TO_NONE=1
         # Set env vars from matrix
         export PYTHON_VERSION=${{ matrix.python_version }}
