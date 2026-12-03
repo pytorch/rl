@@ -22,6 +22,7 @@ from tensordict.nn import (
     TensorDictSequential,
     TensorDictSequential as Seq,
 )
+from tensordict.utils import expand_right
 from torch import nn
 from torchrl._utils import _replace_last
 
@@ -417,33 +418,78 @@ class TestInterventionModule:
         assert ("intervener", "active") not in out.keys(True)
         out.select(*module.out_keys, strict=True)
 
-    def test_one_flag_per_agent(self):
+    @pytest.mark.parametrize("action_shape", [(), (3,)])
+    def test_one_flag_per_agent(self, action_shape):
+        class TakeOverPositive(nn.Module):
+            def forward(self, observation):
+                return (
+                    torch.zeros(*observation.shape[:-1], *action_shape),
+                    observation[..., 0] > 0,
+                )
+
+        intervener = TensorDictModule(
+            TakeOverPositive(),
+            in_keys=[("agents", "observation")],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
         module = InterventionModule(
-            self._intervener(),
+            intervener,
             action_key=("agents", "action"),
             policy_action_key=("agents", "policy_action"),
             intervention_key=("agents", "intervention"),
         )
+        agents = TensorDict(
+            {
+                "observation": torch.tensor([[[1.0], [-1.0]], [[-1.0], [1.0]]]),
+                "action": torch.ones(2, 2, *action_shape),
+            },
+            [2, 2],
+        )
+        td = TensorDict({"agents": agents}, [2])
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = module(td.clone())
+
+        assert out["agents", "intervention"].tolist() == [
+            [[True], [False]],
+            [[False], [True]],
+        ]
+        expected = torch.tensor([[0.0, 1.0], [1.0, 0.0]])
+        assert torch.equal(
+            out["agents", "action"], expand_right(expected, (2, 2, *action_shape))
+        )
+
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            evaluated = module(td.clone())
+        assert evaluated["agents", "intervention"].shape == (2, 2, 1)
+        assert not evaluated["agents", "intervention"].any()
+        assert torch.equal(
+            evaluated["agents", "action"], torch.ones(2, 2, *action_shape)
+        )
+
+    def test_action_with_several_event_dims(self):
+        class TakeOverPositive(nn.Module):
+            def forward(self, observation):
+                return torch.zeros(observation.shape[0], 3, 4), observation > 0
+
+        intervener = TensorDictModule(
+            TakeOverPositive(),
+            in_keys=["observation"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
         td = TensorDict(
             {
-                "observation": torch.tensor([[[3.0], [4.0]], [[5.0], [6.0]]]),
-                ("agents", "action"): torch.ones(2, 2, 1),
+                "observation": torch.tensor([[1.0], [-1.0]]),
+                "action": torch.ones(2, 3, 4),
             },
             [2],
         )
 
         with set_exploration_type(ExplorationType.RANDOM):
-            out = module(td)
+            out = InterventionModule(intervener)(td)
 
-        assert out["agents", "intervention"].squeeze(-1).tolist() == [
-            [True, False],
-            [False, True],
-        ]
-        assert out["agents", "action"].squeeze(-1).tolist() == [[0.0, 1.0], [1.0, 0.0]]
-
-        with set_exploration_type(ExplorationType.DETERMINISTIC):
-            evaluated = module(td.exclude(("agents", "intervention")))
-        assert evaluated["agents", "intervention"].shape == (2, 2, 1)
+        assert out["intervention"].tolist() == [[True], [False]]
+        assert out["action"].sum((-2, -1)).tolist() == [0.0, 12.0]
 
     def test_nested_action_key(self):
         module = InterventionModule(

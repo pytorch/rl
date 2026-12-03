@@ -243,15 +243,22 @@ class InterventionModule(TensorDictModuleBase):
         policy_action_key (NestedKey, optional): where the policy's action is
             saved. Defaults to "policy_action".
         intervention_key (NestedKey, optional): where the take-over flag is
-            saved, one value per action with a trailing dimension of 1 (for
-            a scalar discrete action of shape ``[B]`` the flag is ``[B, 1]``).
-            Defaults to "intervention".
+            saved, one value per action with a trailing dimension of 1. The
+            batch of actions is the batch size of the tensordict that holds
+            the action key, and every other dimension of the action belongs
+            to one action: a scalar discrete action of shape ``[B]`` gets a
+            flag of shape ``[B, 1]``, an action of shape ``[B, 3, 4]`` in a
+            tensordict of batch size ``[B]`` also gets ``[B, 1]``, and an
+            action under an ``"agents"`` sub-tensordict of batch size
+            ``[B, A]`` gets ``[B, A, 1]``. Defaults to "intervention".
         intervener_action_key (NestedKey, optional): where the intervener
             writes its action, shaped like the policy's action. Defaults to
             ("intervener", "action").
         intervener_active_key (NestedKey, optional): where the intervener
             writes its take-over flag, one value per action (for example one
-            per agent). Defaults to ("intervener", "active"). The
+            per agent), so it holds as many values as the batch size of the
+            tensordict that holds the action. Defaults to
+            ("intervener", "active"). The
             intervener's outputs stay in the tensordict during exploration
             but are not among this module's ``out_keys``, since they are not
             written in deterministic mode.
@@ -324,10 +331,22 @@ class InterventionModule(TensorDictModuleBase):
         self.in_keys = in_keys
         self.out_keys = [self.action_key, self.policy_action_key, self.intervention_key]
 
+    def _action_holder(self, tensordict: TensorDictBase) -> TensorDictBase:
+        """Returns the tensordict that directly holds the action.
+
+        Its batch size is the batch of actions, so it decides how many flags
+        there are; every trailing dimension of the action belongs to one
+        action.
+        """
+        if isinstance(self.action_key, tuple):
+            return tensordict.get(self.action_key[:-1])
+        return tensordict
+
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         policy_action = tensordict.get(self.action_key)
-        event_dims = 1 if policy_action.ndim > tensordict.batch_dims else 0
-        action_batch_shape = policy_action.shape[: policy_action.ndim - event_dims]
+        action_batch_shape = policy_action.shape[
+            : self._action_holder(tensordict).batch_dims
+        ]
         if exploration_type() not in (ExplorationType.RANDOM, None):
             tensordict.set(self.policy_action_key, policy_action.clone())
             tensordict.set(
