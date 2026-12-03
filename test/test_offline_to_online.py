@@ -11,8 +11,10 @@ import inspect
 import pytest
 import torch
 from tensordict import TensorDict
+from tensordict.nn import NormalParamExtractor, TensorDictModule
 
 from torchrl.data import (
+    Bounded,
     LazyTensorStorage,
     ListStorage,
     OfflineToOnlineReplayBuffer,
@@ -25,7 +27,11 @@ from torchrl.data.datasets.utils import load_dataset, register_dataset
 from torchrl.data.replay_buffers.offline_to_online import prefill_replay_buffer
 from torchrl.data.replay_buffers.samplers import ConsumingSampler, SliceSampler
 from torchrl.envs.libs.gym import _has_gym
+from torchrl.modules import MLP, ProbabilisticActor, TanhNormal, ValueOperator
+from torchrl.objectives import SACLoss, SoftUpdate
 from torchrl.testing.gym_helpers import PENDULUM_VERSIONED
+from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 
 # Running a SAC loss requires a tensordict new enough to support
 # ``to_module(preserve_module_state=...)``; the offline-to-online wiring itself
@@ -1080,6 +1086,59 @@ class TestOfflineToOnlineTrainer:
         # Online experience accumulated and the offline fraction annealed away.
         assert len(rb.online_buffer) > 0
         assert rb.offline_fraction < 0.5
+
+    @pytest.mark.skipif(
+        not _LOSS_RUNNABLE,
+        reason="needs a tensordict supporting to_module(preserve_module_state)",
+    )
+    def test_optimization_stepper_updates_actor_every_interval(self):
+        torch.manual_seed(0)
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(torch.nn.Linear(3, 4), NormalParamExtractor()),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            spec=Bounded(-1.0, 1.0, (2,)),
+        )
+        loss = SACLoss(
+            actor,
+            ValueOperator(MLP(5, 1, num_cells=[8]), in_keys=["observation", "action"]),
+        )
+        loss.make_value_estimator(gamma=0.9)
+        replay = ReplayBuffer(storage=LazyTensorStorage(8), batch_size=4)
+        batch = _make_online_data(8, obs_dim=3)
+        batch["next", "observation"] = torch.randn(8, 3)
+        batch["next", "done"] = torch.zeros(8, 1, dtype=torch.bool)
+        batch["next", "terminated"] = torch.zeros(8, 1, dtype=torch.bool)
+        replay.extend(batch)
+        trainer = OfflineToOnlineTrainer(
+            loss_module=loss,
+            optimization_stepper=SACOptimizationStepper(
+                torch.optim.SGD(
+                    loss.qvalue_network_params.flatten_keys().values(), lr=0.1
+                ),
+                torch.optim.SGD(
+                    loss.actor_network_params.flatten_keys().values(), lr=0.1
+                ),
+                actor_update_interval=2,
+            ),
+            replay_buffer=replay,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=4,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        params = loss.actor_network_params
+        snapshots = [params.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(params.detach().clone())
+        )
+        trainer.train()
+        moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
+        assert moved == [True, False, True, False]
 
 
 if __name__ == "__main__":
