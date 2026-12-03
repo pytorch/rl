@@ -120,22 +120,17 @@ def _register_trainer_hooks(trainer: Any, hooks: list[Any] | None) -> None:
 class SACTrainerConfig(TrainerConfig):
     """Hydra configuration for :class:`~torchrl.trainers.algorithms.SACTrainer`.
 
-    Every kwarg accepted by ``SACTrainer.__init__`` is exposed as a field here.
-    Setting ``actor_update_interval`` or one of ``optimizer_critic``,
-    ``optimizer_actor`` and ``optimizer_alpha`` builds a
-    :class:`~torchrl.trainers.algorithms.SACOptimizationStepper` from the
-    instantiated loss module, with ``optimizer`` as the partial for any network
-    whose own optimizer is unset; the temperature optimizer is only built when
-    the loss learns ``log_alpha``. The critic optimizer also covers the
-    state-value network of a version 1 ``SACLoss``. ``optimization_stepper``
-    takes a stepper built elsewhere instead, and cannot be combined with these
-    fields or ``optimizer``.
+    Exposes the trainer's constructor arguments. Setting ``actor_update_interval``
+    or ``optimizer_critic``, ``optimizer_actor`` or ``optimizer_alpha`` builds a
+    :class:`~torchrl.trainers.algorithms.SACOptimizationStepper`. Each optimizer
+    factory receives parameters from the instantiated loss; ``optimizer`` is the
+    fallback factory. Critics include SAC v1's value network, and a temperature
+    optimizer is built only for trainable ``log_alpha``. Alternatively, supply
+    ``optimization_stepper`` without any optimizer fields or interval.
 
-    ``collector_policy`` is either a module that contains the loss module's
-    ``actor_network`` or, since Hydra instantiates every node separately, a
-    callable (for instance a ``_partial_`` config) that is called with the
-    instantiated loss module's ``actor_network`` and returns the collector's
-    policy, e.g. the actor followed by an exploration module.
+    ``collector_policy`` accepts a module sharing the loss's actor parameters or
+    a factory called with that actor, such as a Hydra ``_partial_`` that wraps it
+    in an exploration policy.
     """
 
     collector: Any

@@ -99,6 +99,7 @@ from torchrl.trainers.trainers import CountFramesLog
 try:
     from hydra import compose, initialize_config_dir
     from hydra.core.global_hydra import GlobalHydra
+    from hydra.errors import InstantiationException
     from hydra.utils import instantiate as instantiate_config
     from torchrl.trainers.algorithms import configs as algorithm_configs
     from torchrl.trainers.algorithms.configs.modules import (
@@ -4026,22 +4027,29 @@ class TestTrainerConfigs:
         )
 
     @pytest.mark.parametrize(
-        "config_name", ["SACTrainerConfig", "OfflineToOnlineTrainerConfig"]
+        "config_name,value_network",
+        [
+            ("SACTrainerConfig", False),
+            ("OfflineToOnlineTrainerConfig", False),
+            ("SACTrainerConfig", True),
+        ],
     )
-    def test_sac_stepper_built_from_trainer_loss(self, config_name):
-        from hydra.utils import instantiate
+    def test_sac_stepper_built_from_trainer_loss(self, config_name, value_network):
 
         torch.manual_seed(0)
         cfg = self._sac_config(
             config_name,
+            loss_module=self._sac_loss(value_network=value_network),
             optimizer=partial(torch.optim.SGD, lr=0.1),
             actor_update_interval=2,
+            collector_policy=partial(TensorDictSequential),
         )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            trainer = instantiate(cfg)
+            trainer = instantiate_config(cfg)
         assert trainer.optimizer is None
         loss = trainer.loss_module
+        assert trainer.collector_policy[0] is loss.actor_network
         batch = TensorDict(
             {
                 "observation": torch.randn(8, 3),
@@ -4058,7 +4066,12 @@ class TestTrainerConfigs:
             actor = loss.actor_network_params.detach().clone()
             critic = loss.qvalue_network_params.detach().clone()
             alpha = loss.log_alpha.detach().clone()
+            value = (
+                loss.value_network_params.detach().clone() if value_network else None
+            )
             trainer.optimization_stepper.step(trainer, batch)
+            if value_network:
+                assert not (loss.value_network_params == value).all()
             moved.append(
                 (
                     not (loss.actor_network_params == actor).all(),
@@ -4068,54 +4081,7 @@ class TestTrainerConfigs:
             )
         assert moved == [(True, True, True), (False, True, False)]
 
-    def test_sac_stepper_trains_value_network_of_sac_v1(self):
-        from hydra.utils import instantiate
-
-        torch.manual_seed(0)
-        cfg = self._sac_config(
-            "SACTrainerConfig",
-            loss_module=self._sac_loss(value_network=True),
-            optimizer=partial(torch.optim.SGD, lr=0.1),
-            actor_update_interval=2,
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            trainer = instantiate(cfg)
-        loss = trainer.loss_module
-        value = loss.value_network_params.detach().clone()
-        batch = TensorDict(
-            {
-                "observation": torch.randn(8, 3),
-                "action": torch.rand(8, 1) * 2 - 1,
-                ("next", "observation"): torch.randn(8, 3),
-                ("next", "reward"): torch.randn(8, 1),
-                ("next", "done"): torch.zeros(8, 1, dtype=torch.bool),
-                ("next", "terminated"): torch.zeros(8, 1, dtype=torch.bool),
-            },
-            [8],
-        )
-        trainer.optimization_stepper.step(trainer, batch)
-        assert not (loss.value_network_params == value).all()
-
-    @pytest.mark.parametrize(
-        "config_name", ["SACTrainerConfig", "OfflineToOnlineTrainerConfig"]
-    )
-    def test_sac_config_builds_collector_policy_around_loss_actor(self, config_name):
-        from hydra.utils import instantiate
-
-        cfg = self._sac_config(
-            config_name,
-            optimizer=partial(torch.optim.SGD, lr=0.1),
-            collector_policy=partial(TensorDictSequential),
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            trainer = instantiate(cfg)
-        assert trainer.collector_policy[0] is trainer.loss_module.actor_network
-
     def test_sac_config_rejects_collector_policy_copy(self):
-        from hydra.errors import InstantiationException
-        from hydra.utils import instantiate
 
         cfg = self._sac_config(
             "SACTrainerConfig",
@@ -4126,11 +4092,9 @@ class TestTrainerConfigs:
             InstantiationException, match="not a copy"
         ):
             warnings.simplefilter("ignore")
-            instantiate(cfg)
+            instantiate_config(cfg)
 
     def test_sac_config_rejects_stepper_of_another_loss(self):
-        from hydra.errors import InstantiationException
-        from hydra.utils import instantiate
 
         other = self._sac_loss()
         stepper = SACOptimizationStepper(
@@ -4146,7 +4110,7 @@ class TestTrainerConfigs:
             InstantiationException, match="not in the trainer's"
         ):
             warnings.simplefilter("ignore")
-            instantiate(cfg)
+            instantiate_config(cfg)
 
 
 _DQN_TRAINER_YAML = """

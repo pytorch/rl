@@ -4435,6 +4435,7 @@ class TestSACOptimizationStepper:
         critic = loss.qvalue_network_params.detach().clone()
         alpha = loss.log_alpha.detach().clone()
         stepper.step(trainer, batch)
+        assert all(p.grad is None for p in loss.parameters())
         return (
             not (loss.actor_network_params == actor).all(),
             not (loss.qvalue_network_params == critic).all(),
@@ -4450,21 +4451,22 @@ class TestSACOptimizationStepper:
         assert [alpha for _, _, alpha in moved] == [True, False, False] * 2
         assert all(critic for _, critic, _ in moved)
 
-    def test_state_dict_resumes_the_schedule(self):
+    def test_state_dict_resumes_schedule_and_optimizer_state(self):
         torch.manual_seed(0)
         loss, stepper, trainer = self._make(interval=2)
+        stepper.critic_optimizer.param_groups[0]["momentum"] = 0.9
         batch = _sac_batch()
         stepper.step(trainer, batch)
-        state = stepper.state_dict()
+        state = deepcopy(stepper.state_dict())
         loss_b, stepper_b, trainer_b = self._make(interval=2)
         loss_b.load_state_dict(loss.state_dict())
         stepper_b.load_state_dict(state)
-        assert [
-            self._moved(loss_b, stepper_b, trainer_b, batch)[0] for _ in range(2)
-        ] == [
-            False,
-            True,
-        ]
+        for update_actor in (False, True):
+            torch.manual_seed(1)
+            stepper.step(trainer, batch)
+            torch.manual_seed(1)
+            assert self._moved(loss_b, stepper_b, trainer_b, batch)[0] == update_actor
+            torch.testing.assert_close(loss_b.state_dict(), loss.state_dict())
 
     def test_fixed_temperature_receives_no_gradient(self):
         torch.manual_seed(0)
@@ -4474,42 +4476,6 @@ class TestSACOptimizationStepper:
             stepper.step(trainer, _sac_batch())
         assert loss.log_alpha.grad is None
         assert torch.equal(loss.log_alpha.detach(), alpha)
-
-    def test_actor_holds_no_gradient_after_skipped_update(self):
-        torch.manual_seed(0)
-        loss, stepper, trainer = self._make(interval=2)
-        batch = _sac_batch()
-        stepper.step(trainer, batch)
-        stepper.step(trainer, batch)
-        assert all(p.grad is None for p in loss.actor_network.parameters())
-        assert loss.log_alpha.grad is None
-
-    def test_value_network_of_sac_v1_is_trained(self):
-        torch.manual_seed(0)
-        loss = _small_sac_loss(value_network=True)
-        stepper = SACOptimizationStepper(
-            torch.optim.SGD(
-                [
-                    *loss.qvalue_network_params.flatten_keys().values(),
-                    *loss.value_network_params.flatten_keys().values(),
-                ],
-                lr=0.1,
-            ),
-            torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
-            actor_update_interval=2,
-        )
-        trainer = Trainer(
-            collector=MockingCollector(),
-            total_frames=None,
-            frame_skip=None,
-            optim_steps_per_batch=None,
-            loss_module=loss,
-            optimization_stepper=stepper,
-        )
-        value = loss.value_network_params.detach().clone()
-        out = stepper.step(trainer, _sac_batch())
-        assert "loss_value" in out.keys()
-        assert not (loss.value_network_params == value).all()
 
     def test_parameters_outside_every_optimizer_raise(self):
         loss = _small_sac_loss(value_network=True)
@@ -4570,8 +4536,9 @@ class TestSACTrainerOptimizationStepper:
             )
         return trainer, policy, remote_policy
 
-    def test_actor_updates_every_interval(self):
-        trainer, _, _ = self._make()
+    def test_scheduled_updates_sync_collector_policy(self):
+        trainer, policy, remote_policy = self._make()
+        initial = deepcopy(policy.state_dict())
         actor = trainer.loss_module.actor_network_params
         snapshots = [actor.detach().clone()]
         trainer.register_op(
@@ -4580,11 +4547,6 @@ class TestSACTrainerOptimizationStepper:
         trainer.train()
         moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
         assert moved == [True, False, True, False]
-
-    def test_collector_policy_weights_reach_collector(self):
-        trainer, policy, remote_policy = self._make()
-        initial = deepcopy(policy.state_dict())
-        trainer.train()
         assert any(
             not torch.equal(value, initial[key])
             for key, value in policy.state_dict().items()

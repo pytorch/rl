@@ -38,62 +38,67 @@ from torchrl.trainers.trainers import (
 
 
 class SACOptimizationStepper(OptimizationStepper):
-    """Updates the SAC critic on every step and the actor and temperature every few steps.
+    """Updates SAC critics every step and the actor and temperature at a fixed interval.
 
-    One loss evaluation feeds all three objectives: the summed loss is
-    backpropagated once, the critic optimizer always steps, and the actor and
-    temperature optimizers step on the first update and then once every
-    ``actor_update_interval`` updates. Gradients of every optimizer are cleared
-    after each step, so the actor never accumulates gradients across skipped
-    updates. HIL-SERL updates the critic twice per actor update
+    Actor and temperature updates start on the first step. Each step evaluates
+    the loss and backpropagates once, then clears all optimizer gradients,
+    including those of skipped updates. On the first step, a ``ValueError``
+    identifies parameters receiving gradients without an optimizer.
+
+    HIL-SERL uses two critic updates per actor update
     (Luo et al., https://arxiv.org/abs/2410.21845).
-
-    The first update checks that every parameter of the trainer's loss module
-    that received a gradient belongs to one of the optimizers, and raises a
-    ``ValueError`` naming the others, since nothing would ever step or clear
-    their gradients.
 
     Args:
         critic_optimizer (optim.Optimizer): optimizer of the Q-value networks,
             and of the state-value network of a version 1 ``SACLoss``.
         actor_optimizer (optim.Optimizer): optimizer of the actor network.
         alpha_optimizer (optim.Optimizer, optional): optimizer of the entropy
-            temperature. ``None`` keeps the temperature fixed: ``"loss_alpha"``
-            is then left out of the default ``loss_keys``, so the temperature
-            receives no gradient, as with ``SACLoss(fixed_alpha=True)``.
-            Defaults to ``None``.
+            temperature. Defaults to ``None``, which omits ``"loss_alpha"``
+            from the default objective and keeps the temperature fixed.
 
     Keyword Args:
         actor_update_interval (int, optional): critic updates per actor and
             temperature update. Defaults to ``1``.
-        loss_keys (sequence of str, optional): loss entries that are summed and
-            backpropagated. Defaults to ``("loss_qvalue", "loss_actor", "loss_alpha")``
-            with an ``alpha_optimizer`` and to ``("loss_qvalue", "loss_actor")``
-            without one; the default also includes ``"loss_value"`` whenever the
-            loss outputs it, as a version 1 ``SACLoss`` does.
+        loss_keys (sequence of str, optional): entries summed for backpropagation
+            on every step. Defaults to ``None``: use ``"loss_qvalue"`` and
+            ``"loss_actor"``, add ``"loss_alpha"`` when its optimizer is supplied,
+            and add ``"loss_value"`` for SAC v1. An explicit sequence replaces
+            these defaults; list each key once.
         log_keys (sequence of str, optional): entries of the loss output that are
             returned for logging, besides ``loss_keys``. Missing entries are
             skipped. Defaults to ``("alpha", "entropy")``.
-        compile (bool or dict, optional): compiles the loss evaluation and its
-            backward pass with :func:`torch.compile`, after one eager warm-up
-            call. A dict is passed to :func:`torch.compile` as keyword arguments,
-            e.g. ``{"mode": "reduce-overhead"}`` to capture CUDA graphs; the
-            optimizer steps stay eager. Defaults to ``False``.
+        compile (bool or dict, optional): compile the loss and backward pass
+            after one eager warm-up. A dict supplies :func:`torch.compile`
+            keyword arguments; optimizer steps remain eager. Defaults to ``False``.
 
     :class:`~torchrl.trainers.algorithms.configs.SACTrainerConfig` builds this
     stepper from the trainer's loss module when ``actor_update_interval`` or a
     per-network optimizer is set.
 
     Examples:
-        >>> from torch import optim
-        >>> from torchrl.trainers.algorithms.sac import SACOptimizationStepper
+        Build a stepper for SAC v2, then pass it as ``optimization_stepper`` to
+        :class:`SACTrainer` or :class:`~torchrl.trainers.algorithms.OfflineToOnlineTrainer`.
+
+        >>> from torch import nn, optim
+        >>> from tensordict.nn import NormalParamExtractor, TensorDictModule
+        >>> from torchrl.modules import ProbabilisticActor, TanhNormal, ValueOperator
+        >>> from torchrl.objectives import SACLoss
+        >>> from torchrl.trainers.algorithms import SACOptimizationStepper
+        >>> actor = ProbabilisticActor(
+        ...     TensorDictModule(
+        ...         nn.Sequential(nn.Linear(3, 4), NormalParamExtractor()),
+        ...         in_keys=["observation"], out_keys=["loc", "scale"],
+        ...     ),
+        ...     in_keys=["loc", "scale"], distribution_class=TanhNormal,
+        ... )
+        >>> critic = ValueOperator(nn.Linear(5, 1), in_keys=["observation", "action"])
+        >>> loss = SACLoss(actor, critic, target_entropy=-2.0)
         >>> stepper = SACOptimizationStepper(
         ...     optim.Adam(loss.qvalue_network_params.flatten_keys().values()),
         ...     optim.Adam(loss.actor_network_params.flatten_keys().values()),
         ...     optim.Adam([loss.log_alpha]),
         ...     actor_update_interval=2,
-        ... )  # doctest: +SKIP
-        >>> trainer = SACTrainer(..., optimization_stepper=stepper)  # doctest: +SKIP
+        ... )
     """
 
     def __init__(
@@ -254,12 +259,11 @@ class SACTrainer(Trainer):
         optimization_stepper (OptimizationStepper, optional): runs each update in place of
             ``optimizer``, for instance :class:`SACOptimizationStepper` to update the actor
             less often than the critic. Defaults to None.
-        collector_policy (TensorDictModuleBase, optional): module whose weights are sent
-            to the collector, when the collector's policy wraps the actor, for instance
-            ``TensorDictSequential(actor, AdditiveGaussianModule(...))``. It must
-            contain the loss module's ``actor_network`` parameters themselves, not a
-            copy, or a ``ValueError`` is raised. Defaults to the loss module's
-            ``actor_network``. Only supported with ``learner_backend="local"``.
+        collector_policy (TensorDictModuleBase, optional): policy whose weights
+            are sent to the collector, including any exploration wrapper. Must
+            share the loss module's actor parameters; copies raise ``ValueError``.
+            Defaults to ``loss_module.actor_network``. Requires
+            ``learner_backend="local"``.
         logger (Logger, optional): Logger for recording training metrics. Defaults to None.
         clip_grad_norm (bool, optional): Whether to clip gradient norms. Defaults to True.
         clip_norm (float, optional): Maximum gradient norm for clipping. Defaults to None.

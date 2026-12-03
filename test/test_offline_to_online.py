@@ -1100,60 +1100,7 @@ class TestOfflineToOnlineTrainer:
         not _LOSS_RUNNABLE,
         reason="needs a tensordict supporting to_module(preserve_module_state)",
     )
-    def test_optimization_stepper_updates_actor_every_interval(self):
-        torch.manual_seed(0)
-        actor = ProbabilisticActor(
-            TensorDictModule(
-                torch.nn.Sequential(torch.nn.Linear(3, 4), NormalParamExtractor()),
-                in_keys=["observation"],
-                out_keys=["loc", "scale"],
-            ),
-            in_keys=["loc", "scale"],
-            distribution_class=TanhNormal,
-            spec=Bounded(-1.0, 1.0, (2,)),
-        )
-        loss = SACLoss(
-            actor,
-            ValueOperator(MLP(5, 1, num_cells=[8]), in_keys=["observation", "action"]),
-        )
-        loss.make_value_estimator(gamma=0.9)
-        replay = ReplayBuffer(storage=LazyTensorStorage(8), batch_size=4)
-        batch = _make_online_data(8, obs_dim=3)
-        batch["next", "observation"] = torch.randn(8, 3)
-        batch["next", "done"] = torch.zeros(8, 1, dtype=torch.bool)
-        batch["next", "terminated"] = torch.zeros(8, 1, dtype=torch.bool)
-        replay.extend(batch)
-        trainer = OfflineToOnlineTrainer(
-            loss_module=loss,
-            optimization_stepper=SACOptimizationStepper(
-                torch.optim.SGD(
-                    loss.qvalue_network_params.flatten_keys().values(), lr=0.1
-                ),
-                torch.optim.SGD(
-                    loss.actor_network_params.flatten_keys().values(), lr=0.1
-                ),
-                actor_update_interval=2,
-            ),
-            replay_buffer=replay,
-            target_net_updater=SoftUpdate(loss, tau=0.1),
-            offline_steps=4,
-            enable_logging=False,
-            progress_bar=False,
-        )
-        params = loss.actor_network_params
-        snapshots = [params.detach().clone()]
-        trainer.register_op(
-            "post_optim", lambda: snapshots.append(params.detach().clone())
-        )
-        trainer.train()
-        moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
-        assert moved == [True, False, True, False]
-
-    @pytest.mark.skipif(
-        not _LOSS_RUNNABLE,
-        reason="needs a tensordict supporting to_module(preserve_module_state)",
-    )
-    def test_collector_policy_weights_reach_collector_after_offline_steps(self):
+    def test_scheduled_updates_sync_collector_after_offline_steps(self):
         torch.manual_seed(0)
         dim = 7
         actor = ProbabilisticActor(
@@ -1206,6 +1153,7 @@ class TestOfflineToOnlineTrainer:
                 torch.optim.SGD(
                     loss.actor_network_params.flatten_keys().values(), lr=0.1
                 ),
+                actor_update_interval=2,
             ),
             collector_policy=policy,
             target_net_updater=SoftUpdate(loss, tau=0.1),
@@ -1215,7 +1163,18 @@ class TestOfflineToOnlineTrainer:
             progress_bar=False,
         )
         initial = deepcopy(policy.state_dict())
+        params = loss.actor_network_params
+        snapshots = [params.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(params.detach().clone())
+        )
         trainer.train()
+        assert [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])] == [
+            True,
+            False,
+            True,
+            False,
+        ]
         assert any(
             not torch.equal(value, initial[key])
             for key, value in policy.state_dict().items()

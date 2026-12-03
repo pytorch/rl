@@ -276,12 +276,10 @@ class OfflineToOnlineTrainer(SACTrainer):
             place of ``optimizer``, e.g.
             :class:`~torchrl.trainers.algorithms.sac.SACOptimizationStepper`.
             Defaults to ``None``.
-        collector_policy (TensorDictModuleBase, optional): module whose weights
-            are sent to the collector when its policy wraps the actor, both
-            during online training and when collection starts after
-            ``offline_steps``. It must contain the loss module's
-            ``actor_network`` parameters themselves. Defaults to the loss
-            module's ``actor_network``.
+        collector_policy (TensorDictModuleBase, optional): policy synchronized
+            before online collection and after updates. Must share the loss's
+            actor parameters, including when wrapped for exploration. Defaults
+            to ``loss_module.actor_network``; requires the local learner backend.
         offline_steps (int): gradient updates before online collection (default zero).
         device (device, optional): device for sampled training batches.
         compile_loss (bool): compile the loss module, retaining its checkpoint keys.
