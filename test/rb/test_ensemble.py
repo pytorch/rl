@@ -22,6 +22,7 @@ from tensordict import (
     TensorDict,
     TensorDictBase,
 )
+from tensordict.nn import TensorDictModule
 from torch.utils._pytree import tree_flatten
 
 from torchrl.checkpoint import Checkpoint
@@ -1100,7 +1101,8 @@ class TestEnsemble:
 
         assert restored.fractions.tolist() == [0.25, 0.75]
 
-    def test_fractions_change_during_prefetch_keeps_labels(self):
+    @pytest.mark.parametrize("owner", ["ensemble", "sampler"])
+    def test_fractions_change_during_prefetch_keeps_labels(self, owner):
         members = [
             TensorDictReplayBuffer(storage=LazyTensorStorage(500)) for _ in range(2)
         ]
@@ -1110,10 +1112,44 @@ class TestEnsemble:
             *members, fractions=[0.1, 0.9], batch_size=1024, prefetch=2
         )
 
+        target = rb if owner == "ensemble" else rb.sampler
         for step in range(100):
-            rb.fractions = [0.9, 0.1] if step % 2 else [0.1, 0.9]
+            target.fractions = [0.9, 0.1] if step % 2 else [0.1, 0.9]
             sample = rb.sample()
             assert (sample["member"] == sample["index", "buffer_ids"]).all()
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_fractions_snapshot_generations_before_member_transforms(self, shared):
+        members = [self._make_routed_member(1) for _ in range(2)]
+        for member, value in zip(members, [0.0, 10.0]):
+            member.share(shared)
+            member.extend(TensorDict(value=torch.tensor([value]), batch_size=[1]))
+        transform = TensorDictModule(
+            torch.nn.Identity(), in_keys=["value"], out_keys=["value"]
+        )
+        members[0].append_transform(transform)
+        replay = ReplayBufferEnsemble(*members, fractions=[0.5, 0.5])
+        replacement = TensorDict(value=torch.tensor([1.0]), batch_size=[1])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def overwrite_during_transform(module, inputs):
+                executor.submit(members[0].extend, replacement).result(timeout=10)
+
+            handle = transform.register_forward_pre_hook(overwrite_during_transform)
+            try:
+                sample = replay.sample(2)
+            finally:
+                handle.remove()
+
+        assert sample["value"].tolist() == [0.0, 10.0]
+        result = replay.update_if_present(
+            index=sample["index"],
+            generation=sample["index_generation"],
+            patch={"value": torch.tensor([99.0, 77.0])},
+        )
+        assert result.updated.tolist() == [False, True]
+        assert members[0][:]["value"].tolist() == [1.0]
+        assert members[1][:]["value"].tolist() == [77.0]
 
     def test_fractions_reject_non_strict_slices(self):
         members = [
