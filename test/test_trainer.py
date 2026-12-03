@@ -16,7 +16,7 @@ import tempfile
 import warnings
 from argparse import Namespace
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from copy import deepcopy
 from functools import partial
 from operator import attrgetter
@@ -4466,6 +4466,49 @@ def _collect(trainer, data, intervention=None):
 
 
 class TestRewardFeedback:
+    def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
+        replay = _feedback_ensemble(capacity=1)
+        batch = _write(
+            replay,
+            _feedback_batch([1], [0], observation=torch.tensor([[4.0]])),
+            [False],
+        )
+        replacement = _feedback_batch([1], [1], observation=torch.tensor([[8.0]]))
+        hook = RewardFeedbackHook(
+            replay,
+            TensorDictModule(
+                nn.Identity(), in_keys=[("next", "observation")], out_keys=["score"]
+            ),
+            OracleAnswerer(),
+            rate=1000.0,
+        )
+        member = replay[1]
+        generations_of = member.writer.generations_of
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            overwrites = []
+
+            def overwrite_after_generation_read(index):
+                generation = generations_of(index)
+                if not overwrites:
+                    overwrites.append(executor.submit(member.extend, replacement))
+                    try:
+                        overwrites[0].result(timeout=0.1)
+                    except FuturesTimeoutError:
+                        pass  # A consistent read holds the writer out until it finishes.
+                return generation
+
+            monkeypatch.setattr(
+                member.writer, "generations_of", overwrite_after_generation_read
+            )
+            hook(batch)
+            overwrites[0].result(timeout=10)
+
+        assert hook.questions == 1
+        assert hook.answers["observation"].tolist() == [[4.0]]
+        assert hook.answers["label"].tolist() == [False]
+        assert _stored(member, ("next", "observation")) == [8.0]
+        assert _stored(member, ("next", "reward")) == [1.0]
+
     @pytest.mark.parametrize("write_back", [True, False])
     def test_answers_and_optional_writeback(self, write_back):
         replay = _feedback_ensemble()

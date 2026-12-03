@@ -501,15 +501,16 @@ class RewardFeedbackHook(TrainerHookBase):
             if not rows.numel():
                 continue
             member = self.replay_buffer[member_id]
-            local = index[rows, member_id]
-            live = member.writer.generations_of(local).reshape(-1).to(
-                generation.device
-            ) == generation[rows, member_id].reshape(-1)
-            rows, local = rows[live], local[live]
-            if not rows.numel():
-                continue
-            stored = _stored_entries(member, [*self._current_keys, CHECKED_KEY])
-            stored = stored[local.to(stored.device)]
+            with member._replay_lock, member._write_lock:
+                local = index[rows, member_id]
+                live = member.writer.generations_of(local).reshape(-1).to(
+                    generation.device
+                ) == generation[rows, member_id].reshape(-1)
+                rows, local = rows[live], local[live]
+                if not rows.numel():
+                    continue
+                stored = _stored_entries(member, [*self._current_keys, CHECKED_KEY])
+                stored = stored[local.to(stored.device)].clone()
             for key in self._current_keys:
                 if key in stored.keys(True):
                     value = candidates.get(key)

@@ -39,7 +39,8 @@ __all__ = [
 class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     """Store collected transitions and sample offline/online training batches.
 
-    Writes on ``pre_epoch`` and samples on ``process_optim_batch``. Collected
+    Writes on ``pre_epoch``, samples on ``process_optim_batch``, and updates
+    priorities after each loss when the buffer supports it. Collected
     data keeps the offline dataset's keys by default, allowing concatenation.
     Ensembles require offline then online members. Before online data arrives,
     sampling uses the offline member and applies the ensemble transform once.
@@ -163,6 +164,9 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
             else:
                 addresses = self.replay_buffer[1].extend(batch)
             if isinstance(addresses, TensorDictBase):
+                addresses = addresses.refine_names(
+                    *batch.names, *addresses.names[batch.ndim :]
+                )
                 batch.set(self.address_key, addresses)
             return batch
         self.replay_buffer.extend(batch)
@@ -190,12 +194,14 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
         ``"index"`` is wrapped with ``"buffer_ids"`` set to the offline member,
         so priority updates through the ensemble reach it.
         """
-        sample = replay[0].sample(self.batch_size or replay.batch_size)
+        sample, info = replay[0].sample(
+            self.batch_size or replay.batch_size, return_info=True
+        )
         transform = replay.transform
         if transform is not None and len(transform):
             with sample.unlock_(), _set_dispatch_td_nn_modules(True):
                 sample = transform(sample)
-        index = sample.get("index", None)
+        index = info["index"]
         if isinstance(index, torch.Tensor):
             leading = sample.batch_size
             sample.set(
@@ -268,6 +274,11 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
     def register(self, trainer, name: str = "replay_buffer") -> None:
         trainer.register_op("pre_epoch", self.extend)
         trainer.register_op("process_optim_batch", self.sample)
+        update_priority = getattr(
+            self.replay_buffer, "update_tensordict_priority", None
+        )
+        if update_priority is not None:
+            trainer.register_op("post_loss", update_priority)
         trainer.register_module(name, self)
 
 

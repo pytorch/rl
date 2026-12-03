@@ -748,11 +748,13 @@ class TestOfflineToOnlineReplayBufferHook:
         )
         replay[0].extend(_make_online_data(2))
         hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
-        batch = _make_online_data(4)
+        batch = _make_online_data(4).refine_names("time")
         batch["observation"] = torch.arange(4.0).unsqueeze(-1).expand(4, 4)
         batch.set("intervention", torch.tensor([[True], [False], [True], [False]]))
         batch.set("loc", torch.zeros(4, 2))
         out = hook.extend(batch)
+        assert out.names == ["time"]
+        assert out["replay_address"].names == ["time", None]
         assert len(replay[1]) == 4
         assert len(replay[0]) == 4
         assert replay[0][2:4]["observation"][:, 0].tolist() == [0.0, 2.0]
@@ -1035,31 +1037,78 @@ class TestOfflineToOnlineTrainer:
         assert trainer.completed_steps == 2
         assert len(replay[1]) == 0
 
-    def test_offline_only_sample_updates_offline_priorities(self):
+    @pytest.mark.skipif(not _LOSS_RUNNABLE, reason="needs a compatible tensordict")
+    @pytest.mark.parametrize(
+        "buffer_type,has_online",
+        [
+            (TensorDictReplayBuffer, False),
+            (TensorDictReplayBuffer, True),
+            (ReplayBuffer, False),
+        ],
+    )
+    def test_training_updates_replay_priorities(self, buffer_type, has_online):
         torch.manual_seed(0)
-        demo = TensorDictReplayBuffer(
-            storage=LazyTensorStorage(16),
-            sampler=PrioritizedSampler(16, alpha=1.0, beta=1.0),
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(torch.nn.Linear(2, 2), NormalParamExtractor()),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            spec=Bounded(-1.0, 1.0, (1,)),
         )
-        online = TensorDictReplayBuffer(storage=LazyTensorStorage(16))
+        qvalue = MLP(3, 1, num_cells=[])
+        for parameter in qvalue.parameters():
+            torch.nn.init.zeros_(parameter)
+        loss = SACLoss(
+            actor,
+            ValueOperator(qvalue, in_keys=["observation", "action"]),
+            target_entropy=-1.0,
+        )
+        demo, online = (
+            buffer_type(
+                storage=LazyTensorStorage(2),
+                sampler=PrioritizedSampler(2, alpha=1.0, beta=1.0),
+            )
+            for _ in range(2)
+        )
+        data = TensorDict(
+            {
+                "observation": torch.zeros(2, 2),
+                "action": torch.zeros(2, 1),
+                ("next", "observation"): torch.zeros(2, 2),
+                ("next", "reward"): torch.tensor([[1.0], [100.0]]),
+                ("next", "done"): torch.ones(2, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.ones(2, 1, dtype=torch.bool),
+            },
+            [2],
+        )
+        demo.extend(data)
+        if has_online:
+            online.extend(data)
         replay = ReplayBufferEnsemble(
             demo,
             online,
             routing_key="route",
             routing_mode="mask",
             fractions=[0.5, 0.5],
-            batch_size=8,
+            batch_size=32,
         )
-        demo.extend(TensorDict(obs=torch.arange(16.0), batch_size=[16]))
-        sample = OfflineToOnlineReplayBufferHook(replay).sample(None)
-        target = sample["index", "index"][0]
-        hit = sample["index", "index"] == target
-        sample.set("td_error", torch.where(hit, 1e4, 1e-4))
-
-        replay.update_tensordict_priority(sample)
-
-        demo_index = demo.sample(256, return_info=True)[1]["index"]
-        assert (demo_index == target).float().mean() > 0.95
+        trainer = OfflineToOnlineTrainer(
+            loss_module=loss,
+            optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+            replay_buffer=replay,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=1,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        trainer.train()
+        # With zero Q-values and terminal transitions, reward determines TD error.
+        for member in (demo, online) if has_online else (demo,):
+            index = member.sample(1024, return_info=True)[1]["index"]
+            assert (index == 1).float().mean() > 0.95
 
     def test_offline_only_sample_applies_ensemble_transform(self):
         replay = ReplayBufferEnsemble(
