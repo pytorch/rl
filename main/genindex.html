@@ -1611,6 +1611,8 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.trainers.algorithms.configs.trainers.A2CTrainerConfig.html#torchrl.trainers.algorithms.configs.trainers.A2CTrainerConfig">A2CTrainerConfig (class in torchrl.trainers.algorithms.configs.trainers)</a>
 </li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.QueryBudget.html#torchrl.trainers.reward_feedback.QueryBudget.accrue">accrue() (torchrl.trainers.reward_feedback.QueryBudget method)</a>
+</li>
       <li><a href="reference/generated/torchrl.data.vla.UniformActionTokenizer.html#torchrl.data.vla.UniformActionTokenizer.action_dim">action_dim (torchrl.data.vla.UniformActionTokenizer property)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.AntEnv.html#torchrl.envs.AntEnv.action_key">action_key (torchrl.envs.AntEnv property)</a>
@@ -2308,6 +2310,8 @@ document.write(`
 </li>
       </ul></li>
       <li><a href="reference/generated/torchrl.data.OfflineToOnlineReplayBuffer.html#torchrl.data.OfflineToOnlineReplayBuffer.anneal">anneal() (torchrl.data.OfflineToOnlineReplayBuffer method)</a>
+</li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html#torchrl.trainers.reward_feedback.RewardFeedbackHook.answers">answers (torchrl.trainers.reward_feedback.RewardFeedbackHook property)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.llm.MATHRewardParser.html#torchrl.envs.llm.MATHRewardParser.answers_match">answers_match() (torchrl.envs.llm.MATHRewardParser static method)</a>
 </li>
@@ -4112,6 +4116,8 @@ document.write(`
       <li><a href="reference/generated/torchrl.objectives.llm.CISPOLoss.html#torchrl.objectives.llm.CISPOLoss">CISPOLoss (class in torchrl.objectives.llm)</a>
 </li>
       <li><a href="reference/generated/torchrl.objectives.llm.CISPOLossOutput.html#torchrl.objectives.llm.CISPOLossOutput">CISPOLossOutput (class in torchrl.objectives.llm)</a>
+</li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.ClaimedPositives.html#torchrl.trainers.reward_feedback.ClaimedPositives">ClaimedPositives (class in torchrl.trainers.reward_feedback)</a>
 </li>
       <li><a href="reference/generated/torchrl.data.replay_buffers.LazyMemmapStorage.html#torchrl.data.replay_buffers.LazyMemmapStorage.cleanup">cleanup() (torchrl.data.replay_buffers.LazyMemmapStorage method)</a>
 
@@ -8260,6 +8266,14 @@ document.write(`
 </li>
         <li><a href="reference/generated/torchrl.objectives.WorldModelLoss.html#torchrl.objectives.WorldModelLoss.forward">(torchrl.objectives.WorldModelLoss method)</a>
 </li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.ClaimedPositives.html#torchrl.trainers.reward_feedback.ClaimedPositives.forward">(torchrl.trainers.reward_feedback.ClaimedPositives method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.LabelProvenance.html#torchrl.trainers.reward_feedback.LabelProvenance.forward">(torchrl.trainers.reward_feedback.LabelProvenance method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.OracleAnswerer.html#torchrl.trainers.reward_feedback.OracleAnswerer.forward">(torchrl.trainers.reward_feedback.OracleAnswerer method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.TopConfidence.html#torchrl.trainers.reward_feedback.TopConfidence.forward">(torchrl.trainers.reward_feedback.TopConfidence method)</a>
+</li>
       </ul></li>
       <li><a href="reference/generated/torchrl.objectives.FQLLoss.html#torchrl.objectives.FQLLoss">FQLLoss (class in torchrl.objectives)</a>
 </li>
@@ -11491,6 +11505,8 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.data.datasets.HuggingFaceDatasetAdapter.html#torchrl.data.datasets.HuggingFaceDatasetAdapter">HuggingFaceDatasetAdapter (class in torchrl.data.datasets)</a>
 </li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html#torchrl.trainers.reward_feedback.HumanFeedbackLogger">HumanFeedbackLogger (class in torchrl.trainers.reward_feedback)</a>
+</li>
       <li><a href="reference/generated/torchrl.envs.HumanoidEnv.html#torchrl.envs.HumanoidEnv">HumanoidEnv (class in torchrl.envs)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.transforms.HumanoidMacroAction.html#torchrl.envs.transforms.HumanoidMacroAction">HumanoidMacroAction (class in torchrl.envs.transforms)</a>
@@ -12627,6 +12643,8 @@ document.write(`
 <h2 id="L">L</h2>
 <table style="width: 100%" class="indextable genindextable"><tr>
   <td style="width: 33%; vertical-align: top;"><ul>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.LabelProvenance.html#torchrl.trainers.reward_feedback.LabelProvenance">LabelProvenance (class in torchrl.trainers.reward_feedback)</a>
+</li>
       <li><a href="reference/generated/torchrl.objectives.DreamerV3ActorLoss.html#torchrl.objectives.DreamerV3ActorLoss.lambda_target">lambda_target() (torchrl.objectives.DreamerV3ActorLoss method)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.transforms.LastAction.html#torchrl.envs.transforms.LastAction">LastAction (class in torchrl.envs.transforms)</a>
@@ -15593,10 +15611,10 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.trainers.algorithms.OnPolicyTrainer.html#torchrl.trainers.algorithms.OnPolicyTrainer">OnPolicyTrainer (class in torchrl.trainers.algorithms)</a>
 </li>
-      <li><a href="reference/generated/torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig.html#torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig">OnPolicyTrainerConfig (class in torchrl.trainers.algorithms.configs.trainers)</a>
-</li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
+      <li><a href="reference/generated/torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig.html#torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig">OnPolicyTrainerConfig (class in torchrl.trainers.algorithms.configs.trainers)</a>
+</li>
       <li><a href="reference/generated/torchrl.envs.transforms.RobotMacroAction.html#torchrl.envs.transforms.RobotMacroAction.open_gripper">open_gripper() (torchrl.envs.transforms.RobotMacroAction class method)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.OpenMLEnv.html#torchrl.envs.OpenMLEnv">OpenMLEnv() (in module torchrl.envs)</a>
@@ -15651,6 +15669,8 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.trainers.OptimizerHook.html#torchrl.trainers.OptimizerHook">OptimizerHook (class in torchrl.trainers)</a>
 </li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.OracleAnswerer.html#torchrl.trainers.reward_feedback.OracleAnswerer">OracleAnswerer (class in torchrl.trainers.reward_feedback)</a>
+</li>
       <li><a href="reference/generated/torchrl.modules.OrnsteinUhlenbeckProcessModule.html#torchrl.modules.OrnsteinUhlenbeckProcessModule">OrnsteinUhlenbeckProcessModule (class in torchrl.modules)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.llm.transforms.Tokenizer.html#torchrl.envs.llm.transforms.Tokenizer.out_device">out_device (torchrl.envs.llm.transforms.Tokenizer property)</a>
@@ -15684,19 +15704,13 @@ document.write(`
 </li>
         <li><a href="reference/generated/torchrl.objectives.ACTLoss.html#torchrl.objectives.ACTLoss.out_keys">(torchrl.objectives.ACTLoss property)</a>
 </li>
-        <li><a href="reference/generated/torchrl.objectives.BCLoss.html#torchrl.objectives.BCLoss.out_keys">(torchrl.objectives.BCLoss property)</a>
-</li>
         <li><a href="reference/generated/torchrl.objectives.ClipPPOLoss.html#torchrl.objectives.ClipPPOLoss.out_keys">(torchrl.objectives.ClipPPOLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.CQLLoss.html#torchrl.objectives.CQLLoss.out_keys">(torchrl.objectives.CQLLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.CrossQLoss.html#torchrl.objectives.CrossQLoss.out_keys">(torchrl.objectives.CrossQLoss property)</a>
 </li>
-        <li><a href="reference/generated/torchrl.objectives.DDPGLoss.html#torchrl.objectives.DDPGLoss.out_keys">(torchrl.objectives.DDPGLoss property)</a>
-</li>
         <li><a href="reference/generated/torchrl.objectives.DiffusionBCLoss.html#torchrl.objectives.DiffusionBCLoss.out_keys">(torchrl.objectives.DiffusionBCLoss property)</a>
-</li>
-        <li><a href="reference/generated/torchrl.objectives.DQNLoss.html#torchrl.objectives.DQNLoss.out_keys">(torchrl.objectives.DQNLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.DTLoss.html#torchrl.objectives.DTLoss.out_keys">(torchrl.objectives.DTLoss property)</a>
 </li>
@@ -16587,6 +16601,8 @@ document.write(`
       </ul></li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.QueryBudget.html#torchrl.trainers.reward_feedback.QueryBudget">QueryBudget (class in torchrl.trainers.reward_feedback)</a>
+</li>
       <li><a href="reference/generated/torchrl.objectives.llm.MCAdvantage.html#torchrl.objectives.llm.MCAdvantage.queued_groups">queued_groups (torchrl.objectives.llm.MCAdvantage property)</a>
 
       <ul>
@@ -17069,6 +17085,12 @@ document.write(`
         <li><a href="reference/generated/torchrl.trainers.OptimizerHook.html#torchrl.trainers.OptimizerHook.register">(torchrl.trainers.OptimizerHook method)</a>
 </li>
         <li><a href="reference/generated/torchrl.trainers.ReplayBufferTrainer.html#torchrl.trainers.ReplayBufferTrainer.register">(torchrl.trainers.ReplayBufferTrainer method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html#torchrl.trainers.reward_feedback.HumanFeedbackLogger.register">(torchrl.trainers.reward_feedback.HumanFeedbackLogger method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html#torchrl.trainers.reward_feedback.RewardFeedbackHook.register">(torchrl.trainers.reward_feedback.RewardFeedbackHook method)</a>
+</li>
+        <li><a href="reference/generated/torchrl.trainers.reward_feedback.RewardModelHook.html#torchrl.trainers.reward_feedback.RewardModelHook.register">(torchrl.trainers.reward_feedback.RewardModelHook method)</a>
 </li>
         <li><a href="reference/generated/torchrl.trainers.RewardNormalizer.html#torchrl.trainers.RewardNormalizer.register">(torchrl.trainers.RewardNormalizer method)</a>
 </li>
@@ -19979,6 +20001,8 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.envs.MicroDuckEnv.html#torchrl.envs.MicroDuckEnv.REWARD_PARAMS">REWARD_PARAMS (torchrl.envs.MicroDuckEnv attribute)</a>
 </li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.reward_patch.html#torchrl.trainers.reward_feedback.reward_patch">reward_patch (class in torchrl.trainers.reward_feedback)</a>
+</li>
       <li><a href="reference/generated/torchrl.envs.transforms.RNDTransform.html#torchrl.envs.transforms.RNDTransform.reward_rms">reward_rms (torchrl.envs.transforms.RNDTransform property)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.AntEnv.html#torchrl.envs.AntEnv.reward_spec">reward_spec (torchrl.envs.AntEnv property)</a>
@@ -20118,6 +20142,10 @@ document.write(`
       <li><a href="reference/generated/torchrl.envs.transforms.RewardClipping.html#torchrl.envs.transforms.RewardClipping">RewardClipping (class in torchrl.envs.transforms)</a>
 </li>
       <li><a href="reference/generated/torchrl.trainers.algorithms.configs.transforms.RewardClippingConfig.html#torchrl.trainers.algorithms.configs.transforms.RewardClippingConfig">RewardClippingConfig (class in torchrl.trainers.algorithms.configs.transforms)</a>
+</li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html#torchrl.trainers.reward_feedback.RewardFeedbackHook">RewardFeedbackHook (class in torchrl.trainers.reward_feedback)</a>
+</li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.RewardModelHook.html#torchrl.trainers.reward_feedback.RewardModelHook">RewardModelHook (class in torchrl.trainers.reward_feedback)</a>
 </li>
       <li><a href="reference/generated/torchrl.objectives.llm.RewardModelLoss.html#torchrl.objectives.llm.RewardModelLoss">RewardModelLoss (class in torchrl.objectives.llm)</a>
 </li>
@@ -23862,6 +23890,8 @@ document.write(`
       <li><a href="reference/generated/torchrl.envs.llm.transforms.ToolRegistry.html#torchrl.envs.llm.transforms.ToolRegistry">ToolRegistry (class in torchrl.envs.llm.transforms)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.llm.transforms.ToolService.html#torchrl.envs.llm.transforms.ToolService">ToolService (class in torchrl.envs.llm.transforms)</a>
+</li>
+      <li><a href="reference/generated/torchrl.trainers.reward_feedback.TopConfidence.html#torchrl.trainers.reward_feedback.TopConfidence">TopConfidence (class in torchrl.trainers.reward_feedback)</a>
 </li>
       <li><a href="reference/generated/torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector">TopKRewardSelector (class in torchrl.data.llm)</a>
 </li>

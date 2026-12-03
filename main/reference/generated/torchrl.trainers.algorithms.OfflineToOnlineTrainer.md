@@ -21,8 +21,9 @@ requires environment metadata first. Defaults to `None`.
 - **frame_skip** (*int*) - frames skipped between policy updates. Defaults to one.
 - **optim_steps_per_batch** (*int*) - updates per collected batch. Defaults to one.
 - **loss_module** ([*LossModule*](torchrl.objectives.LossModule.html#torchrl.objectives.LossModule)) - actor-critic objective with an `actor_network`.
-- **replay_buffer** ([*ReplayBuffer*](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer)*or*[*OfflineToOnlineReplayBuffer*](torchrl.data.OfflineToOnlineReplayBuffer.html#torchrl.data.OfflineToOnlineReplayBuffer)) - regular
-replay storage or independently sampled offline and online buffers.
+- **replay_buffer** ([*ReplayBuffer*](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer)*,*[*OfflineToOnlineReplayBuffer*](torchrl.data.OfflineToOnlineReplayBuffer.html#torchrl.data.OfflineToOnlineReplayBuffer)*or*[*ReplayBufferEnsemble*](torchrl.data.ReplayBufferEnsemble.html#torchrl.data.ReplayBufferEnsemble)) - regular replay storage, independently sampled offline and online
+buffers, or an ensemble of an offline and an online member sampled
+in fixed fractions.
 
 Keyword Arguments:
 
@@ -30,6 +31,10 @@ Keyword Arguments:
 decays to 0. Defaults to `total_frames`; pass `<= 0` to keep the
 fraction fixed.
 - **batch_size** (*int**,**optional*) - replay-buffer sampling batch size.
+- **offline_copy_key** (*NestedKey**,**optional*) - boolean entry marking collected
+transitions that are stored in the offline buffer as well, such as
+human interventions. See `OfflineToOnlineReplayBufferHook`.
+Defaults to `None`.
 - **optimization_stepper** (*OptimizationStepper**,**optional*) - runs each update in
 place of `optimizer`, e.g.
 [`SACOptimizationStepper`](torchrl.trainers.algorithms.SACOptimizationStepper.html#torchrl.trainers.algorithms.SACOptimizationStepper).

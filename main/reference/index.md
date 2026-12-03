@@ -278,6 +278,17 @@
 - [DreamerV3UpdateRatioConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig.html)
 - [DreamerV3OptimizationStepper](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html)
 - [DreamerV3OptimizationStepperConfig](generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html)
+- [Revisable rewards](trainers.html#revisable-rewards)
+
+- [LabelProvenance](generated/torchrl.trainers.reward_feedback.LabelProvenance.html)
+- [RewardFeedbackHook](generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html)
+- [RewardModelHook](generated/torchrl.trainers.reward_feedback.RewardModelHook.html)
+- [HumanFeedbackLogger](generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html)
+- [ClaimedPositives](generated/torchrl.trainers.reward_feedback.ClaimedPositives.html)
+- [TopConfidence](generated/torchrl.trainers.reward_feedback.TopConfidence.html)
+- [OracleAnswerer](generated/torchrl.trainers.reward_feedback.OracleAnswerer.html)
+- [QueryBudget](generated/torchrl.trainers.reward_feedback.QueryBudget.html)
+- [reward_patch](generated/torchrl.trainers.reward_feedback.reward_patch.html)
 - [SAC optimization](trainers.html#sac-optimization)
 
 - [SACOptimizationStepper](generated/torchrl.trainers.algorithms.SACOptimizationStepper.html)

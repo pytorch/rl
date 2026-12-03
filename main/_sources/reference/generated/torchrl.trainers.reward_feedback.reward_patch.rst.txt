@@ -1,0 +1,8 @@
+﻿.. currentmodule:: torchrl.trainers.reward_feedback
+
+
+reward_patch
+============
+
+.. autoclass:: reward_patch
+    :members:

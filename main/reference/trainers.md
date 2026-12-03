@@ -93,6 +93,28 @@ example script. See [DreamerV3 in a nutshell](dreamer_v3.html) for the loss and 
 | [`DreamerV3OptimizationStepper`](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html#torchrl.trainers.algorithms.DreamerV3OptimizationStepper)(loss_module, ...) | Execute a complete DreamerV3 forward/backward and optimizer update. |
 | [`DreamerV3OptimizationStepperConfig`](generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html#torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig)([...]) | Hydra configuration for [`DreamerV3OptimizationStepper`](generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html#torchrl.trainers.algorithms.DreamerV3OptimizationStepper). |
 
+## Revisable rewards
+
+Rewards produced by a learned model are stored with their provenance, so they
+can be revised during training: an answerer (a person, or the simulator
+standing in for one) labels transitions chosen by a query rule, the answers are
+written back to every stored copy, and a reward model refit on the answers
+relabels the transitions nobody checked. With
+`OfflineToOnlineReplayBufferHook`
+and `offline_copy_key`, these hooks run HIL-SERL, VICE-RAQ and related
+methods on one [`OfflineToOnlineTrainer`](generated/torchrl.trainers.algorithms.OfflineToOnlineTrainer.html#torchrl.trainers.algorithms.OfflineToOnlineTrainer).
+
+| [`LabelProvenance`](generated/torchrl.trainers.reward_feedback.LabelProvenance.html#torchrl.trainers.reward_feedback.LabelProvenance)(*args, **kwargs) | Record which episode ends must survive later reward corrections. |
+| --- | --- |
+| [`RewardFeedbackHook`](generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html#torchrl.trainers.reward_feedback.RewardFeedbackHook)(replay_buffer, ...[, ...]) | Request success labels for recent transitions and optionally correct replay. |
+| [`RewardModelHook`](generated/torchrl.trainers.reward_feedback.RewardModelHook.html#torchrl.trainers.reward_feedback.RewardModelHook)(classifier, replay_buffer, ...) | Refit a binary success classifier and relabel unchecked replay transitions. |
+| [`HumanFeedbackLogger`](generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html#torchrl.trainers.reward_feedback.HumanFeedbackLogger)(*, control_freq[, ...]) | Log human effort, predicted successes and reward errors on `pre_steps_log`. |
+| [`ClaimedPositives`](generated/torchrl.trainers.reward_feedback.ClaimedPositives.html#torchrl.trainers.reward_feedback.ClaimedPositives)(*args, **kwargs) | Query rule asking about every claimed success, oldest or newest first. |
+| [`TopConfidence`](generated/torchrl.trainers.reward_feedback.TopConfidence.html#torchrl.trainers.reward_feedback.TopConfidence)(*args, **kwargs) | Query rule asking about the states the reward model is most sure are successes. |
+| [`OracleAnswerer`](generated/torchrl.trainers.reward_feedback.OracleAnswerer.html#torchrl.trainers.reward_feedback.OracleAnswerer)(*args, **kwargs) | Answer success questions using a stored ground-truth flag. |
+| [`QueryBudget`](generated/torchrl.trainers.reward_feedback.QueryBudget.html#torchrl.trainers.reward_feedback.QueryBudget)(rate) | Hands out questions at a fixed rate per 1000 collected frames. |
+| [`reward_patch`](generated/torchrl.trainers.reward_feedback.reward_patch.html#torchrl.trainers.reward_feedback.reward_patch)(label, boundary, *[, failure, ...]) | Convert success labels into rewards and episode-end flags. |
+
 ## SAC optimization
 
 Updates the critic on every step and the actor and temperature every few

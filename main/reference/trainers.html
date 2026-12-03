@@ -2295,6 +2295,15 @@ document.write(`
 <li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig.html">DreamerV3UpdateRatioConfig</a></li>
 <li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.algorithms.DreamerV3OptimizationStepper.html">DreamerV3OptimizationStepper</a></li>
 <li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig.html">DreamerV3OptimizationStepperConfig</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.LabelProvenance.html">LabelProvenance</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html">RewardFeedbackHook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.RewardModelHook.html">RewardModelHook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html">HumanFeedbackLogger</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.ClaimedPositives.html">ClaimedPositives</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.TopConfidence.html">TopConfidence</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.OracleAnswerer.html">OracleAnswerer</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.QueryBudget.html">QueryBudget</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.reward_patch.html">reward_patch</a></li>
 <li class="toctree-l2"><a class="reference internal" href="generated/torchrl.trainers.algorithms.SACOptimizationStepper.html">SACOptimizationStepper</a></li>
 </ul>
 </details></li>
@@ -2767,6 +2776,49 @@ example script. See <a class="reference internal" href="dreamer_v3.html"><span c
 </table>
 </div>
 </section>
+<section id="revisable-rewards">
+<h2>Revisable rewards<a class="headerlink" href="#revisable-rewards" title="Link to this heading">#</a></h2>
+<p>Rewards produced by a learned model are stored with their provenance, so they
+can be revised during training: an answerer (a person, or the simulator
+standing in for one) labels transitions chosen by a query rule, the answers are
+written back to every stored copy, and a reward model refit on the answers
+relabels the transitions nobody checked. With
+<code class="xref py py-class docutils literal notranslate"><span class="pre">OfflineToOnlineReplayBufferHook</span></code>
+and <code class="docutils literal notranslate"><span class="pre">offline_copy_key</span></code>, these hooks run HIL-SERL, VICE-RAQ and related
+methods on one <a class="reference internal" href="generated/torchrl.trainers.algorithms.OfflineToOnlineTrainer.html#torchrl.trainers.algorithms.OfflineToOnlineTrainer" title="torchrl.trainers.algorithms.OfflineToOnlineTrainer"><code class="xref py py-class docutils literal notranslate"><span class="pre">OfflineToOnlineTrainer</span></code></a>.</p>
+<div class="pst-scrollable-table-container"><table class="autosummary longtable table autosummary">
+<tbody>
+<tr class="row-odd"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.LabelProvenance.html#torchrl.trainers.reward_feedback.LabelProvenance" title="torchrl.trainers.reward_feedback.LabelProvenance"><code class="xref py py-obj docutils literal notranslate"><span class="pre">LabelProvenance</span></code></a>(*args, **kwargs)</p></td>
+<td><p>Record which episode ends must survive later reward corrections.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.RewardFeedbackHook.html#torchrl.trainers.reward_feedback.RewardFeedbackHook" title="torchrl.trainers.reward_feedback.RewardFeedbackHook"><code class="xref py py-obj docutils literal notranslate"><span class="pre">RewardFeedbackHook</span></code></a>(replay_buffer, ...[, ...])</p></td>
+<td><p>Request success labels for recent transitions and optionally correct replay.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.RewardModelHook.html#torchrl.trainers.reward_feedback.RewardModelHook" title="torchrl.trainers.reward_feedback.RewardModelHook"><code class="xref py py-obj docutils literal notranslate"><span class="pre">RewardModelHook</span></code></a>(classifier, replay_buffer, ...)</p></td>
+<td><p>Refit a binary success classifier and relabel unchecked replay transitions.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.HumanFeedbackLogger.html#torchrl.trainers.reward_feedback.HumanFeedbackLogger" title="torchrl.trainers.reward_feedback.HumanFeedbackLogger"><code class="xref py py-obj docutils literal notranslate"><span class="pre">HumanFeedbackLogger</span></code></a>(*, control_freq[, ...])</p></td>
+<td><p>Log human effort, predicted successes and reward errors on <code class="docutils literal notranslate"><span class="pre">pre_steps_log</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.ClaimedPositives.html#torchrl.trainers.reward_feedback.ClaimedPositives" title="torchrl.trainers.reward_feedback.ClaimedPositives"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ClaimedPositives</span></code></a>(*args, **kwargs)</p></td>
+<td><p>Query rule asking about every claimed success, oldest or newest first.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.TopConfidence.html#torchrl.trainers.reward_feedback.TopConfidence" title="torchrl.trainers.reward_feedback.TopConfidence"><code class="xref py py-obj docutils literal notranslate"><span class="pre">TopConfidence</span></code></a>(*args, **kwargs)</p></td>
+<td><p>Query rule asking about the states the reward model is most sure are successes.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.OracleAnswerer.html#torchrl.trainers.reward_feedback.OracleAnswerer" title="torchrl.trainers.reward_feedback.OracleAnswerer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">OracleAnswerer</span></code></a>(*args, **kwargs)</p></td>
+<td><p>Answer success questions using a stored ground-truth flag.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.QueryBudget.html#torchrl.trainers.reward_feedback.QueryBudget" title="torchrl.trainers.reward_feedback.QueryBudget"><code class="xref py py-obj docutils literal notranslate"><span class="pre">QueryBudget</span></code></a>(rate)</p></td>
+<td><p>Hands out questions at a fixed rate per 1000 collected frames.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="generated/torchrl.trainers.reward_feedback.reward_patch.html#torchrl.trainers.reward_feedback.reward_patch" title="torchrl.trainers.reward_feedback.reward_patch"><code class="xref py py-obj docutils literal notranslate"><span class="pre">reward_patch</span></code></a>(label, boundary, *[, failure, ...])</p></td>
+<td><p>Convert success labels into rewards and episode-end flags.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="sac-optimization">
 <h2>SAC optimization<a class="headerlink" href="#sac-optimization" title="Link to this heading">#</a></h2>
 <p>Updates the critic on every step and the actor and temperature every few
@@ -2903,6 +2955,7 @@ steps, as HIL-SERL does.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-example">Quick Example</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#documentation-sections">Documentation Sections</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dreamerv3-optimization">DreamerV3 optimization</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#revisable-rewards">Revisable rewards</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sac-optimization">SAC optimization</a></li>
 </ul>
   </nav></div>
@@ -3156,7 +3209,7 @@ steps, as HIL-SERL does.</p>
        "headline": "torchrl.trainers package",
        "description": "PyTorch Documentation. Explore PyTorch, an open-source machine learning library that accelerates the path from research prototyping to production deployment.",
        "url": "/reference/trainers.html",
-       "articleBody": "torchrl.trainers package# The trainer package provides utilities to write reusable training scripts. The core idea is to use a trainer that implements a nested loop, where the outer loop runs the data collection steps and the inner loop the optimization steps. Key Features# Modular hook system: Customize training at 18 different points in the loop Checkpointing support: Pass a torchrl.checkpoint.Checkpoint for the unified manifest format. Legacy torch, torchsnapshot, and memmap backends remain readable during the migration window. Algorithm trainers: High-level trainers for PPO, A2C, REINFORCE, SAC, offline-to-online SAC, DQN, DDPG, IQL, CQL, and TD3 with Hydra configuration Builder helpers: Utilities for constructing collectors, losses, and replay buffers Quick Example# from torchrl.trainers import Trainer from torchrl.trainers import UpdateWeights, LogScalar # Create trainer trainer = Trainer( collector=collector, total_frames=1000000, loss_module=loss, optimizer=optimizer, ) # Register hooks UpdateWeights(collector, 10).register(trainer) LogScalar(\"reward\").register(trainer) # Train trainer.train() Documentation Sections# Trainer Basics Trainer and hooks Algorithm-specific trainers Offline and online FQL PPO from an environment Builders Utils Loggers Logger PrefixLogger ProcessLogger RayLogger CSVLogger MLFlowLogger TensorboardLogger TrackioLogger WandbLogger get_logger generate_exp_name Monitoring collectors and replay buffers Recording utils Training Hooks BatchSubSampler ClearCudaCache CountFramesLog EarlyStopping EvaluatorHook LogScalar LRSchedulerHook OptimizerHook LogValidationReward ReplayBufferTrainer RewardNormalizer SelectKeys UpdateWeights TargetNetUpdaterHook UTDRHook ValueEstimatorHook DreamerV3 optimization# The algorithm-specific optimizer is available independently of a trainer or example script. See DreamerV3 in a nutshell for the loss and target-update composition. DreamerV3Optimizer(parameters, *[, lr, agc, ...]) DreamerV3 adaptive gradient clipping, RMS scaling and momentum. DreamerV3OptimizerConfig([lr, agc, ...]) Hydra configuration for DreamerV3Optimizer. DreamerV3UpdateRatio(ratio) Schedule learner updates from a ratio of updates to driver records. DreamerV3UpdateRatioConfig([ratio, _target_]) Hydra configuration for DreamerV3UpdateRatio. DreamerV3OptimizationStepper(loss_module, ...) Execute a complete DreamerV3 forward/backward and optimizer update. DreamerV3OptimizationStepperConfig([...]) Hydra configuration for DreamerV3OptimizationStepper. SAC optimization# Updates the critic on every step and the actor and temperature every few steps, as HIL-SERL does. SACOptimizationStepper(critic_optimizer, ...) Update SAC critics every step and the actor and temperature at a fixed interval.",
+       "articleBody": "torchrl.trainers package# The trainer package provides utilities to write reusable training scripts. The core idea is to use a trainer that implements a nested loop, where the outer loop runs the data collection steps and the inner loop the optimization steps. Key Features# Modular hook system: Customize training at 18 different points in the loop Checkpointing support: Pass a torchrl.checkpoint.Checkpoint for the unified manifest format. Legacy torch, torchsnapshot, and memmap backends remain readable during the migration window. Algorithm trainers: High-level trainers for PPO, A2C, REINFORCE, SAC, offline-to-online SAC, DQN, DDPG, IQL, CQL, and TD3 with Hydra configuration Builder helpers: Utilities for constructing collectors, losses, and replay buffers Quick Example# from torchrl.trainers import Trainer from torchrl.trainers import UpdateWeights, LogScalar # Create trainer trainer = Trainer( collector=collector, total_frames=1000000, loss_module=loss, optimizer=optimizer, ) # Register hooks UpdateWeights(collector, 10).register(trainer) LogScalar(\"reward\").register(trainer) # Train trainer.train() Documentation Sections# Trainer Basics Trainer and hooks Algorithm-specific trainers Offline and online FQL PPO from an environment Builders Utils Loggers Logger PrefixLogger ProcessLogger RayLogger CSVLogger MLFlowLogger TensorboardLogger TrackioLogger WandbLogger get_logger generate_exp_name Monitoring collectors and replay buffers Recording utils Training Hooks BatchSubSampler ClearCudaCache CountFramesLog EarlyStopping EvaluatorHook LogScalar LRSchedulerHook OptimizerHook LogValidationReward ReplayBufferTrainer RewardNormalizer SelectKeys UpdateWeights TargetNetUpdaterHook UTDRHook ValueEstimatorHook DreamerV3 optimization# The algorithm-specific optimizer is available independently of a trainer or example script. See DreamerV3 in a nutshell for the loss and target-update composition. DreamerV3Optimizer(parameters, *[, lr, agc, ...]) DreamerV3 adaptive gradient clipping, RMS scaling and momentum. DreamerV3OptimizerConfig([lr, agc, ...]) Hydra configuration for DreamerV3Optimizer. DreamerV3UpdateRatio(ratio) Schedule learner updates from a ratio of updates to driver records. DreamerV3UpdateRatioConfig([ratio, _target_]) Hydra configuration for DreamerV3UpdateRatio. DreamerV3OptimizationStepper(loss_module, ...) Execute a complete DreamerV3 forward/backward and optimizer update. DreamerV3OptimizationStepperConfig([...]) Hydra configuration for DreamerV3OptimizationStepper. Revisable rewards# Rewards produced by a learned model are stored with their provenance, so they can be revised during training: an answerer (a person, or the simulator standing in for one) labels transitions chosen by a query rule, the answers are written back to every stored copy, and a reward model refit on the answers relabels the transitions nobody checked. With OfflineToOnlineReplayBufferHook and offline_copy_key, these hooks run HIL-SERL, VICE-RAQ and related methods on one OfflineToOnlineTrainer. LabelProvenance(*args, **kwargs) Record which episode ends must survive later reward corrections. RewardFeedbackHook(replay_buffer, ...[, ...]) Request success labels for recent transitions and optionally correct replay. RewardModelHook(classifier, replay_buffer, ...) Refit a binary success classifier and relabel unchecked replay transitions. HumanFeedbackLogger(*, control_freq[, ...]) Log human effort, predicted successes and reward errors on pre_steps_log. ClaimedPositives(*args, **kwargs) Query rule asking about every claimed success, oldest or newest first. TopConfidence(*args, **kwargs) Query rule asking about the states the reward model is most sure are successes. OracleAnswerer(*args, **kwargs) Answer success questions using a stored ground-truth flag. QueryBudget(rate) Hands out questions at a fixed rate per 1000 collected frames. reward_patch(label, boundary, *[, failure, ...]) Convert success labels into rewards and episode-end flags. SAC optimization# Updates the critic on every step and the actor and temperature every few steps, as HIL-SERL does. SACOptimizationStepper(critic_optimizer, ...) Update SAC critics every step and the actor and temperature at a fixed interval.",
        "author": {
          "@type": "Organization",
          "name": "PyTorch Contributors",
