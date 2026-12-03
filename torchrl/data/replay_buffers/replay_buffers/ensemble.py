@@ -113,35 +113,28 @@ class ReplayBufferEnsemble(ReplayBuffer):
             be passed to torchrl.data.replay_buffers.samplers.SamplerEnsemble`
             if the buffer is built explicitly.
         routing_key (NestedKey, optional): key containing a member id for each
-            record. Routed input is flattened, grouped stably by member and
-            written to the corresponding nested replay buffer.
+            record. Records are written to each member in input order.
+            Defaults to ``None``.
         routing_dim (int, optional): batch dimension whose entries correspond
             to ensemble members. The dimension size must equal the number of
-            members. Exclusive with ``routing_key``.
-        routing_mode (str, optional): how the routing key is read. "id"
-            (default) expects one member id per record. "mask" expects a
-            boolean mask with one column per member, and writes each record to
-            every member marked True. HIL-SERL uses this to store intervened
-            steps in both the demo and the online buffer. The mask is not
-            stored. A member that receives only part of a trajectory has gaps
-            in it; if it is sampled in slices, use a SliceSampler with
-            fragmented=True so slices never cross a gap.
-        fractions (sequence of float or torch.Tensor, optional): the share of each batch
-            taken from each member, one value per member, summing to 1. The
-            batch is then flat, one row per record, ordered by member, and
-            each row records its member id and its index in that member.
-            Every batch gets the same counts. An empty member makes sampling
-            fail instead of taking more from the others, and a member with
-            fewer records than its share repeats records. The members' outputs are concatenated, so collate_fn is not used.
-            For the same reason, every member must store the same keys
-            (after its transform); sampling raises a ValueError naming the
-            differing keys otherwise. p and sample_from_all accept members
-            with different keys.
-            With prefetch, a change of fractions applies after the batches
-            already prefetched. Cannot be combined with p, sample_from_all or
-            num_buffer_sampled, including when set after construction.
-            Checkpoints save the current value, None included. See
-            SamplerEnsemble.
+            members. Exclusive with ``routing_key``. Defaults to ``None``.
+        routing_mode (str, optional): ``"id"`` routes each record to one member;
+            ``"mask"`` copies it to every member marked ``True`` in a boolean
+            mask of shape ``[*batch_size, num_members]``. The mask is not stored.
+            For slice sampling of partial trajectories, use
+            ``SliceSampler(fragmented=True)`` to avoid crossing gaps.
+            Defaults to ``"id"``.
+        fractions (sequence of float or torch.Tensor, optional): fixed batch shares,
+            one nonnegative value per member, summing to 1. Returns a flat batch
+            ordered by member, with member ids and local indices. Counts are
+            rounded as described in :class:`~torchrl.data.SamplerEnsemble`.
+            Members with a positive quota must be nonempty; undersized members
+            repeat records. Outputs must have matching keys after member
+            transforms, and are concatenated without ``collate_fn``.
+            Assign a new value to change future batches; prefetched batches
+            retain their original shares. Checkpoints preserve this setting.
+            Exclusive with ``p``, ``sample_from_all`` and ``num_buffer_sampled``.
+            Defaults to ``None`` (sample using the other strategies).
         generator (torch.Generator, optional): a generator to use for sampling.
             Using a dedicated generator for the replay buffer can allow a fine-grained control
             over seeding, for instance keeping the global seed different but the RB seed identical
@@ -513,17 +506,20 @@ class ReplayBufferEnsemble(ReplayBuffer):
     def _write_member(
         self, member_buffer: ReplayBuffer, member_data: TensorDictBase, device
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        member_index = member_buffer.extend(member_data)
-        if isinstance(member_index, tuple):
-            member_index = torch.stack(member_index, -1)
-        else:
-            member_index = torch.as_tensor(member_index, device=device)
-        if member_index.ndim == 0:
-            member_index = member_index.unsqueeze(0)
-        member_index = member_index.to(device)
-        if not self._writer.tracks_generations:
-            return member_index, None
-        generation = member_buffer.writer.generations_of(member_index)
+        # Direct member writers must not overwrite these slots before their
+        # generations have been captured for the routed write's addresses.
+        with member_buffer._replay_lock, member_buffer._write_lock:
+            member_index = member_buffer.extend(member_data)
+            if isinstance(member_index, tuple):
+                member_index = torch.stack(member_index, -1)
+            else:
+                member_index = torch.as_tensor(member_index, device=device)
+            if member_index.ndim == 0:
+                member_index = member_index.unsqueeze(0)
+            member_index = member_index.to(device)
+            if not self._writer.tracks_generations:
+                return member_index, None
+            generation = member_buffer.writer.generations_of(member_index)
         slots = (
             member_index[..., 0] if member_buffer.storage.ndim > 1 else member_index
         ).reshape(-1)

@@ -919,7 +919,9 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         sampled_items = self._counter_value(self._sampled_item_count_value)
         self.shared = shared
         if self.shared:
-            self._write_lock = multiprocessing.Lock()
+            # Ensembles hold this lock across a member write and its metadata
+            # snapshot, while the member write also acquires it.
+            self._write_lock = multiprocessing.RLock()
             self._readiness_condition = multiprocessing.Condition()
             self._sample_call_count_value = multiprocessing.Value("q", sample_calls)
             self._sampled_item_count_value = multiprocessing.Value("q", sampled_items)

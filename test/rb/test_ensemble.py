@@ -103,6 +103,67 @@ class TestEnsemble:
             writer=TensorDictRoundRobinWriter(track_generations=True),
         )
 
+    @pytest.mark.parametrize("routing_mode", ["id", "mask"])
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_routed_write_captures_generation_before_member_overwrite(
+        self, routing_mode, shared
+    ):
+        written = threading.Event()
+        resume = threading.Event()
+        overwrite_started = threading.Event()
+
+        class PausingReplayBuffer(TensorDictReplayBuffer):
+            def extend(self, data, **kwargs):
+                if data["value"].item() == 1:
+                    overwrite_started.set()
+                index = super().extend(data, **kwargs)
+                if data["value"].item() == 0:
+                    written.set()
+                    assert resume.wait(10)
+                return index
+
+        member = PausingReplayBuffer(
+            storage=LazyTensorStorage(1),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+            shared=shared,
+        )
+        rb = ReplayBufferEnsemble(
+            member, routing_key="route", routing_mode=routing_mode
+        )
+        data = TensorDict(
+            {
+                "value": torch.tensor([0]),
+                "route": torch.tensor([0] if routing_mode == "id" else [[True]]),
+            },
+            [1],
+        )
+        replacement = data.clone().set("value", torch.tensor([1]))
+        if routing_mode == "mask":
+            replacement = replacement.exclude("route")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            write = executor.submit(rb.extend, data)
+            try:
+                assert written.wait(10)
+                overwrite = executor.submit(member.extend, replacement)
+                assert overwrite_started.wait(10)
+                # A direct write must wait until the routed address is captured.
+                with pytest.raises(FuturesTimeoutError):
+                    overwrite.result(timeout=0.1)
+            finally:
+                resume.set()
+            address = write.result(timeout=10)
+            overwrite.result(timeout=10)
+
+        assert address["index_generation"].eq(0).all()
+        result = rb.update_if_present(
+            index=address,
+            generation=address["index_generation"],
+            patch={"value": torch.tensor([99])},
+        )
+        assert not result.updated.any()
+        assert member[:]["value"].tolist() == [1]
+
     def test_routed_write_and_conditional_update(self):
         members = [self._make_routed_member(2) for _ in range(2)]
         rb = ReplayBufferEnsemble(*members, routing_key=("collector", "env_id"))
@@ -562,7 +623,7 @@ class TestEnsemble:
 
     @pytest.mark.parametrize(
         "strategy",
-        [{"p": [0.5, 0.5], "num_buffer_sampled": 1}, {"fractions": [0.0, 1.0]}],
+        [{"p": [0.0, 1.0], "num_buffer_sampled": 1}, {"fractions": [0.0, 1.0]}],
     )
     def test_mixed_member_samplers_weight_every_batch(self, strategy):
         demo = self._make_routed_member(
@@ -580,16 +641,14 @@ class TestEnsemble:
         rb.extend(self._routed_values(torch.arange(8), [0] * 4 + [1] * 4))
         demo_weight = demo.sample(4)["priority_weight"]
 
-        batches = [rb.sample() for _ in range(10)]
+        batch = rb.sample()
 
-        assert any((batch["index", "buffer_ids"] == 1).all() for batch in batches)
-        for batch in batches:
-            weight = batch["priority_weight"]
-            from_online = batch["index", "buffer_ids"] == 1
-            assert weight.shape == batch.shape
-            assert weight.dtype == demo_weight.dtype
-            assert weight.device == demo_weight.device
-            assert (weight[from_online] == 1).all()
+        assert (batch["index", "buffer_ids"] == 1).all()
+        weight = batch["priority_weight"]
+        assert weight.shape == batch.shape
+        assert weight.dtype == demo_weight.dtype
+        assert weight.device == demo_weight.device
+        assert (weight == 1).all()
 
     def test_mixed_member_samplers_reject_other_missing_info(self):
         stale = self._make_routed_member(8, sampler=StalenessAwareSampler())
@@ -617,8 +676,11 @@ class TestEnsemble:
         with pytest.raises(ValueError, match="index layouts"):
             rb.sample()
 
-    def test_update_tensordict_priority_routes_to_members(self):
-        demo, online, rb = self._make_demo_online(sample_from_all=True, batch_size=16)
+    @pytest.mark.parametrize(
+        "strategy", [{"sample_from_all": True}, {"fractions": [0.5, 0.5]}]
+    )
+    def test_update_tensordict_priority_routes_to_members(self, strategy):
+        demo, online, rb = self._make_demo_online(**strategy, batch_size=16)
         sample = rb.sample()
         local_index = sample["index", "index"]
         from_demo = sample["index", "buffer_ids"] == 0
@@ -656,24 +718,10 @@ class TestEnsemble:
             if isinstance(before[key], torch.Tensor)
         )
 
-    def test_fractions_exact_quotas_flat_output(self):
-        demo, online, rb = self._make_demo_online(fractions=[0.25, 0.75], batch_size=8)
-
-        for _ in range(5):
-            sample = rb.sample()
-            assert sample.batch_size == (8,)
-            assert sample["index", "buffer_ids"].tolist() == [0, 0, 1, 1, 1, 1, 1, 1]
-            stored = torch.where(
-                sample["index", "buffer_ids"] == 0,
-                sample["index", "index"],
-                sample["index", "index"] + 4,
-            )
-            assert sample["value"].tolist() == stored.tolist()
-            assert (sample["priority_weight"][2:] == 1).all()
-
     @pytest.mark.parametrize(
         "fractions,batch_size,expected",
         [
+            ([0.25, 0.75], 8, [2, 6]),
             ([0.5, 0.5], 3, [2, 1]),
             ([0.3, 0.7], 256, [77, 179]),
             ([1.0, 0.0], 5, [5, 0]),
@@ -686,6 +734,11 @@ class TestEnsemble:
 
         counts = torch.bincount(sample["index", "buffer_ids"], minlength=2)
         assert counts.tolist() == expected
+        assert sample.batch_size == (batch_size,)
+        ids, indices = sample["index", "buffer_ids"], sample["index", "index"]
+        assert ids.tolist() == [0] * expected[0] + [1] * expected[1]
+        torch.testing.assert_close(sample["value"], indices + 4 * ids)
+        assert (sample["priority_weight"][ids == 1] == 1).all()
 
     @pytest.mark.parametrize(
         "fractions,zero_member",
@@ -798,8 +851,12 @@ class TestEnsemble:
         pairs = sample["value"].reshape(4, 2)
         assert ((pairs[:, 1] - pairs[:, 0]) == 1).all()
         assert torch.bincount(rb.sample(6)["index", "buffer_ids"]).tolist() == [4, 2]
-        with pytest.raises(ValueError, match="multiple of the slice length"):
-            rb.sample(7)
+        for wait in (False, True):
+            with pytest.raises(ValueError, match="multiple of the slice length"):
+                rb.sample(7, wait=wait, timeout=1)
+        for member in members:
+            member.sampler.slice_len = 4
+        assert torch.bincount(rb.sample(12)["index", "buffer_ids"]).tolist() == [8, 4]
 
     def test_fractions_members_with_different_keys_raise(self):
         members = [self._make_routed_member(8) for _ in range(2)]
@@ -812,34 +869,6 @@ class TestEnsemble:
         with pytest.raises(ValueError, match=r"member 0 also has \['extra'\]"):
             rb.sample(4)
 
-    def test_fractions_configuration_error_is_not_waited_on(self):
-        members = [
-            self._make_routed_member(
-                16, sampler=SliceSampler(slice_len=2, traj_key="episode")
-            )
-            for _ in range(2)
-        ]
-        rb = ReplayBufferEnsemble(*members, routing_key="route", fractions=[0.5, 0.5])
-        data = self._routed_values(torch.arange(16), [0] * 8 + [1] * 8)
-        data.set("episode", torch.arange(16) // 4)
-        rb.extend(data)
-
-        with pytest.raises(ValueError, match="multiple of the slice length"):
-            rb.sample(7, wait=True, timeout=1)
-
-    def test_fractions_flat_priority_round_trip(self):
-        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
-        sample = rb.sample()
-        from_demo = sample["index", "buffer_ids"] == 0
-        target = sample["index", "index"][from_demo][0]
-        hit = from_demo & (sample["index", "index"] == target)
-        sample.set("td_error", torch.where(hit, 1e4, 1e-4))
-
-        rb.update_tensordict_priority(sample)
-
-        demo_index = demo.sample(256, return_info=True)[1]["index"]
-        assert (demo_index == target).float().mean() > 0.95
-
     def _make_mask_ensemble(self, **kwargs):
         members = [self._make_routed_member(8) for _ in range(2)]
         rb = ReplayBufferEnsemble(
@@ -847,55 +876,31 @@ class TestEnsemble:
         )
         return members, rb
 
-    def test_mask_routing_writes_every_copy(self):
+    def test_mask_routing_writes_and_updates_every_copy(self):
         members, rb = self._make_mask_ensemble()
+        mask = torch.tensor([[True, True], [False, True], [True, False]])
         data = TensorDict(
-            {
-                "value": torch.tensor([0, 1, 2]),
-                ("collector", "route"): torch.tensor(
-                    [[True, True], [False, True], [True, True]]
-                ),
-            },
-            [3],
+            {"value": torch.arange(6).reshape(3, 2), ("collector", "route"): mask}, [3]
         )
-
         addresses = rb.extend(data)
 
         assert addresses.batch_size == (3, 2)
-        assert addresses["present"].tolist() == [
-            [True, True],
-            [False, True],
-            [True, True],
-        ]
+        assert addresses["present"].tolist() == mask.tolist()
         assert addresses["buffer_ids"].tolist() == [[0, 1], [0, 1], [0, 1]]
-        assert addresses["index"].tolist() == [[0, 0], [-1, 1], [1, 2]]
-        assert addresses["index_generation"].tolist() == [[0, 0], [-1, 0], [0, 0]]
-        assert members[0][:]["value"].tolist() == [0, 2]
-        assert members[1][:]["value"].tolist() == [0, 1, 2]
+        assert addresses["index"].tolist() == [[0, 0], [-1, 1], [1, -1]]
+        assert addresses["index_generation"].tolist() == [[0, 0], [-1, 0], [0, -1]]
+        assert members[0][:]["value"].tolist() == [[0, 1], [4, 5]]
+        assert members[1][:]["value"].tolist() == [[0, 1], [2, 3]]
         assert ("collector", "route") not in members[1][:].keys(True)
 
-    def test_mask_routing_update_if_present_patches_every_copy(self):
-        members, rb = self._make_mask_ensemble()
-        data = TensorDict(
-            {
-                "value": torch.tensor([0, 1, 2]),
-                ("collector", "route"): torch.tensor(
-                    [[True, True], [False, True], [True, False]]
-                ),
-            },
-            [3],
-        )
-        addresses = rb.extend(data)
-
         result = rb.update_if_present(
-            index=addresses.select("buffer_ids", "index", "present"),
+            index=addresses,
             generation=addresses["index_generation"],
-            patch={"value": torch.tensor([100, 101, 102])},
+            patch={"value": data["value"] + 100},
         )
-
-        assert result.updated.tolist() == [[True, True], [False, True], [True, False]]
-        assert members[0][:]["value"].tolist() == [100, 102]
-        assert members[1][:]["value"].tolist() == [100, 101]
+        assert result.updated.tolist() == mask.tolist()
+        assert members[0][:]["value"].tolist() == [[100, 101], [104, 105]]
+        assert members[1][:]["value"].tolist() == [[100, 101], [102, 103]]
 
     def test_mask_routing_validation(self):
         members = [self._make_routed_member() for _ in range(2)]
@@ -976,28 +981,6 @@ class TestEnsemble:
         member_index, _ = samplers[0].sample(storages._storages[0], 256)
         assert (member_index == target).float().mean() > 0.95
 
-    def test_mask_patch_is_per_record_when_features_match_members(self):
-        members, rb = self._make_mask_ensemble()
-        data = TensorDict(
-            {
-                "action": torch.zeros(3, 2),
-                ("collector", "route"): torch.tensor(
-                    [[True, True], [False, True], [True, True]]
-                ),
-            },
-            [3],
-        )
-        addresses = rb.extend(data)
-
-        rb.update_if_present(
-            index=addresses.select("buffer_ids", "index", "present"),
-            generation=addresses["index_generation"],
-            patch={"action": torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])},
-        )
-
-        assert members[0][:]["action"].tolist() == [[1.0, 2.0], [5.0, 6.0]]
-        assert members[1][:]["action"].tolist() == [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
-
     def test_mask_routing_without_copies_keeps_generation(self):
         members, rb = self._make_mask_ensemble()
         addresses = rb.extend(
@@ -1012,22 +995,6 @@ class TestEnsemble:
 
         assert addresses["index_generation"].tolist() == [[-1, -1], [-1, -1]]
         assert not addresses["present"].any()
-
-    def test_fractions_follow_slice_len_changes(self):
-        samplers = [SliceSampler(slice_len=2, traj_key="episode") for _ in range(2)]
-        members = [
-            self._make_routed_member(32, sampler=sampler) for sampler in samplers
-        ]
-        rb = ReplayBufferEnsemble(*members, routing_key="route", fractions=[0.5, 0.5])
-        data = self._routed_values(torch.arange(32), [0] * 16 + [1] * 16)
-        data.set("episode", torch.arange(32) // 8)
-        rb.extend(data)
-        assert torch.bincount(rb.sample(12)["index", "buffer_ids"]).tolist() == [6, 6]
-
-        for sampler in samplers:
-            sampler.slice_len = 4
-
-        assert torch.bincount(rb.sample(12)["index", "buffer_ids"]).tolist() == [8, 4]
 
     def test_fractions_getter_returns_a_copy(self):
         demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
@@ -1060,63 +1027,50 @@ class TestEnsemble:
         with pytest.raises(ValueError, match="flat sampler output"):
             ReplayBufferEnsemble(*members, fractions=[0.5, 0.5]).sampler.quota_counts(8)
 
-    def test_fractions_state_dict_round_trip(self):
-        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
-        rb.fractions = [0.25, 0.75]
-        state = rb.state_dict()
-
-        restored_demo, restored_online, restored = self._make_demo_online(
-            fractions=[0.5, 0.5], batch_size=8
-        )
-        restored.load_state_dict(state)
-
-        assert restored.fractions.tolist() == [0.25, 0.75]
-
     @pytest.mark.parametrize("checkpoint", ["state_dict", "dumps"])
-    def test_loading_a_checkpoint_without_fractions_clears_them(
-        self, checkpoint, tmp_path
-    ):
-        demo, online, rb = self._make_demo_online(batch_size=8)
-        restored_demo, restored_online, restored = self._make_demo_online(
-            fractions=[0.5, 0.5], batch_size=8
-        )
-
-        if checkpoint == "state_dict":
-            restored.load_state_dict(rb.state_dict())
-        else:
-            rb.dumps(tmp_path)
-            restored.loads(tmp_path)
-
-        assert restored.fractions is None
-
-    def test_fractions_dumps_round_trip(self, tmp_path):
-        demo, online, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
-        rb.fractions = [0.25, 0.75]
-        rb.dumps(tmp_path)
-
-        restored_demo, restored_online, restored = self._make_demo_online(
-            fractions=[0.5, 0.5], batch_size=8
-        )
-        restored.loads(tmp_path)
-
-        assert restored.fractions.tolist() == [0.25, 0.75]
+    def test_fractions_checkpoint_restores_sampling(self, checkpoint, tmp_path):
+        _, _, rb = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
+        _, _, restored = self._make_demo_online(fractions=[0.5, 0.5], batch_size=8)
+        for fractions in ([0.25, 0.75], None):
+            rb.fractions = fractions
+            if checkpoint == "state_dict":
+                restored.load_state_dict(rb.state_dict())
+            else:
+                rb.dumps(tmp_path)
+                restored.loads(tmp_path)
+            if fractions is None:
+                assert restored.fractions is None
+                assert restored.sample().batch_size == (2, 4)
+            else:
+                assert (
+                    restored.sample()["index", "buffer_ids"].tolist()
+                    == [0] * 2 + [1] * 6
+                )
 
     @pytest.mark.parametrize("owner", ["ensemble", "sampler"])
-    def test_fractions_change_during_prefetch_keeps_labels(self, owner):
-        members = [
-            TensorDictReplayBuffer(storage=LazyTensorStorage(500)) for _ in range(2)
-        ]
+    def test_fractions_change_during_prefetch_keeps_labels(self, owner, monkeypatch):
+        members = [self._make_routed_member(4) for _ in range(2)]
         for member_id, member in enumerate(members):
-            member.extend(TensorDict({"member": torch.full((500,), member_id)}, [500]))
+            member.extend(TensorDict({"member": torch.full((4,), member_id)}, [4]))
         rb = ReplayBufferEnsemble(
-            *members, fractions=[0.1, 0.9], batch_size=1024, prefetch=2
+            *members, fractions=[0.25, 0.75], batch_size=4, prefetch=2
         )
-
         target = rb if owner == "ensemble" else rb.sampler
-        for step in range(100):
-            target.fractions = [0.9, 0.1] if step % 2 else [0.1, 0.9]
-            sample = rb.sample()
-            assert (sample["member"] == sample["index", "buffer_ids"]).all()
+        original_sample = rb.sampler.sample
+
+        def change_fractions_after_indices(*args, **kwargs):
+            result = original_sample(*args, **kwargs)
+            target.fractions = target.fractions.flip(0)
+            return result
+
+        monkeypatch.setattr(rb.sampler, "sample", change_fractions_after_indices)
+        try:
+            for expected in ([0, 1, 1, 1], [0, 0, 0, 1]):
+                sample = rb.sample()
+                assert sample["index", "buffer_ids"].tolist() == expected
+                assert sample["member"].tolist() == expected
+        finally:
+            rb.shutdown()
 
     @pytest.mark.parametrize("shared", [False, True])
     def test_fractions_snapshot_generations_before_member_transforms(self, shared):

@@ -43,16 +43,16 @@ class SamplerEnsemble(Sampler):
             if ``sample_from_all=True``, this has no effect, as it defaults to the
             number of buffers. If ``sample_from_all=False``, buffers will be
             sampled according to the probabilities ``p``.
-        fractions (sequence of float or torch.Tensor, optional): the share of each batch
-            taken from each member, one value per member, summing to 1. Every
-            batch gets the same counts, rounded so they add up to the batch
-            size. The sampled index is flat and ordered by member. With slice
-            samplers the counts are in slices, so the batch size must be a
-            multiple of the slice length. An empty member makes sampling
-            fail instead of taking more from the others, and a member with
-            fewer records than its share repeats records, even with a
-            without-replacement sampler. Cannot be combined with p, sample_from_all or num_buffer_sampled.
-            Can be changed between batches. Defaults to None.
+        fractions (sequence of float or torch.Tensor, optional): fixed batch shares,
+            one nonnegative value per member, summing to 1. Counts use largest
+            remainder rounding: floor each share, then assign remaining records
+            by descending fractional remainder, breaking ties by member order.
+            Indices are flat and ordered by member. Slice samplers allocate whole
+            slices and require a batch size divisible by their common slice length.
+            Positive quotas require nonempty members. Undersized members repeat
+            records, including with without-replacement sampling. Assign a new
+            value to change the shares. Exclusive with ``p``, ``sample_from_all``
+            and ``num_buffer_sampled``. Defaults to ``None``.
 
     .. warning::
       The indices provided in the info dictionary are placed in a :class:`~tensordict.TensorDict` with
