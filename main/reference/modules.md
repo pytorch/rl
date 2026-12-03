@@ -49,6 +49,7 @@ actor = ProbabilisticActor(
 - [AdditiveGaussianModule](generated/torchrl.modules.AdditiveGaussianModule.html)
 - [ConsistentDropoutModule](generated/torchrl.modules.ConsistentDropoutModule.html)
 - [EGreedyModule](generated/torchrl.modules.EGreedyModule.html)
+- [InterventionModule](generated/torchrl.modules.InterventionModule.html)
 - [NoisyLazyLinear](generated/torchrl.modules.NoisyLazyLinear.html)
 - [NoisyLinear](generated/torchrl.modules.NoisyLinear.html)
 - [OrnsteinUhlenbeckProcessModule](generated/torchrl.modules.OrnsteinUhlenbeckProcessModule.html)

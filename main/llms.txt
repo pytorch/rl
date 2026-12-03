@@ -462,6 +462,7 @@
 - [GRUModule](reference/generated/torchrl.modules.GRUModule.md)
 - [IdentityValueTransform](reference/generated/torchrl.modules.IdentityValueTransform.md)
 - [IndependentNormal](reference/generated/torchrl.modules.IndependentNormal.md)
+- [InterventionModule](reference/generated/torchrl.modules.InterventionModule.md)
 - [LSTMModule](reference/generated/torchrl.modules.LSTMModule.md)
 - [LowLevelController](reference/generated/torchrl.modules.LowLevelController.md)
 - [MLP](reference/generated/torchrl.modules.MLP.md)

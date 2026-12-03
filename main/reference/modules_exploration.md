@@ -12,6 +12,7 @@ the `pre_optim_steps` hook when `cfg.noisy` is set.
 | --- | --- |
 | [`ConsistentDropoutModule`](generated/torchrl.modules.ConsistentDropoutModule.html#torchrl.modules.ConsistentDropoutModule)(*args, **kwargs) | A TensorDictModule wrapper for `ConsistentDropout`. |
 | [`EGreedyModule`](generated/torchrl.modules.EGreedyModule.html#torchrl.modules.EGreedyModule)(*args, **kwargs) | Epsilon-Greedy exploration module. |
+| [`InterventionModule`](generated/torchrl.modules.InterventionModule.html#torchrl.modules.InterventionModule)(*args, **kwargs) | Lets a person or a script take over from the policy, as in HIL-SERL. |
 | [`NoisyLazyLinear`](generated/torchrl.modules.NoisyLazyLinear.html#torchrl.modules.NoisyLazyLinear)(out_features[, bias, ...]) | Noisy Lazy Linear Layer. |
 | [`NoisyLinear`](generated/torchrl.modules.NoisyLinear.html#torchrl.modules.NoisyLinear)(in_features, out_features[, ...]) | Noisy Linear Layer. |
 | [`OrnsteinUhlenbeckProcessModule`](generated/torchrl.modules.OrnsteinUhlenbeckProcessModule.html#torchrl.modules.OrnsteinUhlenbeckProcessModule)(*args, **kwargs) | Ornstein-Uhlenbeck exploration policy module. |
