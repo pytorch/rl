@@ -119,43 +119,38 @@ def reward_patch(
     failure: torch.Tensor | None = None,
     reward_key: NestedKey = REWARD_KEY,
 ) -> dict[NestedKey, torch.Tensor]:
-    """Build reward and episode-end updates from success labels.
+    """Convert success labels into rewards and episode-end flags.
 
-    Successes and recorded failure terminations remain terminal. Other original
-    episode boundaries become truncations, allowing the critic to bootstrap
-    when a claimed success is corrected to failure.
+    Rewards are 1 for success and 0 otherwise. Successes and recorded failures
+    terminate; other recorded episode ends truncate, allowing bootstrapping.
 
     Args:
         label (torch.Tensor): boolean success label, one per transition.
-        boundary (torch.Tensor): boolean, whether the transition ended its
-            episode when it was collected.
+        boundary (torch.Tensor): boolean original episode-end flags, one per transition.
 
     Keyword Args:
-        failure (torch.Tensor, optional): boolean, whether the transition was a
-            failure termination when it was collected, as recorded by
-            :class:`LabelProvenance`. Defaults to ``None`` (no failure
-            terminations).
-        reward_key (NestedKey, optional): reward entry to write. The episode-end
-            entries are written next to it, replacing its last element with
-            ``"done"``, ``"terminated"`` and ``"truncated"``. Defaults to
-            ``("next", "reward")``.
+        failure (torch.Tensor, optional): boolean failure terminations recorded by
+            :class:`LabelProvenance`. Defaults to ``None`` (all false).
+        reward_key (NestedKey, optional): output reward key. Defaults to
+            ``("next", "reward")``; ``done``, ``terminated`` and ``truncated``
+            share its parent key.
 
     Returns:
-        A mapping from ``reward_key`` and the three episode-end entries next to
-        it to tensors of shape ``[N, 1]``.
+        dict[NestedKey, torch.Tensor]: reward and episode-end updates, each of
+        shape ``[N, 1]``.
 
     Examples:
         >>> import torch
         >>> from torchrl.trainers.reward_feedback import reward_patch
         >>> patch = reward_patch(
-        ...     label=torch.tensor([True, False, False, False]),
-        ...     boundary=torch.tensor([True, True, True, False]),
-        ...     failure=torch.tensor([False, False, True, False]),
+        ...     label=torch.tensor([False, False]),
+        ...     boundary=torch.tensor([True, True]),
+        ...     failure=torch.tensor([False, True]),
         ... )
         >>> patch["next", "terminated"].squeeze(-1)
-        tensor([ True, False,  True, False])
+        tensor([False,  True])
         >>> patch["next", "truncated"].squeeze(-1)
-        tensor([False,  True, False, False])
+        tensor([ True, False])
     """
     label = label.reshape(-1, 1).bool()
     boundary = boundary.reshape(-1, 1).bool().to(label.device)
@@ -175,38 +170,36 @@ def reward_patch(
 
 
 class LabelProvenance(TensorDictModuleBase):
-    """Record the metadata needed to revise binary success rewards.
+    """Record which episode ends must survive later reward corrections.
 
-    Writes entries under ``"label"``: ``"checked"`` (initially false), ``"version"``
-    (model version), ``"boundary"`` (original episode end) and ``"failure"``
-    (termination without positive reward). Relabelling preserves failure terminations.
-    :class:`RewardModelHook` increments the version after each refit.
+    Adds ``label/boundary`` (original episode end), ``label/failure`` (termination
+    without positive reward), ``label/checked`` (false), and ``label/version``
+    (current model version). :class:`RewardModelHook` advances the version after refits.
 
-    Episode-end keys are siblings of ``reward_key``; missing ``terminated`` is
-    inferred as ``done & ~truncated``. Apply this module to offline data too,
-    so replay schema alignment retains these keys for write-back and relabelling.
+    Apply once to offline and collected transitions before storing them. Episode-end
+    keys share the reward's parent; missing ``terminated`` uses ``done & ~truncated``,
+    and missing ``truncated`` defaults to false.
 
     Keyword Args:
         version (int, optional): starting reward model version. Defaults to ``0``.
-        reward_key (NestedKey, optional): reward entry, a positive value meaning
-            a claimed success. Defaults to ``("next", "reward")``.
+        reward_key (NestedKey, optional): reward key; positive values indicate
+            predicted success. Defaults to ``("next", "reward")``.
 
     Examples:
         >>> import torch
         >>> from tensordict import TensorDict
         >>> from torchrl.trainers.reward_feedback import LabelProvenance
         >>> td = TensorDict(
-        ...     {("next", "reward"): torch.tensor([[0.0], [1.0], [0.0], [0.0]]),
-        ...      ("next", "done"): torch.tensor([[False], [True], [True], [True]]),
-        ...      ("next", "terminated"): torch.tensor([[False], [True], [False], [True]]),
-        ...      ("next", "truncated"): torch.tensor([[False], [False], [True], [False]])},
-        ...     [4],
+        ...     {("next", "reward"): torch.tensor([[1.0], [0.0]]),
+        ...      ("next", "done"): torch.tensor([[True], [True]]),
+        ...      ("next", "terminated"): torch.tensor([[True], [True]])},
+        ...     [2],
         ... )
         >>> td = LabelProvenance()(td)
         >>> td["label", "boundary"].squeeze(-1)
-        tensor([False,  True,  True,  True])
+        tensor([True, True])
         >>> td["label", "failure"].squeeze(-1)
-        tensor([False, False, False,  True])
+        tensor([False,  True])
     """
 
     out_keys = [CHECKED_KEY, VERSION_KEY, BOUNDARY_KEY, FAILURE_KEY]
@@ -358,26 +351,25 @@ class QueryBudget:
 
 
 class RewardFeedbackHook(TrainerHookBase):
-    """Query recent success labels and optionally correct every stored copy.
+    """Request success labels for recent transitions and optionally correct replay.
 
-    Register after the replay hook on ``pre_epoch``. Candidates come from the
-    last ``window`` collected batches and are refreshed from storage before
-    scoring. Checked or overwritten candidates and offline demos are excluded.
-    The budget selects the highest positive scores; answers are retained for
-    :class:`RewardModelHook`.
+    Register after the replay hook on ``pre_epoch``. Selects the highest positive
+    scores from the last ``window`` batches, skipping checked or overwritten
+    transitions. Stored rewards are refreshed before scoring; offline demos are
+    never queried. Answers are available to :class:`RewardModelHook`.
 
-    Write-back applies :func:`reward_patch` and marks surviving copies checked,
-    protecting them from model relabelling. It requires :class:`LabelProvenance`
-    on both offline and collected data. Review-only mode records answers without
-    changing replay. ``feedback/corrected`` counts disagreements in either mode.
+    With ``write_back=True``, :func:`reward_patch` corrects each surviving copy
+    and marks it checked, protecting it from model relabelling. Apply
+    :class:`LabelProvenance` before storing offline and collected data.
+    ``write_back=False`` only records answers; ``feedback/corrected`` counts
+    label disagreements in either mode.
 
     Args:
         replay_buffer (ReplayBufferEnsemble): buffer the transitions were
             written to. Requires ``routing_mode="mask"`` and member writers
             with ``track_generations=True``.
         query_rule (TensorDictModuleBase): writes a ``"score"`` per candidate;
-            candidates scored zero are never asked about. It may read ``"age"``,
-            the number of batches since the candidate was collected.
+            only positive scores are eligible. May read ``"age"`` in batches.
         answerer (TensorDictModuleBase): writes a boolean ``("label", "answer")``
             per question.
 
@@ -628,22 +620,21 @@ class RewardFeedbackHook(TrainerHookBase):
 class RewardModelHook(TrainerHookBase):
     """Refit a binary success classifier and relabel unchecked replay transitions.
 
-    Trains on ``labelled`` data, feedback answers and optional assumed negatives.
-    Each refit updates the classifier in place, increments the provenance version
-    and relabels unchecked online rows with :func:`reward_patch`. Overwrites and
-    answers received during inference are protected.
+    Trains on labelled data, feedback answers and optional assumed negatives.
+    Each refit updates the classifier and provenance version, then applies
+    :func:`reward_patch` to unchecked online transitions. Overwritten or newly
+    checked transitions are skipped during write-back.
 
-    Offline rewards change only with ``relabel_offline=True``; mark trusted demos
-    checked to preserve them in that mode. Human feedback can correct every copy.
-    Refit inputs are on CPU and relabelling inputs on the storage device; the
-    classifier must move inputs if needed. Losses use the output device.
+    Offline rewards are preserved unless ``relabel_offline=True``; checked demos
+    are always preserved. Training inputs arrive on CPU, relabelling inputs on
+    the storage device. The classifier must handle any required device transfer.
 
     Args:
         classifier (nn.Module): maps an observation to ``(probability,
             prediction)`` and exposes ``logits(observation)`` for training.
         replay_buffer (ReplayBufferEnsemble): buffer whose online member, the
             last one, is relabelled, with generation-tracking writers.
-        provenance (LabelProvenance): version stamp raised after each refit.
+        provenance (LabelProvenance): module whose version advances after each refit.
 
     Keyword Args:
         feedback (RewardFeedbackHook, optional): source of answers. Defaults to
@@ -653,7 +644,7 @@ class RewardModelHook(TrainerHookBase):
         refit_every (int, optional): collected batches between refits.
             Defaults to ``10``.
         steps (int, optional): gradient steps per refit. Defaults to ``200``.
-        lr (float, optional): learning rate of the refit. Defaults to ``3e-4``.
+        lr (float, optional): refit learning rate. Defaults to ``3e-4``.
         batch_size (int, optional): refit batch size. Defaults to ``256``.
         assumed_negatives (int, optional): unchecked online transitions added as
             failures to each refit. Defaults to ``0``.
@@ -661,8 +652,7 @@ class RewardModelHook(TrainerHookBase):
             reads. Defaults to ``("next", "observation")``.
         prob_key (NestedKey, optional): stored success probability, rewritten on
             relabelling. Defaults to ``("next", "success_prob")``.
-        seed (int, optional): seed of the refit's minibatch sampling. Defaults
-            to ``0``.
+        seed (int, optional): refit sampling seed. Defaults to ``0``.
         relabel_offline (bool, optional): whether the unchecked rows of the
             offline members are relabelled as well. Defaults to ``False``.
         reward_key (NestedKey, optional): relabelled reward. Sibling episode-end
@@ -880,21 +870,20 @@ class RewardModelHook(TrainerHookBase):
 
 
 class HumanFeedbackLogger(TrainerHookBase):
-    """Log intervention cost, success predictions and reward-label errors.
+    """Log human effort, predicted successes and reward errors on ``pre_steps_log``.
 
-    Runs on ``pre_steps_log``. ``human/intervention_rate`` averages the last
-    ``window`` batches; ``human/seconds`` includes intervention time and answers.
-    ``reward/claims`` counts positive rewards. With ``oracle_key``, also reports
-    false claims, missed successes and false claims divided by true failures.
-    Replay audits report ``replay/label_error_<member>`` (disagreement rate) and
-    ``replay/false_positive_rows_<member>`` (count).
+    Reports intervention rate over recent frames and cumulative human time
+    (intervention frames / control frequency + questions * query seconds).
+    With ``oracle_key``, also counts false claims and missed successes;
+    ``reward/false_claim_rate`` is false claims divided by true failures.
 
-    At episode ends, logs mean ``train/episode_success`` and the fraction with
-    positive episode reward as ``train/predicted_success``, when those entries
-    exist. Attached feedback and reward-model hooks contribute their metrics.
+    Replay audits report each member's label-error rate and false-positive count.
+    Episode-end entries, when present, supply ``train/episode_success`` and
+    ``train/predicted_success`` (fraction with positive episode reward).
+    Attached feedback and reward-model hooks contribute their metrics.
 
     Keyword Args:
-        control_freq (float): control steps per second, to turn steps into seconds.
+        control_freq (float): control steps per second.
         intervention_key (NestedKey, optional): boolean intervention flag. A
             batch without it counts as not intervened. Defaults to
             ``"intervention"``.
@@ -905,9 +894,9 @@ class HumanFeedbackLogger(TrainerHookBase):
         member_names (sequence of str, optional): log-key suffixes paired with
             members in order. Supply one unique name per member. Defaults to
             ``("offline", "online")``.
-        feedback (RewardFeedbackHook, optional): source of question counts.
+        feedback (RewardFeedbackHook, optional): source of question counts and metrics.
             Defaults to ``None``.
-        reward_model (RewardModelHook, optional): source of refit counts.
+        reward_model (RewardModelHook, optional): source of refit metrics.
             Defaults to ``None``.
         query_seconds (float, optional): human seconds per answer. Defaults to ``3.0``.
         window (int, optional): batches averaged for the intervention rate.

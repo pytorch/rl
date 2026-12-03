@@ -4592,37 +4592,6 @@ class TestRewardFeedback:
             rule(data)["score"], torch.tensor(expected), atol=2e-6, rtol=0
         )
 
-    def test_reward_model_relabels_only_unchecked_transitions(self):
-        replay = _feedback_ensemble()
-        batch = _write(
-            replay, _feedback_batch([1, 0, 0, 0, 0], [0, 0, 0, 1, 1]), [False] * 5
-        )
-        feedback = RewardFeedbackHook(
-            replay, ClaimedPositives(), OracleAnswerer(), rate=200.0
-        )
-        provenance = LabelProvenance()
-        model = RewardModelHook(
-            _ThresholdClassifier(),
-            replay,
-            provenance,
-            feedback=feedback,
-            refit_every=1,
-            steps=0,
-        )
-        model(feedback(batch))
-        online = replay[1]
-        assert _stored(online, ("label", "checked")) == [
-            True,
-            False,
-            False,
-            False,
-            False,
-        ]
-        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0, 1.0, 1.0]
-        assert _stored(online, ("label", "version")) == [0, 1, 1, 1, 1]
-        assert provenance.version == 1
-        assert model.relabelled == 2
-
     def test_reward_model_skips_records_overwritten_during_inference(self):
         replay = _feedback_ensemble(capacity=2)
         observation = torch.full((2, 1), 4.0)
@@ -4837,16 +4806,10 @@ class TestRewardFeedback:
             )(stored)
 
     def test_feedback_rejects_buffers_without_write_addresses(self):
-        members = [
-            TensorDictReplayBuffer(
-                storage=LazyTensorStorage(4),
-                writer=TensorDictRoundRobinWriter(track_generations=True),
-            )
-            for _ in range(2)
-        ]
+        replay = _feedback_ensemble()
         with pytest.raises(ValueError, match="routing_mode='mask'"):
             RewardFeedbackHook(
-                ReplayBufferEnsemble(*members, routing_key="route"),
+                ReplayBufferEnsemble(replay[0], replay[1], routing_key="route"),
                 ClaimedPositives(),
                 OracleAnswerer(),
                 rate=1.0,
@@ -4909,6 +4872,10 @@ class TestRewardFeedback:
         assert feedback.questions == 2
         assert feedback.false_positives == 1
         assert _stored(online, key) == [0.0, 1.0, 1.0]
+        assert _stored(online, ("label", "checked")) == [True, False, True]
+        assert _stored(online, ("label", "version")) == [0, 1, 0]
+        assert provenance.version == 1
+        assert model.relabelled == 1
         assert _stored(online, ("next", "task", "terminated")) == [False, True, True]
         assert _stored(online, ("next", "task", "truncated")) == [True, False, False]
         assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0]

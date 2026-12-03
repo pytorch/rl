@@ -90,7 +90,7 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
         ensemble = isinstance(replay_buffer, ReplayBufferEnsemble)
         if ensemble and len(replay_buffer._rbs) != 2:
             raise ValueError(
-                "An ensemble replay buffer must hold an offline and an online member, "
+                "Expected two ensemble members: offline, then online; "
                 f"got {len(replay_buffer._rbs)} members."
             )
         if offline_copy_key is not None:
@@ -236,10 +236,8 @@ class OfflineToOnlineReplayBufferHook(TrainerHookBase):
         else:
             if len(offline) != state["base"]:
                 raise ValueError(
-                    f"The checkpoint holds {state['count']} transitions copied to "
-                    f"the offline buffer after its first {state['base']} rows, but "
-                    f"the offline buffer holds {len(offline)} rows. Load it into an "
-                    "offline buffer holding only the offline dataset."
+                    f"Expected the original offline dataset ({state['base']} rows), "
+                    f"got {len(offline)} rows. Restore it before loading offline copies."
                 )
             offline.extend(TensorDict(state["rows"], batch_size=[state["count"]]))
         self._copy_base = state["base"]
