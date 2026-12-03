@@ -101,6 +101,9 @@ TensorDict. The Newton Warp renderer runs without Isaac Sim:
         renderer_backend="newton_warp",
         width=320,
         height=240,
+        pos=(-7.0, 0.0, 3.0),
+        rot=(0.9945, 0.0, 0.1045, 0.0),
+        quaternion_order="wxyz",
     )
     with launch_simulation(env_cfg, args_cli):
         env = IsaacLabWrapper(gym.make("Isaac-Ant", cfg=env_cfg), from_tiled_camera=True)
@@ -111,9 +114,43 @@ Without ``renderer_backend``, the camera uses Isaac Lab's default RTX
 renderer, for which ``launch_simulation`` starts Isaac Sim and enables cameras
 itself; this requires an Isaac Sim installation.
 
-The camera ``rot`` offset is a quaternion in the convention of the installed
-Isaac Lab: ``(x, y, z, w)`` on 3.x, ``(w, x, y, z)`` on 2.x. The default view,
-behind the robot and pitched down, is converted to the right convention.
+Camera compatibility with Isaac Lab 3
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When ``rot`` is omitted, ``add_tiled_camera_config`` selects the same physical
+camera orientation on Isaac Lab 2.x and 3.x, converting the default offset to
+the simulator's quaternion convention. Explicit ``rot`` values retain their
+existing pass-through behavior: by default they must use the installed Isaac
+Lab's native order (WXYZ on 2.x, XYZW on 3.x). To make a supplied rotation
+portable across versions, specify its order explicitly:
+
+.. code-block:: python
+
+    cfg = IsaacLabWrapper.add_tiled_camera_config(
+        env_cfg,
+        rot=(0.0, 0.1045, 0.0, 0.9945),
+        quaternion_order="xyzw",
+    )
+
+The ``quaternion_order`` argument is independent of the camera coordinate-frame
+``convention`` (``"world"``, ``"ros"``, or ``"opengl"``). Only the sensor offset
+is converted; custom task observations and scene states retain their own
+quaternion conventions. Existing explicit native rotations need no changes.
+When migrating a hard-coded 2.x rotation to 3.x, specify
+``quaternion_order="wxyz"`` to retain its physical orientation.
+
+On Isaac Lab 3, the helper uses ``CameraCfg``, which incorporates tiled rendering,
+instead of the deprecated ``TiledCameraCfg``. Camera ``ProxyArray`` outputs are
+read through their cached ``.torch`` views before inferring specs or converting
+pixels. Isaac Lab 2.x tensor outputs remain supported. ``pixels_dtype=None``
+preserves the sensor's Torch dtype, and ``pixels_channels=None`` preserves all
+output channels, including alpha when present. Explicit dtype conversion or
+device transfer may still allocate a new tensor.
+
+For Isaac Lab 3, use camera observations for pixel-based policies. The legacy
+``from_pixels=True`` path relies on ``render_mode="rgb_array"`` returning an
+image, which Isaac Lab 3 no longer supplies. Video recording is configured
+separately in Isaac Lab and does not replace policy observations.
 
 Cluster rendering dependencies
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
