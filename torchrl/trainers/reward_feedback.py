@@ -817,6 +817,10 @@ class RewardModelHook(TrainerHookBase):
     def _refit(self, observation: torch.Tensor, label: torch.Tensor) -> float:
         label = label.float().reshape(-1)
         pos_weight = (1 - label).sum() / label.sum().clamp_min(1)
+        # With only positives, use ordinary BCE rather than zeroing the objective.
+        pos_weight = torch.where(
+            pos_weight > 0, pos_weight, torch.ones_like(pos_weight)
+        )
         optimizer = torch.optim.Adam(self.classifier.parameters(), lr=self.lr)
         loss = torch.zeros(())
         with torch.enable_grad():
@@ -889,7 +893,13 @@ class RewardModelHook(TrainerHookBase):
             (len(rows), 1), self.provenance.version, device=rows.device
         )
         result = member.update_if_present(
-            index=rows, generation=generation[open_rows], patch=patch
+            index=rows,
+            generation=generation[open_rows],
+            patch=patch,
+            # False can replace False but not True: check eligibility atomically
+            # with the reward patch, preserving answers received during inference.
+            version_key=CHECKED_KEY,
+            version=False,
         )
         return int((changed[open_rows] & result.updated.to(changed.device)).sum())
 

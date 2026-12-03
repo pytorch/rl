@@ -4625,6 +4625,77 @@ class TestRewardFeedback:
         assert _stored(online, ("next", "success_prob"))[0] == 0.0
         assert model.relabelled == 1
 
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_reward_model_preserves_answers_received_during_inference(self, shared):
+        replay = _feedback_ensemble()
+        for member_id in range(2):
+            replay[member_id].share(shared)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0], [0, 1], observation=observation),
+            [True, False],
+        )
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def answer_during_inference(module, inputs):
+                executor.submit(feedback, batch).result(timeout=10)
+                assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0]
+
+            handle = classifier.register_forward_pre_hook(answer_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 1.0]
+        assert _stored(replay[1], ("next", "terminated")) == [False, True]
+        assert _stored(replay[1], ("label", "checked")) == [True, False]
+        assert _stored(replay[1], ("label", "version")) == [0, 1]
+        assert _stored(replay[0], ("next", "reward")) == [0.0]
+        assert model.relabelled == 1
+
+    @pytest.mark.parametrize("label", [False, True])
+    def test_reward_model_learns_from_single_class_answers(self, label):
+        replay = _feedback_ensemble()
+        observation = torch.full((4, 1), 0.0 if label else 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([not label] * 4, [label] * 4, observation=observation),
+            [False] * 4,
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.full((4,), label, dtype=torch.bool),
+                batch_size=[4],
+            ),
+            steps=40,
+            lr=0.1,
+        )
+        model(batch)
+        assert (classifier(observation)[1] == label).all()
+        assert _stored(replay[1], ("next", "reward")) == [float(label)] * 4
+
     def test_logger_reports_false_claims_and_replay_label_error(self):
         replay = _feedback_ensemble()
         data = _feedback_batch([1, 1, 0, 0], [1, 0, 0, 1])
