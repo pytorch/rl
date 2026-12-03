@@ -6,7 +6,7 @@ TensorDict-specific wrapper around the [`PrioritizedReplayBuffer`](torchrl.data.
 
 This class returns tensordicts with a new key `"index"` that represents
 the index of each element in the replay buffer. It also provides the
-`update_tensordict_priority()` method that only requires for the
+[`update_tensordict_priority()`](torchrl.data.ReplayBufferEnsemble.html#torchrl.data.ReplayBufferEnsemble.update_tensordict_priority) method that only requires for the
 tensordict to be passed to it with its new priority value.
 
 Keyword Arguments:

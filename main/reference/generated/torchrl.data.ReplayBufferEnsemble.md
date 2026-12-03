@@ -2,75 +2,70 @@
 
 *class*torchrl.data.ReplayBufferEnsemble(**args*, *use_ray_service=False*, *service_backend=None*, *service_backend_options=None*, ***kwargs*)
 
-An ensemble of replay buffers.
+Sample multiple replay buffers through one interface.
 
-This class allows to read and sample from multiple replay buffers at once.
-It automatically composes ensemble of storages ([`StorageEnsemble`](torchrl.data.replay_buffers.StorageEnsemble.html#torchrl.data.replay_buffers.StorageEnsemble)),
-writers ([`WriterEnsemble`](torchrl.data.replay_buffers.WriterEnsemble.html#torchrl.data.replay_buffers.WriterEnsemble)) and
-samplers ([`SamplerEnsemble`](torchrl.data.replay_buffers.SamplerEnsemble.html#torchrl.data.replay_buffers.SamplerEnsemble)).
-
-Note
-
-Writing directly to this class is disabled by default. Pass exactly one
-of `routing_key` or `routing_dim` to enable routed writes while
-preserving the historical read-only behavior for existing ensembles.
-
-There are two distinct ways of constructing a `ReplayBufferEnsemble`:
-one can either pass a list of replay buffers, or directly pass the components
-(storage, writers and samplers) like it is done for other replay buffer subclasses.
+Use this to mix data sources, such as demonstrations and online experience,
+while keeping separate storage and samplers. Pass replay buffers or explicit
+storage, sampler and writer ensembles. Enable writes with `routing_key`
+or `routing_dim`; otherwise, write to each member directly.
 
 Parameters:
 
-- **rbs** (*sequence**of**ReplayBuffer instances**,**optional*) - the replay buffers to ensemble.
+**rbs** (*sequence**of*[*ReplayBuffer*](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer)*,**optional*) - member buffers, in sampling
+and routing order. Omit when supplying component ensembles.
+
+Keyword Arguments:
+
 - **storages** ([*StorageEnsemble*](torchrl.data.replay_buffers.StorageEnsemble.html#torchrl.data.replay_buffers.StorageEnsemble)*,**optional*) - the ensemble of storages, if the replay
 buffers are not passed.
 - **samplers** ([*SamplerEnsemble*](torchrl.data.replay_buffers.SamplerEnsemble.html#torchrl.data.replay_buffers.SamplerEnsemble)*,**optional*) - the ensemble of samplers, if the replay
 buffers are not passed.
 - **writers** ([*WriterEnsemble*](torchrl.data.replay_buffers.WriterEnsemble.html#torchrl.data.replay_buffers.WriterEnsemble)*,**optional*) - the ensemble of writers, if the replay
 buffers are not passed.
-- **transform** ([*Transform*](torchrl.envs.transforms.Transform.html#torchrl.envs.transforms.Transform)*,**optional*) - if passed, this will be the transform
-of the ensemble of replay buffers. Individual transforms for each
-replay buffer is retrieved from its parent replay buffer, or directly
-written in the [`StorageEnsemble`](torchrl.data.replay_buffers.StorageEnsemble.html#torchrl.data.replay_buffers.StorageEnsemble)
-object.
+- **transform** ([*Transform*](torchrl.envs.transforms.Transform.html#torchrl.envs.transforms.Transform)*,**optional*) - applied after member transforms and
+collation. Defaults to `None`. Member transforms come from the
+supplied buffers or `StorageEnsemble`.
 - **batch_size** (*int**,**optional*) - the batch-size to use during sampling.
 - **collate_fn** (*callable**,**optional*) - the function to use to collate the
 data after each individual collate_fn has been called and the data
 is placed in a list (along with the buffer id).
-- **collate_fns** (*list**of**callables**,**optional*) - collate_fn of each nested
+- **collate_fns** ([*list*](torchrl.services.RayService.html#torchrl.services.RayService.list)*of**callables**,**optional*) - collate_fn of each nested
 replay buffer. Retrieved from the [`ReplayBuffer`](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer) instances
 if not provided.
 - **p** (list of float, Tensor, or `"sampleable"`, optional) - relative
 weights of each replay buffer. `"sampleable"` dynamically
 weights members by their available records or slice windows and
 excludes members that are not ready.
-- **sample_from_all** (*bool**,**optional*) - if `True`, each dataset will be sampled
-from. This is not compatible with the `p` argument. Defaults to `False`.
-Can also be passed to torchrl.data.replay_buffers.samplers.SamplerEnsemble`
-if the buffer is built explicitly.
-- **num_buffer_sampled** (*int**,**optional*) - the number of buffers to sample.
-if `sample_from_all=True`, this has no effect, as it defaults to the
-number of buffers. If `sample_from_all=False`, buffers will be
-sampled according to the probabilities `p`. Can also
-be passed to torchrl.data.replay_buffers.samplers.SamplerEnsemble`
-if the buffer is built explicitly.
+- **sample_from_all** (*bool**,**optional*) - sample every member; exclusive with
+`p`. Defaults to `False`.
+- **num_buffer_sampled** (*int**,**optional*) - members drawn according to `p`.
+Defaults to `None` (the number of members). Ignored when
+`sample_from_all=True`.
 - **routing_key** (*NestedKey**,**optional*) - key containing a member id for each
-record. Routed input is flattened, grouped stably by member and
-written to the corresponding nested replay buffer.
+record. Records are written to each member in input order.
+Defaults to `None`.
 - **routing_dim** (*int**,**optional*) - batch dimension whose entries correspond
 to ensemble members. The dimension size must equal the number of
-members. Exclusive with `routing_key`.
-- **generator** ([*torch.Generator*](https://docs.pytorch.org/docs/stable/generated/torch.Generator.html#torch.Generator)*,**optional*) -
-
-a generator to use for sampling.
-Using a dedicated generator for the replay buffer can allow a fine-grained control
-over seeding, for instance keeping the global seed different but the RB seed identical
-for distributed jobs.
-Defaults to `None` (global default generator).
-
-Warning
-
-As of now, the generator has no effect on the transforms.
+members. Exclusive with `routing_key`. Defaults to `None`.
+- **routing_mode** (*str**,**optional*) - `"id"` routes each record to one member;
+`"mask"` copies it to every member marked `True` in a boolean
+mask of shape `[*batch_size, num_members]`. The mask is not stored.
+For slice sampling of partial trajectories, use
+`SliceSampler(fragmented=True)` to avoid crossing gaps.
+Defaults to `"id"`.
+- **fractions** (*sequence**of*[*float*](torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float)*or*[*torch.Tensor*](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)*,**optional*) - fixed batch shares,
+one nonnegative value per member, summing to 1. Returns a flat batch
+ordered by member, with member ids and local indices. Counts are
+rounded as described in `SamplerEnsemble`.
+Members with a positive quota must be nonempty; undersized members
+repeat records. Outputs must have matching keys after member
+transforms, and are concatenated without `collate_fn`.
+Assign a new value to change future batches; prefetched batches
+retain their original shares. Checkpoints preserve this setting.
+Exclusive with `p`, `sample_from_all` and `num_buffer_sampled`.
+Defaults to `None` (sample using the other strategies).
+- **generator** ([*torch.Generator*](https://docs.pytorch.org/docs/stable/generated/torch.Generator.html#torch.Generator)*,**optional*) - sampling generator, independent
+of transform randomness. Defaults to `None` (global generator).
 - **shared** (*bool**,**optional*) - whether the buffer will be shared using multiprocessing or not.
 Defaults to `False`.
 - **delayed_init** (*bool**,**optional*) - whether to initialize storage, writer, sampler and transform
@@ -82,76 +77,23 @@ and `False` otherwise.
 
 Examples
 
+Sample one quarter demonstrations and three quarters online experience:
+
 ```
->>> from torchrl.envs import Compose, ToTensorImage, Resize, RenameTransform
->>> from torchrl.data import TensorDictReplayBuffer, ReplayBufferEnsemble, LazyMemmapStorage
->>> from tensordict import TensorDict
 >>> import torch
->>> rb0 = TensorDictReplayBuffer(
-... storage=LazyMemmapStorage(10),
-... transform=Compose(
-... ToTensorImage(in_keys=["pixels", ("next", "pixels")]),
-... Resize(32, in_keys=["pixels", ("next", "pixels")]),
-... RenameTransform([("some", "key")], ["renamed"]),
-... ),
-... )
->>> rb1 = TensorDictReplayBuffer(
-... storage=LazyMemmapStorage(10),
-... transform=Compose(
-... ToTensorImage(in_keys=["pixels", ("next", "pixels")]),
-... Resize(32, in_keys=["pixels", ("next", "pixels")]),
-... RenameTransform(["another_key"], ["renamed"]),
-... ),
-... )
->>> rb = ReplayBufferEnsemble(
-... rb0,
-... rb1,
-... p=[0.5, 0.5],
-... transform=Resize(33, in_keys=["pixels"], out_keys=["pixels33"]),
-... )
->>> print(rb)
-ReplayBufferEnsemble(
- storages=StorageEnsemble(
- storages=(<torchrl.data.replay_buffers.storages.LazyMemmapStorage object at 0x13a2ef430>, <torchrl.data.replay_buffers.storages.LazyMemmapStorage object at 0x13a2f9310>),
- transforms=[Compose(
- ToTensorImage(keys=['pixels', ('next', 'pixels')]),
- Resize(w=32, h=32, interpolation=InterpolationMode.BILINEAR, keys=['pixels', ('next', 'pixels')]),
- RenameTransform(keys=[('some', 'key')])), Compose(
- ToTensorImage(keys=['pixels', ('next', 'pixels')]),
- Resize(w=32, h=32, interpolation=InterpolationMode.BILINEAR, keys=['pixels', ('next', 'pixels')]),
- RenameTransform(keys=['another_key']))]),
- samplers=SamplerEnsemble(
- samplers=(<torchrl.data.replay_buffers.samplers.RandomSampler object at 0x13a2f9220>, <torchrl.data.replay_buffers.samplers.RandomSampler object at 0x13a2f9f70>)),
- writers=WriterEnsemble(
- writers=(<torchrl.data.replay_buffers.writers.TensorDictRoundRobinWriter object at 0x13a2d9b50>, <torchrl.data.replay_buffers.writers.TensorDictRoundRobinWriter object at 0x13a2f95b0>)),
-batch_size=None,
-transform=Compose(
- Resize(w=33, h=33, interpolation=InterpolationMode.BILINEAR, keys=['pixels'])),
-collate_fn=<built-in method stack of type object at 0x128648260>)
->>> data0 = TensorDict(
-... {
-... "pixels": torch.randint(255, (10, 244, 244, 3)),
-... ("next", "pixels"): torch.randint(255, (10, 244, 244, 3)),
-... ("some", "key"): torch.randn(10),
-... },
-... batch_size=[10],
-... )
->>> data1 = TensorDict(
-... {
-... "pixels": torch.randint(255, (10, 64, 64, 3)),
-... ("next", "pixels"): torch.randint(255, (10, 64, 64, 3)),
-... "another_key": torch.randn(10),
-... },
-... batch_size=[10],
-... )
->>> rb[0].extend(data0)
->>> rb[1].extend(data1)
->>> for _ in range(2):
-... sample = rb.sample(10)
-... assert sample["next", "pixels"].shape == torch.Size([2, 5, 3, 32, 32])
-... assert sample["pixels"].shape == torch.Size([2, 5, 3, 32, 32])
-... assert sample["pixels33"].shape == torch.Size([2, 5, 3, 33, 33])
-... assert sample["renamed"].shape == torch.Size([2, 5])
+>>> from tensordict import TensorDict
+>>> from torchrl.data import LazyTensorStorage, ReplayBufferEnsemble, TensorDictReplayBuffer
+>>> demo, online = [
+... TensorDictReplayBuffer(storage=LazyTensorStorage(8)) for _ in range(2)
+... ]
+>>> _ = demo.extend(TensorDict(observation=torch.zeros(4, 3), batch_size=[4]))
+>>> _ = online.extend(TensorDict(observation=torch.ones(4, 3), batch_size=[4]))
+>>> replay = ReplayBufferEnsemble(demo, online, fractions=[0.25, 0.75])
+>>> batch = replay.sample(8)
+>>> batch["index", "buffer_ids"].tolist()
+[0, 0, 1, 1, 1, 1, 1, 1]
+>>> batch["observation"][:, 0].tolist()
+[0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 ```
 
 add(*data: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)*) → [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)[[source]](../../_modules/torchrl/data/replay_buffers/replay_buffers/ensemble.html#ReplayBufferEnsemble.add)
@@ -436,12 +378,55 @@ Examples
 
 extend(*data: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)*, ***, *update_priority: bool | None = None*) → [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)[[source]](../../_modules/torchrl/data/replay_buffers/replay_buffers/ensemble.html#ReplayBufferEnsemble.extend)
 
-Routes and writes a batch, returning member-local write metadata.
+Write records to members and return their addresses.
 
-The returned tensordict is flat and aligned with `data.reshape(-1)`.
-It contains `"buffer_ids"` and member-local `"index"` entries,
-plus `"index_generation"` when every member writer tracks
-generations.
+Returns `buffer_ids`, local `index` values, and `index_generation`
+when all writers track generations. The shape is `[records]` for id
+routing or `[records, members]` for mask routing.
+
+In mask mode, `present` marks stored copies; absent copies have index
+`-1`. Routed updates skip absent copies and apply each patch to all
+present copies. Filter by `present` before indexing storage directly.
+
+Examples
+
+```
+>>> import torch
+>>> from tensordict import TensorDict
+>>> from torchrl.data import (
+... LazyTensorStorage, ReplayBufferEnsemble, TensorDictReplayBuffer,
+... TensorDictRoundRobinWriter,
+... )
+>>> demo, online = (
+... TensorDictReplayBuffer(
+... storage=LazyTensorStorage(8),
+... writer=TensorDictRoundRobinWriter(track_generations=True),
+... )
+... for _ in range(2)
+... )
+>>> rb = ReplayBufferEnsemble(demo, online, routing_key="route", routing_mode="mask")
+>>> intervention = torch.tensor([True, False, True])
+>>> data = TensorDict(
+... {"reward": torch.zeros(3), "route": torch.stack([intervention, torch.ones(3, dtype=torch.bool)], -1)},
+... [3],
+... )
+>>> addresses = rb.extend(data)
+>>> addresses["index"].tolist()
+[[0, 0], [-1, 1], [1, 2]]
+>>> result = rb.update_if_present(
+... index=addresses.select("buffer_ids", "index", "present"),
+... generation=addresses["index_generation"],
+... patch={"reward": torch.tensor([1.0, 0.0, 1.0])},
+... )
+>>> demo[:]["reward"].tolist(), online[:]["reward"].tolist()
+([1.0, 1.0], [1.0, 0.0, 1.0])
+```
+
+*property*fractions*: [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor) | None*
+
+The share of each batch taken from each member, or None.
+
+Assign a new value between batches to change the mix.
 
 *property*initialized*: bool*
 
@@ -790,6 +775,79 @@ Routes a conditional update to the member named by each handle.
 The patch moves to the members' common storage device once, before the
 records are grouped by member, so the per-member updates never copy
 across devices.
+
+update_priority(*index: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase) | [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)*, *priority: float | [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)*) → None[[source]](../../_modules/torchrl/data/replay_buffers/replay_buffers/ensemble.html#ReplayBufferEnsemble.update_priority)
+
+Sends new priorities to the members that hold the records.
+
+Members without a prioritized sampler are skipped. With fractions set,
+each member's share of a batch is fixed, so priorities only change
+sampling inside a member.
+
+Parameters:
+
+- **index** (*TensorDictBase**or*[*torch.Tensor*](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)) - record addresses, such
+as the "index" entry of a sampled batch or the result of
+extend. Rows marked False in an optional "present" entry are
+skipped. A plain tensor index, without member addresses, is
+passed to the ensemble's sampler as before.
+- **priority** (*float**or*[*torch.Tensor*](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)) - the new priorities, one value
+for all records or one per record.
+
+Examples
+
+```
+>>> import torch
+>>> from tensordict import TensorDict
+>>> from torchrl.data import (
+... LazyTensorStorage, PrioritizedSampler, ReplayBufferEnsemble,
+... TensorDictReplayBuffer,
+... )
+>>> demo = TensorDictReplayBuffer(
+... storage=LazyTensorStorage(8), sampler=PrioritizedSampler(8, alpha=1.0, beta=0.5)
+... )
+>>> online = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+>>> rb = ReplayBufferEnsemble(demo, online, routing_key="route")
+>>> _ = rb.extend(TensorDict({"obs": torch.arange(4), "route": torch.tensor([0, 0, 1, 1])}, [4]))
+>>> index = TensorDict({"buffer_ids": torch.tensor([0]), "index": torch.tensor([1])}, [1])
+>>> rb.update_priority(index, torch.tensor([1e4]))
+>>> (demo.sample(100)["obs"] == 1).float().mean() > 0.9
+tensor(True)
+```
+
+update_tensordict_priority(*data: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)*) → None[[source]](../../_modules/torchrl/data/replay_buffers/replay_buffers/ensemble.html#ReplayBufferEnsemble.update_tensordict_priority)
+
+Updates each member's priorities from a sampled batch.
+
+Each row goes to the member it was sampled from, which reads its own
+priority key. Plain ReplayBuffer members read "td_error". Members
+without a prioritized sampler are skipped. Works with flat batches and
+with the default stacked layout.
+
+Parameters:
+
+**data** (*TensorDictBase*) - a batch from sample, with the priorities
+the loss wrote into it (for instance "td_error").
+
+Examples
+
+```
+>>> import torch
+>>> from tensordict import TensorDict
+>>> from torchrl.data import (
+... LazyTensorStorage, PrioritizedSampler, ReplayBufferEnsemble,
+... TensorDictReplayBuffer,
+... )
+>>> demo = TensorDictReplayBuffer(
+... storage=LazyTensorStorage(8), sampler=PrioritizedSampler(8, alpha=0.6, beta=0.4)
+... )
+>>> online = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+>>> rb = ReplayBufferEnsemble(demo, online, routing_key="route", sample_from_all=True)
+>>> _ = rb.extend(TensorDict({"obs": torch.arange(8), "route": torch.arange(8) // 4}, [8]))
+>>> batch = rb.sample(4)
+>>> _ = batch.set("td_error", torch.rand(batch.shape))
+>>> rb.update_tensordict_priority(batch)
+```
 
 wait_until_sampleable(*min_items: int | None = None*, *timeout: float | None = None*, *cancel_event: Any | None = None*) → bool
 

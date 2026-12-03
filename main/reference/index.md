@@ -66,6 +66,7 @@
 - [Sampling Strategies](data_samplers.html)
 - [Datasets](data_datasets.html)
 - [TensorSpec System](data_specs.html)
+- [Mixed-source replay](data.html#mixed-source-replay)
 - [Ending replay streams on restart](data.html#ending-replay-streams-on-restart)
 - [Data layout: contiguous trajectories](data_layout.html)
 

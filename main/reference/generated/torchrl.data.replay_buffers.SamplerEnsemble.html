@@ -2693,6 +2693,16 @@ from. This is not compatible with the <code class="docutils literal notranslate"
 if <code class="docutils literal notranslate"><span class="pre">sample_from_all=True</span></code>, this has no effect, as it defaults to the
 number of buffers. If <code class="docutils literal notranslate"><span class="pre">sample_from_all=False</span></code>, buffers will be
 sampled according to the probabilities <code class="docutils literal notranslate"><span class="pre">p</span></code>.</p></li>
+<li><p><strong>fractions</strong> (<em>sequence</em><em> of </em><a class="reference internal" href="torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float" title="torchrl.data.llm.TopKRewardSelector.float"><em>float</em></a><em> or </em><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.15)"><em>torch.Tensor</em></a><em>, </em><em>optional</em>) – fixed batch shares,
+one nonnegative value per member, summing to 1. Counts use largest
+remainder rounding: floor each share, then assign remaining records
+by descending fractional remainder, breaking ties by member order.
+Indices are flat and ordered by member. Slice samplers allocate whole
+slices and require a batch size divisible by their common slice length.
+Positive quotas require nonempty members. Undersized members repeat
+records, including with without-replacement sampling. Assign a new
+value to change the shares. Exclusive with <code class="docutils literal notranslate"><span class="pre">p</span></code>, <code class="docutils literal notranslate"><span class="pre">sample_from_all</span></code>
+and <code class="docutils literal notranslate"><span class="pre">num_buffer_sampled</span></code>. Defaults to <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></li>
 </ul>
 </dd>
 </dl>
@@ -2712,6 +2722,37 @@ as regular tensors.</p>
 <dt class="sig sig-object py" id="torchrl.data.replay_buffers.SamplerEnsemble.can_sample">
 <span class="sig-name descname"><span class="pre">can_sample</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">storage</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="torchrl.data.replay_buffers.StorageEnsemble.html#torchrl.data.replay_buffers.StorageEnsemble" title="torchrl.data.replay_buffers.storages.StorageEnsemble"><span class="pre">StorageEnsemble</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_size</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">bool</span></span></span><a class="reference internal" href="../../_modules/torchrl/data/replay_buffers/samplers/ensemble.html#SamplerEnsemble.can_sample"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#torchrl.data.replay_buffers.SamplerEnsemble.can_sample" title="Link to this definition">#</a></dt>
 <dd><p>Returns whether the selected ensemble strategy can serve a batch.</p>
+<p>With fractions set, a batch size the fractions cannot split (see
+<a class="reference internal" href="#torchrl.data.replay_buffers.SamplerEnsemble.quota_counts" title="torchrl.data.replay_buffers.SamplerEnsemble.quota_counts"><code class="xref py py-meth docutils literal notranslate"><span class="pre">quota_counts()</span></code></a>) raises a ValueError instead of returning False,
+since adding data would not make it sampleable.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="torchrl.data.replay_buffers.SamplerEnsemble.fractions">
+<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">fractions</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.15)"><span class="pre">Tensor</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></em><a class="headerlink" href="#torchrl.data.replay_buffers.SamplerEnsemble.fractions" title="Link to this definition">#</a></dt>
+<dd><p>The share of each batch taken from each member, or None.</p>
+<p>Returns a copy. Assign a new value to change the shares.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="torchrl.data.replay_buffers.SamplerEnsemble.quota_counts">
+<span class="sig-name descname"><span class="pre">quota_counts</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">batch_size</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">list</span><span class="p"><span class="pre">[</span></span><span class="pre">int</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../../_modules/torchrl/data/replay_buffers/samplers/ensemble.html#SamplerEnsemble.quota_counts"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#torchrl.data.replay_buffers.SamplerEnsemble.quota_counts" title="Link to this definition">#</a></dt>
+<dd><p>Returns how many records each member gives to a batch.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>batch_size</strong> (<em>int</em>) – the batch size, in records.</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>one count per member. The counts add up to the batch size.</p>
+</dd>
+</dl>
+<p class="rubric">Examples</p>
+<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span> <span class="nn">torchrl.data.replay_buffers.samplers</span> <span class="kn">import</span> <span class="n">RandomSampler</span><span class="p">,</span> <span class="n">SamplerEnsemble</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">sampler</span> <span class="o">=</span> <span class="n">SamplerEnsemble</span><span class="p">(</span><span class="n">RandomSampler</span><span class="p">(),</span> <span class="n">RandomSampler</span><span class="p">(),</span> <span class="n">fractions</span><span class="o">=</span><span class="p">[</span><span class="mf">0.3</span><span class="p">,</span> <span class="mf">0.7</span><span class="p">])</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">sampler</span><span class="o">.</span><span class="n">quota_counts</span><span class="p">(</span><span class="mi">256</span><span class="p">)</span>
+<span class="go">[77, 179]</span>
+</pre></div>
+</div>
 </dd></dl>
 
 <dl class="py property">
@@ -2846,6 +2887,8 @@ The class bool is a subclass of the class int, and cannot be subclassed.</p>
     <ul class="visible nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#torchrl.data.replay_buffers.SamplerEnsemble"><code class="docutils literal notranslate"><span class="pre">SamplerEnsemble</span></code></a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torchrl.data.replay_buffers.SamplerEnsemble.can_sample"><code class="docutils literal notranslate"><span class="pre">SamplerEnsemble.can_sample()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torchrl.data.replay_buffers.SamplerEnsemble.fractions"><code class="docutils literal notranslate"><span class="pre">SamplerEnsemble.fractions</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torchrl.data.replay_buffers.SamplerEnsemble.quota_counts"><code class="docutils literal notranslate"><span class="pre">SamplerEnsemble.quota_counts()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torchrl.data.replay_buffers.SamplerEnsemble.requires_shared_state"><code class="docutils literal notranslate"><span class="pre">SamplerEnsemble.requires_shared_state</span></code></a></li>
 </ul>
 </li>
@@ -3101,7 +3144,7 @@ The class bool is a subclass of the class int, and cannot be subclassed.</p>
        "headline": "SamplerEnsemble",
        "description": "PyTorch Documentation. Explore PyTorch, an open-source machine learning library that accelerates the path from research prototyping to production deployment.",
        "url": "/reference/generated/torchrl.data.replay_buffers.SamplerEnsemble.html",
-       "articleBody": "SamplerEnsemble# class torchrl.data.replay_buffers.SamplerEnsemble(*args, **kwargs)# An ensemble of samplers. This class is designed to work with ReplayBufferEnsemble. It contains the samplers as well as the sampling strategy hyperparameters. Parameters: samplers (sequence of Sampler) \u2013 the samplers to make the composite sampler. Keyword Arguments: p (list, tensor of probabilities, or \"sampleable\", optional) \u2013 if provided, indicates the weights of each dataset during sampling. \"sampleable\" recomputes weights from the number of records or valid slice windows currently available in each member and excludes members that cannot provide a batch. sample_from_all (bool, optional) \u2013 if True, each dataset will be sampled from. This is not compatible with the p argument. Defaults to False. num_buffer_sampled (int, optional) \u2013 the number of buffers to sample. if sample_from_all=True, this has no effect, as it defaults to the number of buffers. If sample_from_all=False, buffers will be sampled according to the probabilities p. Warning The indices provided in the info dictionary are placed in a TensorDict with keys index and buffer_ids that allow the upper ReplayBufferEnsemble and StorageEnsemble objects to retrieve the data. This format is different from with other samplers which usually return indices as regular tensors. See also SamplerEnsembleConfig can_sample(storage: StorageEnsemble, batch_size: int) \u2192 bool[source]# Returns whether the selected ensemble strategy can serve a batch. property requires_shared_state: bool# bool(x) -\u003e bool Returns True when the argument x is true, False otherwise. The builtins True and False are the only two instances of the class bool. The class bool is a subclass of the class int, and cannot be subclassed.",
+       "articleBody": "SamplerEnsemble# class torchrl.data.replay_buffers.SamplerEnsemble(*args, **kwargs)# An ensemble of samplers. This class is designed to work with ReplayBufferEnsemble. It contains the samplers as well as the sampling strategy hyperparameters. Parameters: samplers (sequence of Sampler) \u2013 the samplers to make the composite sampler. Keyword Arguments: p (list, tensor of probabilities, or \"sampleable\", optional) \u2013 if provided, indicates the weights of each dataset during sampling. \"sampleable\" recomputes weights from the number of records or valid slice windows currently available in each member and excludes members that cannot provide a batch. sample_from_all (bool, optional) \u2013 if True, each dataset will be sampled from. This is not compatible with the p argument. Defaults to False. num_buffer_sampled (int, optional) \u2013 the number of buffers to sample. if sample_from_all=True, this has no effect, as it defaults to the number of buffers. If sample_from_all=False, buffers will be sampled according to the probabilities p. fractions (sequence of float or torch.Tensor, optional) \u2013 fixed batch shares, one nonnegative value per member, summing to 1. Counts use largest remainder rounding: floor each share, then assign remaining records by descending fractional remainder, breaking ties by member order. Indices are flat and ordered by member. Slice samplers allocate whole slices and require a batch size divisible by their common slice length. Positive quotas require nonempty members. Undersized members repeat records, including with without-replacement sampling. Assign a new value to change the shares. Exclusive with p, sample_from_all and num_buffer_sampled. Defaults to None. Warning The indices provided in the info dictionary are placed in a TensorDict with keys index and buffer_ids that allow the upper ReplayBufferEnsemble and StorageEnsemble objects to retrieve the data. This format is different from with other samplers which usually return indices as regular tensors. See also SamplerEnsembleConfig can_sample(storage: StorageEnsemble, batch_size: int) \u2192 bool[source]# Returns whether the selected ensemble strategy can serve a batch. With fractions set, a batch size the fractions cannot split (see quota_counts()) raises a ValueError instead of returning False, since adding data would not make it sampleable. property fractions: Tensor | None# The share of each batch taken from each member, or None. Returns a copy. Assign a new value to change the shares. quota_counts(batch_size: int) \u2192 list[int][source]# Returns how many records each member gives to a batch. Parameters: batch_size (int) \u2013 the batch size, in records. Returns: one count per member. The counts add up to the batch size. Examples \u003e\u003e\u003e from torchrl.data.replay_buffers.samplers import RandomSampler, SamplerEnsemble \u003e\u003e\u003e sampler = SamplerEnsemble(RandomSampler(), RandomSampler(), fractions=[0.3, 0.7]) \u003e\u003e\u003e sampler.quota_counts(256) [77, 179] property requires_shared_state: bool# bool(x) -\u003e bool Returns True when the argument x is true, False otherwise. The builtins True and False are the only two instances of the class bool. The class bool is a subclass of the class int, and cannot be subclassed.",
        "author": {
          "@type": "Organization",
          "name": "PyTorch Contributors",
