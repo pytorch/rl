@@ -85,6 +85,10 @@ shape of the data and that masking the data results in a valid data structure. A
 not be true in MARL settings or when using RNNs. Defaults to `False`.
 - **deactivate_vmap** (*bool**,**optional*) - whether to deactivate vmap calls and replace them with a plain for loop.
 Defaults to `False`.
+- **backup_entropy** (*bool**,**optional*) - whether the critic's target includes
+the entropy bonus. Set to `False` to use only the smallest
+next-state Q value, as the SERL and HIL-SERL code does. The actor
+and temperature losses are unchanged. Defaults to `True`.
 
 Examples
 
