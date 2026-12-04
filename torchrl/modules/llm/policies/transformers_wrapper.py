@@ -1084,7 +1084,9 @@ class TransformersWrapper(LLMWrapperBase):
             ..., tokens_prompt_padded.shape[-1] :
         ]
 
-        attention_mask_response_padded = tokens_response_padded != pad_val
+        attention_mask_response_padded = self._response_attention_mask(
+            tokens_response_padded, pad_val
+        )
         if self.num_samples:
             attention_mask_full_padded = torch.cat(
                 [
@@ -1177,7 +1179,9 @@ class TransformersWrapper(LLMWrapperBase):
                     as_nested=False,
                 )
                 masks_obj.all_attention_mask = attention_mask_full_unpadded
-        masks_obj.all_assistant_mask = None
+        self._set_prompt_response_masks(
+            masks_obj, attention_mask_full_padded, tokens_prompt_padded.shape[-1]
+        )
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1349,6 +1353,7 @@ class TransformersWrapper(LLMWrapperBase):
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
             if all_assistant_mask_padded is not None:
                 masks_obj.all_assistant_mask = all_assistant_mask_padded
+                masks_obj.all_response_mask = all_assistant_mask_padded
         else:
             masks_obj.all_attention_mask = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1356,11 +1361,13 @@ class TransformersWrapper(LLMWrapperBase):
                 as_nested=False,
             )
             if all_assistant_mask_padded is not None:
-                masks_obj.all_assistant_mask = _unpad_tensors(
+                unpadded_asst = _unpad_tensors(
                     all_assistant_mask_padded,
                     attention_mask_full_padded,
                     as_nested=False,
                 )
+                masks_obj.all_assistant_mask = unpadded_asst
+                masks_obj.all_response_mask = unpadded_asst
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1567,7 +1574,6 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             attention_mask_full_unpadded = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1575,9 +1581,7 @@ class TransformersWrapper(LLMWrapperBase):
                 as_nested=False,
             )
             masks_obj.all_attention_mask = attention_mask_full_unpadded
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1669,8 +1673,23 @@ class TransformersWrapper(LLMWrapperBase):
         pad_val = getattr(self.tokenizer, "pad_token_id", None)
         if pad_val is None:
             pad_val = self.padding_value
-        attention_mask_reponse_padded = tokens_response_padded != pad_val
-        attention_mask_full_padded = tokens_full_padded != pad_val
+        attention_mask_reponse_padded = self._response_attention_mask(
+            tokens_response_padded, pad_val
+        )
+        if self.num_samples:
+            attention_mask_full_padded = torch.cat(
+                [
+                    attention_mask_prompt_padded.repeat_interleave(
+                        self.num_samples, dim=0
+                    ),
+                    attention_mask_reponse_padded,
+                ],
+                dim=-1,
+            )
+        else:
+            attention_mask_full_padded = torch.cat(
+                [attention_mask_prompt_padded, attention_mask_reponse_padded], dim=-1
+            )
         tokens_response_unpadded = _unpad_tensors(
             tokens_response_padded, attention_mask_reponse_padded, as_nested=False
         )
@@ -1753,7 +1772,9 @@ class TransformersWrapper(LLMWrapperBase):
             ).bool()
             del _td["tokens"]
             masks_obj.update(_td)
-        masks_obj.all_assistant_mask = None
+        self._set_prompt_response_masks(
+            masks_obj, attention_mask_full_padded, tokens_prompt_padded.shape[-1]
+        )
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1937,16 +1958,13 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             masks_obj.all_attention_mask = _unpad_tensors(
                 attention_mask_full_padded.bool(),
                 attention_mask_full_padded,
                 as_nested=False,
             )
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_masks(td, masks_obj)
 
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
@@ -2251,6 +2269,72 @@ class TransformersWrapper(LLMWrapperBase):
             self._in_get_dist_call = False
             self.out_keys.remove("logits")
 
+    def _response_attention_mask(
+        self, tokens_response_padded: torch.Tensor, pad_val: int | None
+    ) -> torch.Tensor:
+        """Build response attention mask, keeping generated EOS when ``pad_token_id == eos_token_id``."""
+        if pad_val is None:
+            return torch.ones_like(tokens_response_padded, dtype=torch.bool)
+        eos_token_id = self.generate_kwargs.get("eos_token_id")
+        if eos_token_id is None:
+            eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
+        if eos_token_id is not None:
+            eos_matches_pad = (
+                pad_val in eos_token_id
+                if isinstance(eos_token_id, (list, tuple))
+                else eos_token_id == pad_val
+            )
+            if eos_matches_pad:
+                if isinstance(eos_token_id, (list, tuple)):
+                    is_eos = torch.isin(
+                        tokens_response_padded,
+                        torch.tensor(
+                            eos_token_id, device=tokens_response_padded.device
+                        ),
+                    )
+                else:
+                    is_eos = tokens_response_padded == eos_token_id
+                eos_cumsum = is_eos.long().cumsum(dim=-1)
+                return (eos_cumsum - is_eos.long()) == 0
+        return tokens_response_padded != pad_val
+
+    def _set_prompt_response_masks(
+        self,
+        masks_obj: Masks,
+        attention_mask_full_padded: torch.Tensor,
+        prompt_len: int,
+    ) -> None:
+        """Populate ``all_prompt_mask`` and ``all_response_mask`` from full attention mask."""
+        attn_bool = attention_mask_full_padded.bool()
+        prompt_mask_padded = attn_bool.clone()
+        prompt_mask_padded[..., prompt_len:] = False
+        response_mask_padded = attn_bool.clone()
+        response_mask_padded[..., :prompt_len] = False
+
+        if self.pad_output:
+            masks_obj.all_prompt_mask = prompt_mask_padded
+            masks_obj.all_response_mask = response_mask_padded
+            return
+
+        if masks_obj.ndim == 2:
+            attn_flat = attn_bool.flatten(0, 1)
+            prompt_flat = prompt_mask_padded.flatten(0, 1)
+            response_flat = response_mask_padded.flatten(0, 1)
+            with masks_obj.view(-1) as masks_obj_flat:
+                masks_obj_flat.all_prompt_mask = _unpad_tensors(
+                    prompt_flat, attn_flat, as_nested=False
+                )
+                masks_obj_flat.all_response_mask = _unpad_tensors(
+                    response_flat, attn_flat, as_nested=False
+                )
+        else:
+            masks_obj.all_prompt_mask = _unpad_tensors(
+                prompt_mask_padded, attn_bool, as_nested=False
+            )
+            masks_obj.all_response_mask = _unpad_tensors(
+                response_mask_padded, attn_bool, as_nested=False
+            )
+
     def _pack_sequences(
         self,
         input_ids: torch.nested.NestedTensor,
@@ -2552,6 +2636,8 @@ class RemoteTransformersWrapper:
         **kwargs,
     ):
         import ray
+
+        self.masks_key = kwargs.get("masks_key", "masks")
 
         # Validate model parameter - only strings are allowed for Transformers
         if not isinstance(model, str) and validate_model:
