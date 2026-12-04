@@ -93,6 +93,30 @@ class TestEnsemble:
             )
         raise NotImplementedError
 
+    def test_index_with_ellipsis_and_integer_scalars(self):
+        rb0 = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+        rb1 = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+        rb0.extend(TensorDict(obs=torch.arange(4), batch_size=[4]))
+        rb1.extend(TensorDict(obs=torch.arange(10, 14), batch_size=[4]))
+        rb = ReplayBufferEnsemble(rb0, rb1)
+
+        # a leading ellipsis selects every member, like ":"
+        assert rb[...] is rb
+        assert rb.storage[...] is rb.storage
+        assert rb.sampler[...] is rb.sampler
+        assert rb.writer[...] is rb.writer
+        assert rb[..., 0]["obs"].tolist() == [0, 10]
+        assert rb[..., 1:3]["obs"].tolist() == [[1, 2], [11, 12]]
+        assert [td["obs"].tolist() for td in rb.storage[..., 0]] == [0, 10]
+
+        # integer scalars that are not Python ints select one member
+        for index in (np.int64(1), torch.tensor(1)):
+            assert rb[index] is rb1
+            assert rb.storage[index] is rb1.storage
+            assert rb.sampler[index] is rb1.sampler
+            assert rb.writer[index] is rb1.writer
+        assert rb[torch.tensor(1), 2]["obs"].item() == 12
+
     @staticmethod
     def _make_routed_member(max_size=8, *, sampler=None):
         if sampler is None:
