@@ -3,6 +3,7 @@
 pip install --upgrade setuptools packaging
 ${CONDA_RUN} pip install "pybind11[global]"
 ${CONDA_RUN} pip install cloudpickle importlib_metadata numpy 'orjson; python_version < "3.13"' "pyvers>=0.2.3,<0.3.0"
+${CONDA_RUN} pip install --no-deps "hoptorch>=0.1.4"
 
 # Determine tensordict installation source based on branch/tag
 # - release/* branches or release tags: use PyPI stable release
