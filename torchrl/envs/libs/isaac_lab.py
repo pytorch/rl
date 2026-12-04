@@ -229,9 +229,9 @@ class IsaacLabWrapper(GymWrapper):
     ) -> Any:
         """Attach an Isaac Lab camera sensor configuration.
 
-        This helper mutates an Isaac Lab environment config before the env is
-        instantiated, making headless RGB capture available through
-        :class:`IsaacLabWrapper` with ``from_tiled_camera=True``.
+        Call before creating the environment, then wrap it with
+        ``from_tiled_camera=True``. Uses ``CameraCfg`` on Isaac Lab 3.x and
+        ``TiledCameraCfg`` on 2.x.
 
         Args:
             env_cfg (Any): Isaac Lab environment config to mutate.
@@ -242,28 +242,22 @@ class IsaacLabWrapper(GymWrapper):
             data_type (str, optional): Camera output data type. Defaults to
                 ``"rgb"``.
             renderer_backend (str, optional): Renderer backend to use for the
-                tiled camera. ``"isaac_rtx"`` keeps Isaac Lab's default RTX
-                renderer, ``"newton_warp"`` uses the Isaac Lab Newton Warp
-                renderer, and ``"ovrtx"`` uses the OVRTX renderer. Defaults to
-                ``None``, which keeps the Isaac Lab default.
+                camera: ``"isaac_rtx"``, ``"newton_warp"`` or ``"ovrtx"``.
+                Defaults to ``None`` (Isaac Lab's default renderer).
             renderer_cfg (object, optional): Explicit renderer configuration
                 object to pass to the camera configuration.
-                This cannot be combined with ``renderer_backend``.
+                Mutually exclusive with ``renderer_backend``. Defaults to ``None``.
             width (int, optional): Camera image width. Defaults to ``320``.
             height (int, optional): Camera image height. Defaults to ``240``.
             pos (tuple of float, optional): Fixed camera position offset.
                 Defaults to ``(-7.0, 0.0, 3.0)``.
             rot (tuple of float or None, optional): Fixed camera orientation
-                offset, in ``quaternion_order``. Defaults to ``None``, which
-                selects the physical rotation represented by
-                ``(0.9945, 0.0, 0.1045, 0.0)`` in WXYZ order on every supported
-                version, independently of ``quaternion_order``.
+                offset in ``quaternion_order``. Defaults to ``None`` (a
+                12-degree downward pitch in the world convention).
             quaternion_order (str, optional): Component order of ``rot``,
-                either ``"native"``, ``"wxyz"`` or ``"xyzw"``. Defaults to
-                ``"native"``, preserving the pass-through behavior of explicit
-                rotations: WXYZ on Isaac Lab 2.x, XYZW on Isaac Lab 3.x.
-                Select an explicit order to make a supplied rotation portable
-                across versions. Ignored when ``rot=None``.
+                either ``"wxyz"``, ``"xyzw"`` or the default ``"native"``
+                (WXYZ on 2.x, XYZW on 3.x). Only converts the camera offset;
+                independent of ``convention``. Ignored when ``rot=None``.
             convention (str, optional): Orientation convention. Defaults to
                 ``"world"``.
             focal_length (float, optional): Pinhole camera focal length.
@@ -279,12 +273,6 @@ class IsaacLabWrapper(GymWrapper):
 
         Returns:
             The mutated ``env_cfg``.
-
-        .. note::
-            Uses ``TiledCameraCfg`` on Isaac Lab 2.x and ``CameraCfg`` on
-            Isaac Lab 3.x, where tiled rendering is part of the camera API.
-            This helper only converts the camera offset; it does not convert
-            quaternions in task observations or scene states.
 
         Examples:
             >>> from isaaclab_tasks.core.locomotion.ant.ant_manager_env_cfg import AntEnvCfg  # doctest: +SKIP

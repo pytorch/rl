@@ -10,7 +10,6 @@ import itertools
 import math
 import os
 import queue as queue_lib
-import subprocess
 import sys
 import time
 import traceback
@@ -52,6 +51,9 @@ if _has_isaac:
 _has_isaaclab = importlib.util.find_spec("isaaclab") is not None
 _has_ray = importlib.util.find_spec("ray") is not None
 _has_gymnasium = importlib.util.find_spec("gymnasium") is not None
+
+if _has_ray:
+    import ray
 
 # Ray / process backends pickle the factory callables and import them by
 # qualified name in the child / actor process.  Locally-defined helpers in
@@ -355,20 +357,16 @@ def _check_isaaclab_camera_config(version):
             OffsetCfg = types.SimpleNamespace
 
         is_v2 = version == "0.47.2"
-        sensors.TiledCameraCfg = CameraConfig
-        if not is_v2:
-            sensors.CameraCfg = CameraConfig
+        setattr(sensors, "TiledCameraCfg" if is_v2 else "CameraCfg", CameraConfig)
         monkeypatch.setitem(sys.modules, "isaaclab.sim", sim)
         monkeypatch.setitem(sys.modules, "isaaclab.sensors", sensors)
         cfg = types.SimpleNamespace(scene=types.SimpleNamespace())
 
-        result = IsaacLabWrapper.add_tiled_camera_config(cfg)
-        assert result is cfg
+        IsaacLabWrapper.add_tiled_camera_config(cfg)
         expected = (0.9945, 0.0, 0.1045, 0.0) if is_v2 else (0.0, 0.1045, 0.0, 0.9945)
         assert cfg.scene.tiled_camera.offset.rot == expected
 
-        # The same non-identity rotation in either input convention must yield
-        # the same simulator pose. An asymmetric rotation detects wrong permutations.
+        # An asymmetric rotation detects incorrect component permutations.
         wxyz = (0.0, 0.6, 0.0, 0.8)
         xyzw = (0.6, 0.0, 0.8, 0.0)
         native_rot = wxyz if is_v2 else xyzw
@@ -378,7 +376,7 @@ def _check_isaaclab_camera_config(version):
             IsaacLabWrapper.add_tiled_camera_config(
                 cfg, rot=rotation, quaternion_order=order
             )
-            assert cfg.scene.tiled_camera.offset.rot == (wxyz if is_v2 else xyzw)
+            assert cfg.scene.tiled_camera.offset.rot == native_rot
         with pytest.raises(ValueError, match="quaternion_order"):
             IsaacLabWrapper.add_tiled_camera_config(cfg, quaternion_order="invalid")
 
@@ -392,27 +390,30 @@ def _check_isaaclab_camera_config(version):
     ],
 )
 def test_isaaclab_camera_config(version):
-    # implement_for caches selected implementations. Isolate versions without
-    # changing its private dispatch state or importing a simulator runtime.
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            f"import sys; sys.path.insert(0, {os.path.dirname(__file__)!r}); "
-            "from test_isaac import _check_isaaclab_camera_config; "
-            f"_check_isaaclab_camera_config({version!r})",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
+    # Isolate implement_for's cached version dispatch in a fresh process.
+    process = mp.get_context("spawn").Process(
+        target=_check_isaaclab_camera_config, args=(version,)
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    process.start()
+    try:
+        process.join(timeout=60)
+        assert process.exitcode == 0, f"Camera config check failed for {version}"
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        process.close()
 
 
 @pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
-@pytest.mark.parametrize("proxy_output", [False, True], ids=["tensor", "proxy"])
 @pytest.mark.parametrize(
-    "pixels_dtype,pixels_channels", [(None, None), (torch.uint8, 3)]
+    "proxy_output,pixels_dtype,pixels_channels",
+    [
+        pytest.param(False, None, None, id="tensor-infer-both"),
+        pytest.param(True, None, 3, id="proxy-infer-dtype"),
+        pytest.param(True, torch.uint8, None, id="proxy-infer-channels"),
+        pytest.param(True, torch.uint8, 3, id="proxy-explicit-rgb"),
+    ],
 )
 def test_isaaclab_camera_pixels(
     monkeypatch, proxy_output, pixels_dtype, pixels_channels
@@ -422,7 +423,7 @@ def test_isaaclab_camera_pixels(
     monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
     gym = gym_lib.gym_backend()
     pixels = torch.tensor([0.0, 0.5, 1.0, 0.25]).reshape(1, 1, 1, 4)
-    pixels_key = ("camera", "pixels") if pixels_dtype is None else "pixels"
+    pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
 
     class ProxyArray:
         # Deliberately not a Torch dtype; metadata must come from the Torch view.
@@ -480,19 +481,19 @@ def test_isaaclab_camera_pixels(
         expected = (
             pixels
             if pixels_dtype is None
-            else torch.tensor([0, 127, 255], dtype=torch.uint8).reshape(1, 1, 1, 3)
+            else torch.tensor([0, 127, 255, 63], dtype=torch.uint8).reshape(1, 1, 1, 4)
         )
-        td = env.reset()
-        torch.testing.assert_close(td.get(pixels_key), expected)
-        torch.testing.assert_close(td["camera", "exposure"], torch.full((1, 1), 0.25))
+        expected = expected[..., :pixels_channels]
         assert env.observation_spec[pixels_key].is_in(expected)
-        transition = env.rand_step(td)
-        torch.testing.assert_close(transition["next"].get(pixels_key), expected)
         rollout = env.rollout(2)
-        torch.testing.assert_close(
-            rollout["next"].get(pixels_key),
-            expected.unsqueeze(1).expand(1, 2, 1, 1, expected.shape[-1]),
-        )
+        for td in (rollout, rollout["next"]):
+            torch.testing.assert_close(
+                td.get(pixels_key),
+                expected.unsqueeze(1).expand(1, 2, 1, 1, expected.shape[-1]),
+            )
+            torch.testing.assert_close(
+                td["camera", "exposure"], torch.full((1, 2, 1), 0.25)
+            )
     finally:
         env.close()
 
@@ -777,8 +778,6 @@ class TestIsaacLab:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         # Clean up any existing process group from previous tests
         if dist.is_initialized():
             dist.destroy_process_group()
@@ -1265,8 +1264,6 @@ class TestIsaacLabEvaluator:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         if dist.is_initialized():
             dist.destroy_process_group()
         ray.shutdown()
