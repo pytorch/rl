@@ -1084,7 +1084,9 @@ class TransformersWrapper(LLMWrapperBase):
             ..., tokens_prompt_padded.shape[-1] :
         ]
 
-        attention_mask_response_padded = tokens_response_padded != pad_val
+        attention_mask_response_padded = self._response_attention_mask(
+            tokens_response_padded, pad_val
+        )
         if self.num_samples:
             attention_mask_full_padded = torch.cat(
                 [
@@ -1671,8 +1673,23 @@ class TransformersWrapper(LLMWrapperBase):
         pad_val = getattr(self.tokenizer, "pad_token_id", None)
         if pad_val is None:
             pad_val = self.padding_value
-        attention_mask_reponse_padded = tokens_response_padded != pad_val
-        attention_mask_full_padded = tokens_full_padded != pad_val
+        attention_mask_reponse_padded = self._response_attention_mask(
+            tokens_response_padded, pad_val
+        )
+        if self.num_samples:
+            attention_mask_full_padded = torch.cat(
+                [
+                    attention_mask_prompt_padded.repeat_interleave(
+                        self.num_samples, dim=0
+                    ),
+                    attention_mask_reponse_padded,
+                ],
+                dim=-1,
+            )
+        else:
+            attention_mask_full_padded = torch.cat(
+                [attention_mask_prompt_padded, attention_mask_reponse_padded], dim=-1
+            )
         tokens_response_unpadded = _unpad_tensors(
             tokens_response_padded, attention_mask_reponse_padded, as_nested=False
         )
@@ -2251,6 +2268,35 @@ class TransformersWrapper(LLMWrapperBase):
         finally:
             self._in_get_dist_call = False
             self.out_keys.remove("logits")
+
+    def _response_attention_mask(
+        self, tokens_response_padded: torch.Tensor, pad_val: int | None
+    ) -> torch.Tensor:
+        """Build response attention mask, keeping generated EOS when ``pad_token_id == eos_token_id``."""
+        if pad_val is None:
+            return torch.ones_like(tokens_response_padded, dtype=torch.bool)
+        eos_token_id = self.generate_kwargs.get("eos_token_id")
+        if eos_token_id is None:
+            eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
+        if eos_token_id is not None:
+            eos_matches_pad = (
+                pad_val in eos_token_id
+                if isinstance(eos_token_id, (list, tuple))
+                else eos_token_id == pad_val
+            )
+            if eos_matches_pad:
+                if isinstance(eos_token_id, (list, tuple)):
+                    is_eos = torch.isin(
+                        tokens_response_padded,
+                        torch.tensor(
+                            eos_token_id, device=tokens_response_padded.device
+                        ),
+                    )
+                else:
+                    is_eos = tokens_response_padded == eos_token_id
+                eos_cumsum = is_eos.long().cumsum(dim=-1)
+                return (eos_cumsum - is_eos.long()) == 0
+        return tokens_response_padded != pad_val
 
     def _set_prompt_response_masks(
         self,

@@ -4930,6 +4930,157 @@ class TestMaskPreservation:
                 td, mask_key=("masks", "nonexistent_mask"), padding_side="left"
             )
 
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    def test_logprobs_derives_prompt_response_masks_left_padded_unequal_lengths(
+        self,
+        transformers_instance,
+        pad_output,
+    ):
+        model, tokenizer = transformers_instance
+        pad_id = tokenizer.pad_token_id
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            return_log_probs=True,
+            pad_output=pad_output,
+        )
+
+        prompt_padded = torch.tensor([[pad_id, 3], [1, 2]], dtype=torch.long)
+        full_padded = torch.tensor(
+            [[pad_id, pad_id, 3, 4, 5], [1, 2, 6, 7, 8]], dtype=torch.long
+        )
+        full_attn = torch.tensor(
+            [
+                [False, False, True, True, True],
+                [True, True, True, True, True],
+            ],
+            dtype=torch.bool,
+        )
+        expected_prompt_padded = torch.tensor(
+            [
+                [False, False, True, False, False],
+                [True, True, False, False, False],
+            ],
+            dtype=torch.bool,
+        )
+        expected_response_padded = torch.tensor(
+            [
+                [False, False, False, True, True],
+                [False, False, True, True, True],
+            ],
+            dtype=torch.bool,
+        )
+
+        td = TensorDict(
+            {
+                "tokens": Tokens(prompt=prompt_padded, full=full_padded),
+                "masks": Masks(all_attention_mask=full_attn),
+            },
+            batch_size=(2,),
+        ).to_lazystack(0)
+        if not pad_output:
+            prompt_attn = prompt_padded != pad_id
+            for _td, pm_row, fm_row in zip(
+                td.unbind(0), prompt_attn, full_attn, strict=True
+            ):
+                _td["tokens"].prompt = _td["tokens"].prompt[pm_row]
+                _td["tokens"].full = _td["tokens"].full[fm_row]
+                _td["masks"].all_attention_mask = _td["masks"].all_attention_mask[
+                    fm_row
+                ]
+
+        out = wrapper(td)
+        prompt_masks = out.get(("masks", "all_prompt_mask"), as_list=not pad_output)
+        response_masks = out.get(("masks", "all_response_mask"), as_list=not pad_output)
+        if pad_output:
+            assert torch.equal(prompt_masks, expected_prompt_padded)
+            assert torch.equal(response_masks, expected_response_padded)
+        else:
+            for i in range(2):
+                m = full_attn[i]
+                assert torch.equal(prompt_masks[i], expected_prompt_padded[i][m])
+                assert torch.equal(response_masks[i], expected_response_padded[i][m])
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    def test_generate_keeps_eos_when_pad_equals_eos(
+        self,
+        transformers_instance,
+        monkeypatch,
+        pad_output,
+        input_mode,
+    ):
+        model, tokenizer = transformers_instance
+        eos_id = tokenizer.eos_token_id
+        orig_pad_id = tokenizer.pad_token_id
+        tokenizer.pad_token_id = eos_id
+        try:
+            wrapper = TransformersWrapper(
+                model,
+                tokenizer=tokenizer,
+                input_mode=input_mode,
+                generate=True,
+                generate_kwargs={"max_new_tokens": 3, "do_sample": False},
+                pad_output=pad_output,
+            )
+            td, _, _ = self._build_transformers_td(
+                tokenizer,
+                input_mode=input_mode,
+                pad_output=pad_output,
+                masks_key="masks",
+                include_assistant_mask=False,
+                generate=True,
+            )
+
+            def _fake_generate(input_ids, attention_mask=None, **kwargs):
+                resp = torch.tensor(
+                    [
+                        [eos_id, eos_id, eos_id],
+                        [7, eos_id, eos_id],
+                    ],
+                    device=input_ids.device,
+                    dtype=input_ids.dtype,
+                )
+                logits = tuple(
+                    torch.zeros(
+                        input_ids.shape[0],
+                        model.config.vocab_size,
+                        device=input_ids.device,
+                    )
+                    for _ in range(3)
+                )
+                return {
+                    "sequences": torch.cat([input_ids, resp], dim=-1),
+                    "logits": logits,
+                }
+
+            monkeypatch.setattr(model, "generate", _fake_generate)
+            out = wrapper(td)
+            response_masks = out.get(
+                ("masks", "all_response_mask"), as_list=not pad_output
+            )
+            if pad_output:
+                expected_resp = torch.tensor(
+                    [
+                        [True, False, False],
+                        [True, True, False],
+                    ],
+                    dtype=torch.bool,
+                )
+                assert torch.equal(response_masks[:, -3:], expected_resp)
+            else:
+                response_tokens = out.get(("tokens", "response"), as_list=True)
+                assert response_tokens[0].tolist() == [eos_id]
+                assert response_tokens[1].tolist() == [7, eos_id]
+                assert response_masks[0][-1:].tolist() == [True]
+                assert response_masks[1][-2:].tolist() == [True, True]
+        finally:
+            tokenizer.pad_token_id = orig_pad_id
+
     @pytest.mark.skipif(not _has_vllm, reason="vllm not available")
     @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
     @pytest.mark.parametrize("input_mode", ["tokens", "text"])

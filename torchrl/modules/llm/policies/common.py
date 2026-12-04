@@ -1623,31 +1623,61 @@ class LLMWrapperBase(TensorDictModuleBase):
             prompt_tokens = td.get(
                 prompt_key,
                 default=None,
-                as_list=not self.pad_output,
+                as_list=True,
             )
             attn_mask = masks_obj.get(
                 "all_attention_mask",
                 default=None,
                 as_list=not self.pad_output,
             )
-            if prompt_tokens is not None and attn_mask is not None:
+            if (
+                prompt_tokens is not None
+                and all(pt is not None for pt in prompt_tokens)
+                and attn_mask is not None
+            ):
+                tokenizer = getattr(self, "tokenizer", None)
+                pad_val = getattr(tokenizer, "pad_token_id", None)
+                if pad_val is None:
+                    pad_val = getattr(self, "padding_value", None)
+
+                target_device = (
+                    attn_mask.device if self.pad_output else attn_mask[0].device
+                )
+
+                def _valid_prompt_len(pt: torch.Tensor) -> torch.Tensor:
+                    if pad_val is None:
+                        return torch.full(
+                            pt.shape[:-1],
+                            pt.size(-1),
+                            device=target_device,
+                            dtype=torch.long,
+                        )
+                    non_pad = pt != pad_val
+                    has_tokens = non_pad.any(dim=-1)
+                    first_non_pad = non_pad.int().argmax(dim=-1)
+                    return torch.where(has_tokens, pt.size(-1) - first_non_pad, 0).to(
+                        device=target_device, dtype=torch.long
+                    )
+
                 if self.pad_output:
-                    prompt_len = prompt_tokens.shape[-1]
-                    prompt_mask = attn_mask.bool().clone()
-                    prompt_mask[..., prompt_len:] = False
-                    response_mask = attn_mask.bool().clone()
-                    response_mask[..., :prompt_len] = False
+                    am_b = attn_mask.bool()
+                    valid_idx = am_b.cumsum(dim=-1)
+                    n_prompt = torch.stack(
+                        [_valid_prompt_len(pt) for pt in prompt_tokens], dim=0
+                    )
+                    while n_prompt.ndim < am_b.ndim:
+                        n_prompt = n_prompt.unsqueeze(-1)
+                    prompt_mask = am_b & (valid_idx <= n_prompt)
+                    response_mask = am_b & (valid_idx > n_prompt)
                 else:
                     prompt_mask = []
                     response_mask = []
                     for am, pt in zip(attn_mask, prompt_tokens, strict=True):
                         am_b = am.bool()
-                        pm = am_b.clone()
-                        pm[..., pt.size(-1) :] = False
-                        rm = am_b.clone()
-                        rm[..., : pt.size(-1)] = False
-                        prompt_mask.append(pm)
-                        response_mask.append(rm)
+                        valid_idx = am_b.cumsum(dim=-1)
+                        n_p = _valid_prompt_len(pt).unsqueeze(-1)
+                        prompt_mask.append(am_b & (valid_idx <= n_p))
+                        response_mask.append(am_b & (valid_idx > n_p))
                 if (
                     masks_obj.get(
                         "all_prompt_mask", default=None, as_list=not self.pad_output
