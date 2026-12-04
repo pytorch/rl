@@ -139,10 +139,10 @@ class ClipTransform(Transform):
         )
 
     def transform_reward_spec(self, reward_spec: TensorSpec) -> TensorSpec:
-        for key in self.in_keys:
-            if key in self.parent.reward_keys:
-                spec = reward_spec[key]
-                reward_spec[key] = Bounded(
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
+            if in_key in self.parent.reward_keys:
+                spec = reward_spec[in_key]
+                reward_spec[out_key] = Bounded(
                     shape=spec.shape,
                     device=spec.device,
                     dtype=spec.dtype,
