@@ -23,7 +23,6 @@ import torchrl.testing.env_helper
 from tensordict import assert_allclose_td, TensorDict
 from tensordict.nn import TensorDictModule as Mod, TensorDictSequential as Seq
 from torch import multiprocessing as mp
-
 from torchrl._utils import logger as torchrl_logger
 from torchrl.collectors import Collector, Evaluator
 from torchrl.collectors.distributed import RayCollector
@@ -51,6 +50,10 @@ if _has_isaac:
 
 _has_isaaclab = importlib.util.find_spec("isaaclab") is not None
 _has_ray = importlib.util.find_spec("ray") is not None
+_has_gymnasium = importlib.util.find_spec("gymnasium") is not None
+
+if _has_ray:
+    import ray
 
 # Ray / process backends pickle the factory callables and import them by
 # qualified name in the child / actor process.  Locally-defined helpers in
@@ -340,6 +343,154 @@ def _install_fake_isaaclab(monkeypatch):
     return ManagerBasedEnv, DirectRLEnv, DirectMARLEnv
 
 
+def _check_isaaclab_camera_config(version):
+    """Exercise camera configuration in a fresh process for version dispatch."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _install_fake_isaaclab(monkeypatch)
+        sys.modules["isaaclab"].__version__ = version
+        monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+        sim = types.ModuleType("isaaclab.sim")
+        sim.PinholeCameraCfg = types.SimpleNamespace
+        sensors = types.ModuleType("isaaclab.sensors")
+
+        class CameraConfig(types.SimpleNamespace):
+            OffsetCfg = types.SimpleNamespace
+
+        is_v2 = version == "0.47.2"
+        setattr(sensors, "TiledCameraCfg" if is_v2 else "CameraCfg", CameraConfig)
+        monkeypatch.setitem(sys.modules, "isaaclab.sim", sim)
+        monkeypatch.setitem(sys.modules, "isaaclab.sensors", sensors)
+        cfg = types.SimpleNamespace(scene=types.SimpleNamespace())
+
+        IsaacLabWrapper.add_tiled_camera_config(cfg)
+        expected = (0.9945, 0.0, 0.1045, 0.0) if is_v2 else (0.0, 0.1045, 0.0, 0.9945)
+        assert cfg.scene.tiled_camera.offset.rot == expected
+
+        # An asymmetric rotation detects incorrect component permutations.
+        wxyz = (0.0, 0.6, 0.0, 0.8)
+        xyzw = (0.6, 0.0, 0.8, 0.0)
+        native_rot = wxyz if is_v2 else xyzw
+        IsaacLabWrapper.add_tiled_camera_config(cfg, rot=native_rot)
+        assert cfg.scene.tiled_camera.offset.rot == native_rot
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        pytest.param("0.47.2", id="lab-2.3-core"),
+        pytest.param("3.0.0", id="lab-3.0-wheel"),
+        pytest.param("28.0.0", id="lab-3.0-source-core"),
+    ],
+)
+def test_isaaclab_camera_config(version):
+    # Isolate implement_for's cached version dispatch in a fresh process.
+    process = mp.get_context("spawn").Process(
+        target=_check_isaaclab_camera_config, args=(version,)
+    )
+    process.start()
+    try:
+        process.join(timeout=60)
+        assert process.exitcode == 0, f"Camera config check failed for {version}"
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        process.close()
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+@pytest.mark.parametrize(
+    "proxy_output,pixels_dtype,pixels_channels",
+    [
+        pytest.param(False, None, None, id="tensor-infer-both"),
+        pytest.param(True, None, 3, id="proxy-infer-dtype"),
+        pytest.param(True, torch.uint8, None, id="proxy-infer-channels"),
+        pytest.param(True, torch.uint8, 3, id="proxy-explicit-rgb"),
+    ],
+)
+def test_isaaclab_camera_pixels(
+    monkeypatch, proxy_output, pixels_dtype, pixels_channels
+):
+    ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
+    monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+    gym = gym_lib.gym_backend()
+    pixels = torch.tensor([0.0, 0.5, 1.0, 0.25]).reshape(1, 1, 1, 4)
+    pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
+
+    class ProxyArray:
+        # Deliberately not a Torch dtype; metadata must come from the Torch view.
+        dtype = object()
+        torch = pixels
+
+    class CameraEnv(ManagerBasedEnv, gym.Env):
+        num_envs = 1
+        observation_space = gym.spaces.Dict(
+            {
+                "policy": gym.spaces.Box(-1, 1, shape=(1, 1)),
+                "camera": gym.spaces.Dict(
+                    {"exposure": gym.spaces.Box(-1, 1, shape=(1, 1))}
+                ),
+            }
+        )
+        action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
+
+        def __init__(self):
+            self.scene = types.SimpleNamespace(
+                sensors={
+                    "tiled_camera": types.SimpleNamespace(
+                        cfg=types.SimpleNamespace(height=1, width=1),
+                        data=types.SimpleNamespace(
+                            output={"rgb": ProxyArray() if proxy_output else pixels}
+                        ),
+                    )
+                }
+            )
+
+        def reset(self, *, seed=None, options=None):
+            return {
+                "policy": torch.zeros(1, 1),
+                "camera": {"exposure": torch.full((1, 1), 0.25)},
+            }, {}
+
+        def step(self, action):
+            return (
+                self.reset()[0],
+                torch.zeros(1),
+                torch.zeros(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+                {},
+            )
+
+    env = IsaacLabWrapper(
+        CameraEnv(),
+        device=torch.device("cpu"),
+        from_tiled_camera=True,
+        pixels_key=pixels_key,
+        pixels_dtype=pixels_dtype,
+        pixels_channels=pixels_channels,
+    )
+    try:
+        expected = (
+            pixels
+            if pixels_dtype is None
+            else torch.tensor([0, 127, 255, 63], dtype=torch.uint8).reshape(1, 1, 1, 4)
+        )
+        expected = expected[..., :pixels_channels]
+        assert env.observation_spec[pixels_key].is_in(expected)
+        rollout = env.rollout(2)
+        for td in (rollout, rollout["next"]):
+            torch.testing.assert_close(
+                td.get(pixels_key),
+                expected.unsqueeze(1).expand(1, 2, 1, 1, expected.shape[-1]),
+            )
+            torch.testing.assert_close(
+                td["camera", "exposure"], torch.full((1, 2, 1), 0.25)
+            )
+    finally:
+        env.close()
+
+
 def test_isaaclab_direct_env_detection_is_native_autoreset_opt_in(monkeypatch):
     ManagerBasedEnv, DirectRLEnv, DirectMARLEnv = _install_fake_isaaclab(monkeypatch)
     monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
@@ -620,8 +771,6 @@ class TestIsaacLab:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         # Clean up any existing process group from previous tests
         if dist.is_initialized():
             dist.destroy_process_group()
@@ -1108,8 +1257,6 @@ class TestIsaacLabEvaluator:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         if dist.is_initialized():
             dist.destroy_process_group()
         ray.shutdown()
@@ -1222,3 +1369,7 @@ class TestIsaacLabEvaluator:
             assert torch.isfinite(torch.as_tensor(result["eval/reward"]))
         finally:
             evaluator.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, *sys.argv[1:]]))

@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Bounded, Unbounded
 from torchrl.envs.libs.gym import GymWrapper
 
@@ -44,6 +45,22 @@ def _isaac_data_to_torch(value: Any) -> torch.Tensor:
     if hasattr(value, "__dlpack__"):
         return torch.from_dlpack(value)
     return torch.as_tensor(value)
+
+
+# Source installations use the core package version (e.g. 0.47.2 for Lab 2.3,
+# 28.0.0 for Lab 3.0), while release wheels can use the distribution version.
+@implement_for("isaaclab", None, "3.0")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:
+    from isaaclab.sensors import TiledCameraCfg
+
+    return TiledCameraCfg, "wxyz"
+
+
+@implement_for("isaaclab", "3.0")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:  # noqa: F811
+    from isaaclab.sensors import CameraCfg
+
+    return CameraCfg, "xyzw"
 
 
 class IsaacLabWrapper(GymWrapper):
@@ -80,9 +97,11 @@ class IsaacLabWrapper(GymWrapper):
         pixels_dtype (torch.dtype, optional): dtype used for the output pixels.
             If ``torch.uint8`` is requested and the camera returns floating
             point data, values are scaled from ``[0, 1]`` to ``[0, 255]``.
-            Defaults to ``torch.uint8``.
+            ``None`` preserves the sensor's Torch dtype. Defaults to
+            ``torch.uint8``.
         pixels_channels (int, optional): Number of channels to keep from the
-            camera output. Defaults to ``3``.
+            camera output. ``None`` preserves all channels, including alpha
+            when present. Defaults to ``3``.
 
     For other arguments, see the :class:`torchrl.envs.GymWrapper` documentation.
 
@@ -190,7 +209,7 @@ class IsaacLabWrapper(GymWrapper):
 
     @staticmethod
     def add_tiled_camera_config(
-        env_cfg,
+        env_cfg: Any,
         *,
         sensor_name: str = "tiled_camera",
         data_type: str = "rgb",
@@ -206,44 +225,47 @@ class IsaacLabWrapper(GymWrapper):
         horizontal_aperture: float = 20.955,
         clipping_range: tuple[float, float] = (0.1, 100.0),
         render_interval: int | None = None,
-    ):
-        """Attach an Isaac Lab :class:`~isaaclab.sensors.TiledCameraCfg`.
+    ) -> Any:
+        """Attach an Isaac Lab camera sensor configuration.
 
-        This helper mutates an Isaac Lab environment config before the env is
-        instantiated, making headless RGB capture available through
-        :class:`IsaacLabWrapper` with ``from_tiled_camera=True``.
+        Call before creating the environment, then wrap it with
+        ``from_tiled_camera=True``. Uses ``CameraCfg`` on Isaac Lab 3.x and
+        ``TiledCameraCfg`` on 2.x.
 
         Args:
-            env_cfg: Isaac Lab environment config to mutate.
+            env_cfg (Any): Isaac Lab environment config to mutate.
+
+        Keyword Args:
             sensor_name (str, optional): Name used in ``env.scene.sensors``.
                 Defaults to ``"tiled_camera"``.
             data_type (str, optional): Camera output data type. Defaults to
                 ``"rgb"``.
             renderer_backend (str, optional): Renderer backend to use for the
-                tiled camera. ``"isaac_rtx"`` keeps Isaac Lab's default RTX
-                renderer, ``"newton_warp"`` uses the Isaac Lab Newton Warp
-                renderer, and ``"ovrtx"`` uses the OVRTX renderer. Defaults to
-                ``None``, which keeps the Isaac Lab default.
+                camera: ``"isaac_rtx"``, ``"newton_warp"`` or ``"ovrtx"``.
+                Defaults to ``None`` (Isaac Lab's default renderer).
             renderer_cfg (object, optional): Explicit renderer configuration
-                object to pass to :class:`~isaaclab.sensors.TiledCameraCfg`.
-                This cannot be combined with ``renderer_backend``.
+                object to pass to the camera configuration.
+                Mutually exclusive with ``renderer_backend``. Defaults to ``None``.
             width (int, optional): Camera image width. Defaults to ``320``.
             height (int, optional): Camera image height. Defaults to ``240``.
-            pos (tuple of float, optional): Camera position offset.
-            rot (tuple of float, optional): Camera orientation offset, as a
-                quaternion in the convention of the installed Isaac Lab:
-                ``(x, y, z, w)`` on 3.x, ``(w, x, y, z)`` on 2.x. Defaults to
-                ``None``, which pitches the camera down by 12 degrees,
-                written in the installed convention.
+            pos (tuple of float, optional): Fixed camera position offset.
+                Defaults to ``(-7.0, 0.0, 3.0)``.
+            rot (tuple of float or None, optional): Fixed camera orientation
+                offset in the installed Isaac Lab's order (WXYZ on 2.x,
+                XYZW on 3.x). Defaults to ``None`` (a 12-degree downward
+                pitch in the world convention).
             convention (str, optional): Orientation convention. Defaults to
                 ``"world"``.
             focal_length (float, optional): Pinhole camera focal length.
+                Defaults to ``24.0``.
             focus_distance (float, optional): Pinhole camera focus distance.
+                Defaults to ``400.0``.
             horizontal_aperture (float, optional): Pinhole camera aperture.
+                Defaults to ``20.955``.
             clipping_range (tuple of float, optional): Near and far clipping
-                planes.
+                planes, fixed for the camera. Defaults to ``(0.1, 100.0)``.
             render_interval (int, optional): Simulation render interval. If
-                omitted, the existing config value is kept.
+                omitted, the existing config value is kept. Defaults to ``None``.
 
         Returns:
             The mutated ``env_cfg``.
@@ -258,7 +280,14 @@ class IsaacLabWrapper(GymWrapper):
         if not _has_isaaclab:
             raise ImportError("Isaac Lab is required to add a tiled camera config.")
         import isaaclab.sim as sim_utils
-        from isaaclab.sensors import TiledCameraCfg
+
+        camera_config, native_order = _isaaclab_camera_config()
+        if rot is None:
+            rot = (
+                (0.9945, 0.0, 0.1045, 0.0)
+                if native_order == "wxyz"
+                else (0.0, 0.1045, 0.0, 0.9945)
+            )
 
         if renderer_backend is not None and renderer_cfg is not None:
             raise ValueError(
@@ -282,19 +311,12 @@ class IsaacLabWrapper(GymWrapper):
 
             renderer_cfg = OVRTXRendererCfg()
 
-        if rot is None:
-            scalar_last = TiledCameraCfg.OffsetCfg().rot[-1] == 1.0
-            rot = (
-                (0.0, 0.1045, 0.0, 0.9945)
-                if scalar_last
-                else (0.9945, 0.0, 0.1045, 0.0)
-            )
         camera_kwargs = {}
         if renderer_cfg is not None:
             camera_kwargs["renderer_cfg"] = renderer_cfg
-        camera_cfg = TiledCameraCfg(
+        camera_cfg = camera_config(
             prim_path="{ENV_REGEX_NS}/Camera",
-            offset=TiledCameraCfg.OffsetCfg(
+            offset=camera_config.OffsetCfg(
                 pos=pos,
                 rot=rot,
                 convention=convention,
@@ -324,16 +346,13 @@ class IsaacLabWrapper(GymWrapper):
             camera = self._get_tiled_camera()
             cfg = camera.cfg
             channels = self.pixels_channels
-            if channels is None:
-                if self.tiled_camera_data_type == "rgb":
-                    channels = 3
-                else:
-                    channels = camera.data.output[self.tiled_camera_data_type].shape[-1]
             dtype = self.pixels_dtype
-            if dtype is None:
-                dtype = _isaac_data_to_torch(
-                    camera.data.output[self.tiled_camera_data_type]
-                ).dtype
+            if channels is None or dtype is None:
+                pixels = self._read_tiled_camera_pixels()
+                if channels is None:
+                    channels = pixels.shape[-1]
+                if dtype is None:
+                    dtype = pixels.dtype
             shape = (*self.batch_size, cfg.height, cfg.width, channels)
             if dtype == torch.uint8:
                 pixels_spec = Bounded(
@@ -378,7 +397,15 @@ class IsaacLabWrapper(GymWrapper):
             observations = dict(observations)
         else:
             observations = {"observation": observations}
-        observations[self.pixels_key] = self._read_tiled_camera_pixels()
+        pixels = self._read_tiled_camera_pixels()
+        if isinstance(self.pixels_key, tuple):
+            # GymLikeEnv's step encoding expects nested dictionaries, not
+            # tuple keys at the root of a plain dict.
+            observations = TensorDict(observations, batch_size=self.batch_size)
+            observations.set(self.pixels_key, pixels)
+            observations = observations.to_dict()
+        else:
+            observations[self.pixels_key] = pixels
         return self._normalize_observation_keys(observations)
 
     def _normalize_observation_keys(self, observations):

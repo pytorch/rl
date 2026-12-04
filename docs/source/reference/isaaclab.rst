@@ -111,9 +111,18 @@ Without ``renderer_backend``, the camera uses Isaac Lab's default RTX
 renderer, for which ``launch_simulation`` starts Isaac Sim and enables cameras
 itself; this requires an Isaac Sim installation.
 
-The camera ``rot`` offset is a quaternion in the convention of the installed
-Isaac Lab: ``(x, y, z, w)`` on 3.x, ``(w, x, y, z)`` on 2.x. The default view,
-behind the robot and pitched down, is converted to the right convention.
+Explicit ``rot`` values pass through unchanged and must use the installed
+Isaac Lab's quaternion order: WXYZ on 2.x, XYZW on 3.x. Omitting ``rot`` keeps
+the same default view on both versions.
+
+Camera outputs use their ``.torch`` views on Isaac Lab 3. Set
+``pixels_dtype=None`` to preserve the sensor dtype and ``pixels_channels=None``
+to preserve all channels, including alpha. ``pixels_key`` also accepts nested
+keys such as ``("camera", "pixels")``.
+
+Use ``from_tiled_camera=True`` for pixel observations on Isaac Lab 3; the legacy
+``from_pixels=True`` path requires an ``rgb_array`` render output it no longer
+provides.
 
 Cluster rendering dependencies
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
