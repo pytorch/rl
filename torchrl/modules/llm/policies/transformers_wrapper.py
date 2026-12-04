@@ -1022,7 +1022,9 @@ class TransformersWrapper(LLMWrapperBase):
         else:
             return text + response_text
 
-    def _generate_from_text(self, text, cfg, out) -> TensorDictBase:
+    def _generate_from_text(
+        self, text, cfg, out, td: TensorDictBase | None = None
+    ) -> TensorDictBase:
         """Generate text from text input."""
         pad_val = self.tokenizer.pad_token_id
 
@@ -1177,8 +1179,13 @@ class TransformersWrapper(LLMWrapperBase):
                     as_nested=False,
                 )
                 masks_obj.all_attention_mask = attention_mask_full_unpadded
-        masks_obj.all_assistant_mask = None
         masks_obj.padded = MetaData(self.pad_output)
+        self._preserve_assistant_mask(
+            td,
+            masks_obj,
+            attention_mask=attention_mask_prompt_padded,
+            response_mask=attention_mask_response_padded,
+        )
         out.set(self.masks_key, masks_obj)
 
         if self.return_log_probs:
@@ -1421,7 +1428,7 @@ class TransformersWrapper(LLMWrapperBase):
             text = text.tolist()
         if not isinstance(text, list):
             raise ValueError(f"Expected list of text for text input, got {type(text)}")
-        return self._generate_from_text(text, cfg, out)
+        return self._generate_from_text(text, cfg, out, td=td)
 
     def _from_transformers_logprobs_text(self, td, cfg, out, logits_only=False):
         """Compute log-probs from text input."""
@@ -1567,7 +1574,6 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             attention_mask_full_unpadded = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1575,9 +1581,9 @@ class TransformersWrapper(LLMWrapperBase):
                 as_nested=False,
             )
             masks_obj.all_attention_mask = attention_mask_full_unpadded
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_assistant_mask(
+            td, masks_obj, attention_mask=attention_mask_full_padded
+        )
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1643,7 +1649,7 @@ class TransformersWrapper(LLMWrapperBase):
             if attention_mask_prompt_padded is None:
                 attention_mask_prompt_padded = input_ids_prompt_padded != pad_val
         return self._generate_from_tokens(
-            input_ids_prompt_padded, attention_mask_prompt_padded, cfg, out
+            input_ids_prompt_padded, attention_mask_prompt_padded, cfg, out, td=td
         )
 
     def _generate_from_tokens(
@@ -1652,6 +1658,7 @@ class TransformersWrapper(LLMWrapperBase):
         attention_mask_prompt_padded: torch.Tensor,
         cfg: dict | None,
         out: TensorDictBase,
+        td: TensorDictBase | None = None,
     ) -> TensorDictBase:
         if cfg is not None:
             kwargs = copy(self.generate_kwargs)
@@ -1753,8 +1760,13 @@ class TransformersWrapper(LLMWrapperBase):
             ).bool()
             del _td["tokens"]
             masks_obj.update(_td)
-        masks_obj.all_assistant_mask = None
         masks_obj.padded = MetaData(self.pad_output)
+        self._preserve_assistant_mask(
+            td,
+            masks_obj,
+            attention_mask=attention_mask_prompt_padded,
+            response_mask=attention_mask_reponse_padded,
+        )
         out.set(self.masks_key, masks_obj)
 
         if self.return_log_probs:
@@ -1937,16 +1949,15 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
         else:
             masks_obj.all_attention_mask = _unpad_tensors(
                 attention_mask_full_padded.bool(),
                 attention_mask_full_padded,
                 as_nested=False,
             )
-            masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
-            )
+        self._preserve_assistant_mask(
+            td, masks_obj, attention_mask=attention_mask_full_padded
+        )
 
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
