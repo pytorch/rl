@@ -101,8 +101,6 @@ TensorDict. The Newton Warp renderer runs without Isaac Sim:
         renderer_backend="newton_warp",
         width=320,
         height=240,
-        rot=(0.9945, 0.0, 0.1045, 0.0),
-        quaternion_order="wxyz",
     )
     with launch_simulation(env_cfg, args_cli):
         env = IsaacLabWrapper(gym.make("Isaac-Ant", cfg=env_cfg), from_tiled_camera=True)
@@ -113,11 +111,9 @@ Without ``renderer_backend``, the camera uses Isaac Lab's default RTX
 renderer, for which ``launch_simulation`` starts Isaac Sim and enables cameras
 itself; this requires an Isaac Sim installation.
 
-Explicit camera rotations default to the installed Isaac Lab's quaternion
-order: WXYZ on 2.x, XYZW on 3.x. Set ``quaternion_order="wxyz"`` or ``"xyzw"``
-to reuse a rotation across versions, as above. Omitting ``rot`` keeps the same
-default view on both versions. Quaternion order is independent of the camera
-coordinate-frame ``convention``.
+Explicit ``rot`` values pass through unchanged and must use the installed
+Isaac Lab's quaternion order: WXYZ on 2.x, XYZW on 3.x. Omitting ``rot`` keeps
+the same default view on both versions.
 
 Camera outputs use their ``.torch`` views on Isaac Lab 3. Set
 ``pixels_dtype=None`` to preserve the sensor dtype and ``pixels_channels=None``

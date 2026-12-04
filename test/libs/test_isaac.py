@@ -372,13 +372,6 @@ def _check_isaaclab_camera_config(version):
         native_rot = wxyz if is_v2 else xyzw
         IsaacLabWrapper.add_tiled_camera_config(cfg, rot=native_rot)
         assert cfg.scene.tiled_camera.offset.rot == native_rot
-        for order, rotation in (("wxyz", wxyz), ("xyzw", xyzw)):
-            IsaacLabWrapper.add_tiled_camera_config(
-                cfg, rot=rotation, quaternion_order=order
-            )
-            assert cfg.scene.tiled_camera.offset.rot == native_rot
-        with pytest.raises(ValueError, match="quaternion_order"):
-            IsaacLabWrapper.add_tiled_camera_config(cfg, quaternion_order="invalid")
 
 
 @pytest.mark.parametrize(

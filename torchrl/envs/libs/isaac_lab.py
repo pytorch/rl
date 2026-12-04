@@ -219,7 +219,6 @@ class IsaacLabWrapper(GymWrapper):
         height: int = 240,
         pos: tuple[float, float, float] = (-7.0, 0.0, 3.0),
         rot: tuple[float, float, float, float] | None = None,
-        quaternion_order: Literal["native", "wxyz", "xyzw"] = "native",
         convention: Literal["opengl", "ros", "world"] = "world",
         focal_length: float = 24.0,
         focus_distance: float = 400.0,
@@ -252,12 +251,9 @@ class IsaacLabWrapper(GymWrapper):
             pos (tuple of float, optional): Fixed camera position offset.
                 Defaults to ``(-7.0, 0.0, 3.0)``.
             rot (tuple of float or None, optional): Fixed camera orientation
-                offset in ``quaternion_order``. Defaults to ``None`` (a
-                12-degree downward pitch in the world convention).
-            quaternion_order (str, optional): Component order of ``rot``,
-                either ``"wxyz"``, ``"xyzw"`` or the default ``"native"``
-                (WXYZ on 2.x, XYZW on 3.x). Only converts the camera offset;
-                independent of ``convention``. Ignored when ``rot=None``.
+                offset in the installed Isaac Lab's order (WXYZ on 2.x,
+                XYZW on 3.x). Defaults to ``None`` (a 12-degree downward
+                pitch in the world convention).
             convention (str, optional): Orientation convention. Defaults to
                 ``"world"``.
             focal_length (float, optional): Pinhole camera focal length.
@@ -285,17 +281,13 @@ class IsaacLabWrapper(GymWrapper):
             raise ImportError("Isaac Lab is required to add a tiled camera config.")
         import isaaclab.sim as sim_utils
 
-        if quaternion_order not in ("native", "wxyz", "xyzw"):
-            raise ValueError("quaternion_order must be 'native', 'wxyz' or 'xyzw'.")
         camera_config, native_order = _isaaclab_camera_config()
         if rot is None:
-            rot = (0.9945, 0.0, 0.1045, 0.0)
-            quaternion_order = "wxyz"
-        if quaternion_order != "native" and quaternion_order != native_order:
-            if quaternion_order == "wxyz":
-                rot = (*rot[1:], rot[0])
-            else:
-                rot = (rot[-1], *rot[:-1])
+            rot = (
+                (0.9945, 0.0, 0.1045, 0.0)
+                if native_order == "wxyz"
+                else (0.0, 0.1045, 0.0, 0.9945)
+            )
 
         if renderer_backend is not None and renderer_cfg is not None:
             raise ValueError(
