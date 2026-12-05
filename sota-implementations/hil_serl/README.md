@@ -7,6 +7,10 @@ Robosuite Lift stands in for the robot, a scripted controller for the person
 who corrects the policy, and the simulator's success flag for the person who
 answers reward questions.
 
+The TorchRL documentation page "HIL-SERL in a nutshell"
+(`docs/source/reference/hil_serl.rst`) explains how the method maps onto
+TorchRL components. This file covers running the recipe.
+
 ## Setup
 
 ```bash
