@@ -2,31 +2,14 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
-"""HIL-SERL and related methods as configurations of one Trainer.
+"""HIL-SERL and related methods as configurations of one OfflineToOnlineTrainer.
 
-The same learner, an OfflineToOnlineTrainer with a demo buffer and an online
-buffer, runs every method in method/: the simulator's reward (oracle), a fixed
-success classifier (hil_serl), a classifier whose claimed successes are
-checked (claimed), and VICE-RAQ, which asks about the most confident states
-and refits the classifier on the answers (vice_raq). Methods differ only in
-which hooks are registered and how they are configured.
-
-hil_serl_review runs HIL-SERL the way its authors fix a classifier: every
-success the classifier claims is reviewed, the reviewed ones are left as they
-are in the buffers, and the false ones are saved (feedback.answers_out) as
-negatives for the next classifier. A round stops once it has found
-protocol.stop_after_false_positives of them, since nobody reviews thousands of
-false successes before fixing the classifier; a classifier is ready once a
-whole run reviews at least one claimed success and finds no false ones. Other
-query rules never mark a classifier ready, as their questions are not claimed
-successes. Each run writes protocol.json and logs protocol/* so the rounds of
-one seed add up their questions and human time.
-
-The simulator's success flag stands in for the person answering questions,
-through an OracleAnswerer. Nothing else in training reads it; the diagnostics
-that do (false claims, label error in replay) can be turned off with
-logger.oracle_diagnostics=false, and replay.store_oracle=false removes it
-from the stored data altogether.
+Each file in method/ picks a reward source and the reward-feedback hooks that
+run: the simulator's reward (oracle), a fixed success classifier (hil_serl), a
+classifier whose claimed successes are checked (claimed, hil_serl_review), and
+VICE-RAQ (vice_raq). The simulator's success flag stands in for the person
+answering questions. README.md describes the methods, the review protocol and
+the expected results.
 """
 from __future__ import annotations
 
@@ -101,11 +84,7 @@ def _median_seconds(fn, calls, *, sync=False):
 
 @torch.no_grad()
 def policy_latency(actor, example, onnx_dir=None, calls=200):
-    """Times one deterministic action in torch and, when onnxruntime is installed, ONNX.
-
-    The ONNX graph is exported from a CPU copy of the current actor, the way a
-    robot-side process would receive it, and compared with that copy.
-    """
+    """Times one deterministic action in torch and, when onnxruntime is installed, in ONNX on a CPU copy of the actor."""
     out = {}
     with set_exploration_type(ExplorationType.DETERMINISTIC):
         out["latency/policy_torch_us"] = 1e6 * _median_seconds(
@@ -197,7 +176,7 @@ def make_query_rule(cfg):
     raise ValueError(f"Unknown query rule {cfg.feedback.query_rule!r}.")
 
 
-@hydra.main(version_base="1.3", config_path="", config_name="config_learner")
+@hydra.main(version_base="1.3", config_path="", config_name="config")
 def main(cfg: DictConfig):
     device = (
         torch.device(cfg.network.device)

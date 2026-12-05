@@ -4,34 +4,13 @@
 # LICENSE file in the root directory of this source tree.
 """Trains the HIL-SERL success classifier on labelled Lift states.
 
-HIL-SERL trains its success classifier on about 200 successes and 1000
-failures recorded by a person. Two sources are supported:
-
-- classifier.source=human uses the states of recorded human demos (for
-  instance the robomimic proficient and multi-human Lift sets), labelled by
-  the success they reached. Held-out states come from each file's valid
-  split, and the classifier is also scored on scripted and random rollouts,
-  which look more like a learning policy's data.
-- classifier.source=synthetic runs the scripted controller (with noise) and
-  random actions, and labels every state with the simulator.
-
-Rollouts use classifier.collect_env (the full-pose controller and hard
-resets by default) and last classifier.episode_steps steps, whatever the
-training env uses, so the classifier sees the same states however the policy
-is set up.
-
-Both keep the paper's 1 to 5 ratio, and states just before a success count as
-failures. The classifier is saved with its error rates.
-
-classifier.input=pixels trains on camera images instead of states (env.camera
-must be set, and only the synthetic source is supported), like HIL-SERL's
-image classifiers. The policy keeps reading states.
-
-A policy learns to reach states the classifier wrongly calls successes.
-hil_serl.py method=hil_serl_review saves them (feedback.answers_out), and
-classifier.extra_negatives adds every saved state to the next training set as
-a failure. Repeating this until a run finds none is how HIL-SERL fixes a
-classifier.
+The training set keeps the paper's ratio of about 200 successes to 1000
+failures, with states just before a success counted as failures.
+classifier.source=synthetic labels scripted and random rollouts with the
+simulator, and classifier.source=human uses recorded demos.
+classifier.input=pixels trains on camera images. classifier.extra_negatives
+adds the false successes saved by hil_serl.py method=hil_serl_review, which is
+how HIL-SERL fixes a classifier. README.md has the details.
 
 Usage::
 
@@ -81,8 +60,7 @@ class NoisyController(nn.Module):
 def steps_to_success(success: torch.Tensor) -> torch.Tensor:
     """Steps from each state to the episode's first success, so near misses can be picked.
 
-    States of an episode that never succeeds get the largest integer, so they
-    never count as near misses.
+    Episodes that never succeed get the largest integer.
     """
     if not success.any():
         return torch.full(success.shape, torch.iinfo(torch.long).max)
@@ -90,10 +68,7 @@ def steps_to_success(success: torch.Tensor) -> torch.Tensor:
 
 
 def collect(cfg, episodes: int, noise_std: float, steps: int, seed: int) -> TensorDict:
-    """Records what the classifier reads, its true success label and the distance to the first success.
-
-    The classifier reads states, or camera images with classifier.input=pixels.
-    """
+    """Records what the classifier reads (states, or images with classifier.input=pixels), its label and the steps to the first success."""
     pixels = cfg.classifier.input == "pixels"
     transforms = [DoubleToFloat(), StepCounter(max_steps=steps)]
     if pixels:
@@ -126,11 +101,7 @@ def collect(cfg, episodes: int, noise_std: float, steps: int, seed: int) -> Tens
 
 
 def human_states(paths, split: str) -> TensorDict:
-    """Reads the states of recorded human demos with their success labels.
-
-    Uses the robomimic train or valid split of each file, so held-out states
-    come from demos the classifier never saw.
-    """
+    """Reads the states of recorded human demos with their success labels, from each file's train or valid split."""
     if not _has_h5py:
         raise ImportError("Reading human demos needs h5py.")
     import h5py

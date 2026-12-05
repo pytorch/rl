@@ -147,7 +147,9 @@ seeds. With `hil_serl_review`, 6 of 10 seeds reach a round with no false
 positive for either classifier, after 2 to 5 retrainings; the others keep 1
 to 26 per round. A clean round certifies the classifier, not the policy: as
 every round trains a new policy, final success in those rounds ranged from
-33% to 100%.
+33% to 100%. Two clean state classifiers, each trained on with 6 seeds (100
+evaluation episodes), gave 52% (11-71) and 72% (50-93) with 2 false
+positives in 12 runs, so judge a classifier over several seeds.
 
 ## Scope
 

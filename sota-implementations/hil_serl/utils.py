@@ -81,11 +81,10 @@ def _gym_success_wrapper():
 
 
 def make_base_env(cfg, device="cpu"):
-    """Robosuite Lift with the same four observation groups the robomimic demos store.
+    """Robosuite Lift with the four observation groups the robomimic demos store.
 
-    Importing robosuite switches MUJOCO_GL to egl; the original value is put
-    back so that collector worker processes start with the same backend.
-    Camera images come from SceneCamera, not from robosuite's renderer.
+    Importing robosuite sets MUJOCO_GL to egl; the original value is restored
+    so collector worker processes start with the same backend.
     """
     if not _has_robosuite:
         raise ImportError(
@@ -124,12 +123,7 @@ def make_base_env(cfg, device="cpu"):
 
 
 class PositionGripperActions(Transform):
-    """Gives the policy a 4-D action: a position change and a gripper command.
-
-    Rotation is held at zero. Lift does not need rotation, and HIL-SERL also
-    narrows the action space per task. The robot still receives the full
-    7-D action.
-    """
+    """Gives the policy a 4-D action, a position change and a gripper command, with rotation held at zero."""
 
     def __init__(self):
         super().__init__(in_keys_inv=["action"], out_keys_inv=["action"])
@@ -154,12 +148,7 @@ class PositionGripperActions(Transform):
 
 
 class EpisodeSuccess(Transform):
-    """Records whether the simulator reported a success at any step of the episode.
-
-    The training success rate reads it at the end of each episode, so it
-    counts the same thing as the evaluation even when a classifier ends the
-    episode before or without a true success.
-    """
+    """Records whether the simulator reported a success at any step of the episode."""
 
     def __init__(self):
         super().__init__(in_keys=["success"], out_keys=["episode_success"])
@@ -183,12 +172,10 @@ class EpisodeSuccess(Transform):
 
 
 class SceneCamera:
-    """Renders one camera of a robosuite env with its own MuJoCo renderer.
+    """Renders one camera of a robosuite env with a single MuJoCo renderer.
 
-    robosuite's offscreen renderer opens a new GL context at every hard reset
-    and never frees the old one, so a long run leaks memory. This keeps a
-    single renderer, replaced (and the old one closed) only when a hard reset
-    loads a new model. Collision meshes are hidden, as in robosuite's images.
+    robosuite's offscreen renderer leaks a GL context at every hard reset, so
+    this one is replaced only when a hard reset loads a new model.
     """
 
     def __init__(self, camera: str = "agentview", size: int = 84):
@@ -225,11 +212,7 @@ class SceneCamera:
 
 
 class RenderCamera(Transform):
-    """Adds a camera image of the scene as ``"pixels"``, at reset and after each step.
-
-    The policy keeps reading the state; the image is for a success classifier
-    that reads pixels, as HIL-SERL's classifiers do.
-    """
+    """Adds a camera image as ``"pixels"`` at reset and after each step, for a pixel success classifier."""
 
     def __init__(self, camera: str = "agentview", size: int = 84):
         super().__init__(in_keys=[], out_keys=["pixels"])
@@ -270,11 +253,7 @@ def _suite_env(env):
 
 
 class SuccessClassifier(nn.Module):
-    """Predicts task success from the state: an MLP and a threshold.
-
-    Observations are moved to the classifier's device, and its outputs back
-    to theirs, as with PixelSuccessClassifier.
-    """
+    """Predicts task success from the state: an MLP and a threshold."""
 
     in_key = "observation"
 
@@ -299,14 +278,10 @@ class SuccessClassifier(nn.Module):
 
 
 class PixelSuccessClassifier(nn.Module):
-    """Predicts task success from a camera image: a frozen ResNet-18, an MLP head and a threshold.
+    """Predicts task success from ``"pixels"``: a frozen ResNet-18, an MLP head and a threshold.
 
-    HIL-SERL's classifiers put a small head on a frozen ImageNet-pretrained
-    ResNet; train_reward_classifier.py adds random shifts while training the
-    head. It reads ``"pixels"`` (see RenderCamera), uint8 images of shape
-    ``[..., size, size, 3]``, and keeps the camera it was trained on. Images
-    are moved to the classifier's device, and its outputs back to theirs, so
-    an env on the CPU can use a classifier on the GPU.
+    Images are moved to the classifier's device and its outputs back, so an env
+    on the CPU can use a classifier on the GPU.
     """
 
     in_key = "pixels"
@@ -365,11 +340,9 @@ class PixelSuccessClassifier(nn.Module):
 
 
 def classifier_module(classifier: SuccessClassifier) -> TensorDictModule:
-    """The classifier as a module an env can run without owning it.
+    """Wraps the classifier so an env can call it without owning it.
 
-    The module calls the classifier instead of registering it, so moving the
-    env, which TorchRL also does each time a transform reads its parent,
-    leaves the classifier on the device the reward-model hook trains it on.
+    Moving the env then leaves the classifier on the device it is trained on.
     """
     return TensorDictModule(
         classifier.__call__,
@@ -391,12 +364,10 @@ def make_env(
     device="cpu",
     terminate_on_success: bool = True,
 ):
-    """Lift with a success reward from the simulator or from a classifier.
+    """Lift with a success reward from the classifier when given, and from the simulator otherwise.
 
-    The success source, the classifier when given and the simulator otherwise,
-    decides the reward and ends the episode unless terminate_on_success is
-    False. The simulator's own success flag is always kept in the data, for
-    evaluation and for finding the classifier's false positives.
+    A success ends the episode unless terminate_on_success is False. The
+    simulator's success flag is always kept in the data.
     """
     transforms = [DoubleToFloat(), InitTracker()]
     if cfg.env.camera is not None:
@@ -433,9 +404,8 @@ def make_env(
 class ScriptedLiftController(nn.Module):
     """A hand-written Lift controller: move above the cube, go down, close, lift.
 
-    It returns a position change and a gripper command between -1 and 1, or the
-    full 7-D action with zero rotation when full_pose is True. The arm holds
-    still while the fingers close, and lifts while they still hold the cube.
+    Returns a position change and a gripper command, or the full 7-D action
+    when full_pose is True.
     """
 
     def __init__(
@@ -493,16 +463,12 @@ class ScriptedLiftController(nn.Module):
 
 
 class StallIntervener(nn.Module):
-    """A simulated human who takes over when the policy gets stuck or wanders off.
+    """A simulated human who takes over when the policy stalls or wanders off.
 
-    The policy is stuck when the gripper barely moves for stall_steps steps in a
-    row, and has wandered off when the gripper is more than workspace_radius
-    from the cube. A takeover starts as soon as either happens and lasts at
-    most max_takeover steps. Noise is added to the
-    controller's actions so the help is imperfect. The takeover state resets at
-    the start of each episode, and is rebuilt if the batch shape or device
-    changes. It is kept out of the module's buffers so collector weight
-    updates never copy it.
+    A takeover starts when the gripper barely moves for stall_steps steps or is
+    more than workspace_radius from the cube, and lasts at most max_takeover
+    steps. The takeover state is kept out of the module's buffers so collector
+    weight updates never copy it.
     """
 
     def __init__(
@@ -638,8 +604,8 @@ def make_sac_agent(cfg, env, device):
 def make_loss(cfg, actor, qvalue):
     """Builds the SAC loss and its target updater.
 
-    The loss creates its target-entropy buffer on first use; it is read here
-    so the buffer exists before the update is compiled.
+    The target entropy is read here so its buffer exists before the update is
+    compiled.
     """
     loss = SACLoss(
         actor_network=actor,
@@ -671,12 +637,7 @@ def make_optimizers(cfg, loss):
 
 
 def make_collector(cfg, policy, device, classifier: SuccessClassifier | None = None):
-    """A collector in this process, or in a separate one with collector.async_collection.
-
-    The separate process steps the simulator while this one trains, like
-    HIL-SERL's asynchronous actor and learner. Call update_policy_weights_
-    after training to send it the new weights.
-    """
+    """A collector in this process, or in its own process with collector.async_collection."""
     kwargs = {
         "frames_per_batch": cfg.collector.frames_per_batch,
         "total_frames": cfg.collector.total_frames,
@@ -699,11 +660,10 @@ def make_policy(actor, cfg) -> TensorDictSequential:
 
 
 def make_replay_buffer(cfg, device="cpu") -> ReplayBufferEnsemble:
-    """A demo buffer and an online buffer. Each batch is half from each.
+    """A demo buffer and an online buffer, sampled in fixed shares.
 
-    Each buffer samples with its own generator seeded from env.seed. Both
-    writers track generations, so stored rows can be patched by address with
-    update_if_present. Prefetching is turned off on MPS, where sampling from a
+    Both writers track generations so stored rows can be patched with
+    update_if_present. Prefetching is off on MPS, where sampling from a
     background thread aborts the process.
     """
     rcfg = cfg.replay
@@ -741,9 +701,6 @@ def demo_length(
 ) -> int:
     """Steps up to the first success, as the simulator or the classifier sees it.
 
-    ``next_data`` holds the observations after each step, read by the
-    classifier through its ``in_key``. HIL-SERL ends and labels demos with its
-    classifier, so the demos and the online data share one notion of success.
     A demo the chosen source never calls a success is kept whole.
     """
     if cut == "classifier":
@@ -760,10 +717,10 @@ def demo_length(
 
 @torch.no_grad()
 def render_demo(suite_env, demo, scene_camera: SceneCamera) -> torch.Tensor:
-    """Renders the camera after each step of a robomimic demo, from its saved simulator states.
+    """Renders the camera after each step of a robomimic demo from its saved simulator states.
 
-    The state after step t is the saved state t + 1; the last step, whose
-    result is not saved, is replayed from the last saved state.
+    The last step's result is not saved, so it is replayed from the last saved
+    state.
     """
     suite_env.reset_from_xml_string(suite_env.edit_model_xml(demo.attrs["model_file"]))
     suite_env.sim.reset()
@@ -798,13 +755,9 @@ def load_demos(
 ):
     """Loads robomimic Lift demos, each cut at its first success.
 
-    ``cut`` picks who decides the first success: the simulator, or the
-    classifier as in HIL-SERL. Rewards and episode ends are then set by the
-    same source as the online data: the simulator when no classifier is given,
-    the classifier otherwise. With a classifier and the simulator's cut, a
-    demo whose states the classifier never calls a success has no reward at
-    all. With ``camera`` set, each demo is rendered from its saved simulator
-    states in ``render_env`` (the robosuite env the demos were recorded in) and
+    ``cut`` picks who decides the first success, the simulator or the
+    classifier; rewards and episode ends come from the classifier when one is
+    given. With ``camera`` set, each demo is rendered in ``render_env`` and
     stores ``("next", "pixels")``. Demo trajectory ids are negative so they
     never clash with collected ones.
     """
@@ -861,9 +814,7 @@ def collect_scripted_demos(
 ):
     """Records demos with the scripted controller, in the same format as load_demos.
 
-    Used when no robomimic file is given, for example in CI. With
-    ``demos.cut=classifier`` the episode keeps running after the simulator's
-    success, so the classifier can end the demo later than the simulator.
+    Used when no robomimic file is given, for example in CI.
     """
     env = make_env(cfg, terminate_on_success=cfg.demos.cut != "classifier")
     policy = TensorDictModule(
@@ -947,13 +898,11 @@ def evaluate(
     max_steps: int,
     classifier: SuccessClassifier | None = None,
 ) -> TensorDictBase:
-    """Runs deterministic episodes and averages their true success and length.
+    """Runs deterministic episodes and averages their true success, predicted success and length.
 
-    The env must not end episodes at a success, so that a classifier that
-    fires a few frames after the simulator still gets to. The predicted success
-    is whether the classifier fires during the episode when one is given, and
-    the simulator's verdict otherwise. The length counts the steps up to the
-    first true success, or the whole episode without one.
+    The env must not end episodes at a success, so a classifier that fires a
+    few frames after the simulator still counts. The length is the steps up to
+    the first true success.
     """
     results = []
     for _ in range(episodes):
