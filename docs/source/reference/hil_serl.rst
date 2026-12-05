@@ -32,21 +32,31 @@ together.
 The training loop
 -----------------
 
-.. code-block:: text
+.. figure:: /_static/img/hil-serl-loop.svg
+   :alt: The policy acts, a person may take over, the classifier rewards each
+         step, and SAC trains on batches drawn half from demos and half from
+         online data.
+   :width: 100%
 
-    demos ------------------------------> demo buffer ---+
-                                                         |  half of each batch
-    policy --> person may take over --> env              v
-                                         |            SAC update
-                                         v               ^
-                                   success classifier    |  half of each batch
-                                         |               |
-                                         +--> online buffer
-                                              (corrections also go to the demo buffer)
+   One round of HIL-SERL. Orange marks what a person provides.
 
-At every step the policy proposes an action and the person may replace it. The
-classifier decides the reward and ends the episode on a success. Each update
-draws half of its batch from the demo buffer and half from the online buffer.
+Each environment step goes through the same four stages:
+
+1. **Act.** The policy proposes an action.
+2. **Correct.** If the person is taking over, their action is executed
+   instead, and the step is marked as a correction.
+3. **Reward.** The success classifier looks at the result. A success gives a
+   reward of 1 and ends the episode; anything else gives 0.
+4. **Store.** The step goes to the online buffer. A corrected step is also
+   copied to the demo buffer, next to the demonstrations recorded beforehand.
+
+After each step, SAC runs a few updates. Every batch is half demo buffer and
+half online buffer, so demonstrations and corrections are never drowned out by
+the policy's own data.
+
+Alongside this loop, a person checks the successes the classifier claims. The
+false ones are used to correct the stored rewards or to retrain the
+classifier (see `A reward that can be checked`_ and `Fixing the classifier`_).
 
 Human corrections
 -----------------
@@ -232,6 +242,10 @@ in 50 GB).
 
 Expected results
 ----------------
+
+These numbers were measured with this recipe in simulation. They are not
+taken from the paper, which reports real-robot experiments with image
+observations.
 
 Lift, 40k frames, final success over 30 evaluation episodes, mean of 10 seeds
 with 95% bootstrap intervals. Human time counts 3 s per question plus the
