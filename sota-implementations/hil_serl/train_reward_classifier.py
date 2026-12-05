@@ -10,7 +10,7 @@ classifier.source=synthetic labels scripted and random rollouts with the
 simulator, and classifier.source=human uses recorded demos.
 classifier.input=pixels trains on camera images. classifier.extra_negatives
 adds the false successes saved by hil_serl.py method=hil_serl_review, which is
-how HIL-SERL fixes a classifier. README.md has the details.
+how HIL-SERL fixes a classifier. See docs/source/reference/hil_serl.rst.
 
 Usage::
 

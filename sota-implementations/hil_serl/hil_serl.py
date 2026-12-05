@@ -8,8 +8,8 @@ Each file in method/ picks a reward source and the reward-feedback hooks that
 run: the simulator's reward (oracle), a fixed success classifier (hil_serl), a
 classifier whose claimed successes are checked (claimed, hil_serl_review), and
 VICE-RAQ (vice_raq). The simulator's success flag stands in for the person
-answering questions. README.md describes the methods, the review protocol and
-the expected results.
+answering questions. docs/source/reference/hil_serl.rst describes the methods,
+the review protocol and the expected results.
 """
 from __future__ import annotations
 
