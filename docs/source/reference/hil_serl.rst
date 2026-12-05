@@ -37,6 +37,7 @@ The training loop
          step, and SAC trains on batches drawn half from demos and half from
          online data.
    :width: 100%
+   :align: center
 
    One round of HIL-SERL. Orange marks what a person provides.
 
