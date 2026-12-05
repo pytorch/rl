@@ -95,11 +95,16 @@ def _make_mcadvantage_queue(candidate_group_size: int) -> deque:
 def _group_centering_stats(
     values: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    # Keep the origin and mean offset separate. Adding them before centering
-    # can round the midpoint of two adjacent rewards to one of the rewards.
-    origin = values.amin()
-    shifted = values - origin
-    return origin, shifted.mean(), shifted.std()
+    minimum = values.amin()
+    maximum = values.amax()
+    shifted = values - minimum
+    offset = shifted.mean()
+    # Adjacent rewards have no representable midpoint. Keep their mean offset
+    # separate, and center wider groups in the original reward coordinates.
+    adjacent = torch.nextafter(minimum, maximum) == maximum
+    origin = torch.where(adjacent, minimum, minimum + offset)
+    mean_offset = torch.where(adjacent, offset, 0.0)
+    return origin, mean_offset, shifted.std()
 
 
 def _get_ray():
