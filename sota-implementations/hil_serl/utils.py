@@ -90,6 +90,10 @@ def make_base_env(cfg, device="cpu"):
         raise ImportError(
             "The HIL-SERL recipe needs robosuite (pip install robosuite)."
         )
+    if not _has_gymnasium:
+        raise ImportError(
+            "The HIL-SERL recipe needs gymnasium (pip install gymnasium)."
+        )
     gl_backend = os.environ.get("MUJOCO_GL")
     import robosuite
     from robosuite.wrappers import GymWrapper as SuiteGymWrapper

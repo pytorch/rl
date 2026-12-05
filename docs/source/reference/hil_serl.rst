@@ -173,6 +173,77 @@ A round stops after 100 false positives;
 ``protocol.json``, whose totals go back in through ``protocol.prior_*`` so the
 rounds add up. ``sota-check/run_hil_serl_review.sh`` runs the whole loop.
 
+How much human input
+--------------------
+
+The three kinds of human input are independent, and each can be switched off
+in the recipe:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 34 36
+
+   * - Setting
+     - What the person does
+     - Recipe option
+   * - Full HIL-SERL
+     - demos, corrections, and checks on the classifier
+     - ``method=hil_serl_review``, ``claimed`` or ``vice_raq``
+   * - Classifier only
+     - demos and corrections; nobody checks the reward
+     - ``method=hil_serl``
+   * - No corrections
+     - demos only while the policy acts
+     - ``intervention.enabled=false``
+   * - No classifier
+     - demos and corrections; the reward is known
+     - ``method=oracle``
+
+Running the classifier without checks is the cheapest setting and the least
+safe: in the recipe it reaches 7% success, because the policy learns to fool
+the classifier.
+
+Simulation and real robots
+--------------------------
+
+The library components do not depend on a simulator. The recipe replaces
+every human and every robot part with a simulated one so that it can run
+unattended and be scored exactly:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 37 37
+
+   * - Role
+     - In the recipe (simulation)
+     - On a robot
+   * - Environment
+     - robosuite Lift
+     - an :class:`~torchrl.envs.EnvBase` wrapping the robot
+   * - Policy input
+     - the simulator state
+     - camera images and proprioception
+   * - Demonstrations
+     - robomimic files or a scripted controller
+     - teleoperated episodes
+   * - Person who corrects
+     - a scripted controller that takes over when the policy stalls
+     - a module that reads the teleoperation device
+   * - Person who answers
+     - :class:`~torchrl.trainers.reward_feedback.OracleAnswerer` reading the
+       simulator's success flag
+     - a module that shows the state to a person and returns their label
+   * - Evaluation
+     - the simulator's success flag
+     - a person, or a trusted classifier
+
+Moving to a robot means replacing four things: the environment, the intervener passed to
+:class:`~torchrl.modules.InterventionModule`, the answerer passed to
+:class:`~torchrl.trainers.reward_feedback.RewardFeedbackHook`, and the
+networks, which need an image encoder. The replay buffers, the SAC stepper,
+the trainer and the reward hooks stay as they are. This path has not been run
+on a real robot yet.
+
 Running the recipe
 ------------------
 
@@ -184,7 +255,7 @@ who answers reward questions.
 
 .. code-block:: bash
 
-    pip install robosuite h5py "mujoco<3.3.6"
+    pip install robosuite gymnasium h5py "mujoco<3.3.6"
     export MUJOCO_GL=disabled OMP_NUM_THREADS=1
 
     python hil_serl.py demos.path=/path/to/lift/ph/low_dim_v15.hdf5
@@ -223,6 +294,8 @@ learns much worse.
 
 Useful options:
 
+- ``logger.backend=csv`` logs to files instead of Weights and Biases, the
+  default.
 - ``compile.compile=false`` turns off the compiled update, which otherwise
   about halves the run time.
 - ``checkpoint.path=... checkpoint.resume=true`` saves and restores the run,
