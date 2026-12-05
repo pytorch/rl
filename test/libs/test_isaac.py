@@ -51,6 +51,7 @@ if _has_isaac:
 
 _has_isaaclab = importlib.util.find_spec("isaaclab") is not None
 _has_ray = importlib.util.find_spec("ray") is not None
+_has_gymnasium = importlib.util.find_spec("gymnasium") is not None
 
 # Ray / process backends pickle the factory callables and import them by
 # qualified name in the child / actor process.  Locally-defined helpers in
@@ -430,6 +431,60 @@ def test_isaaclab_data_to_torch():
     torch.testing.assert_close(
         isaac_lab_lib._isaac_data_to_torch([[1.0, 2.0]]), torch.tensor([[1.0, 2.0]])
     )
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+def test_isaaclab_rollout_preserves_camera_frames(monkeypatch):
+    ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
+    monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+    gym = gym_lib.gym_backend()
+
+    class CameraEnv(ManagerBasedEnv, gym.Env):
+        num_envs = 1
+        observation_space = gym.spaces.Dict(
+            {"policy": gym.spaces.Box(-1, 1, shape=(1, 1))}
+        )
+        action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
+
+        def __init__(self):
+            self.pixels = torch.empty(1, 1, 1, 3, dtype=torch.uint8)
+            self.scene = types.SimpleNamespace(
+                sensors={
+                    "tiled_camera": types.SimpleNamespace(
+                        cfg=types.SimpleNamespace(height=1, width=1),
+                        data=types.SimpleNamespace(
+                            output={"rgb": types.SimpleNamespace(torch=self.pixels)}
+                        ),
+                    )
+                }
+            )
+
+        def reset(self, *, seed=None, options=None):
+            self.pixels.fill_(1)
+            return {"policy": torch.zeros(1, 1)}, {}
+
+        def step(self, action):
+            self.pixels.add_(1)
+            return (
+                {"policy": torch.zeros(1, 1)},
+                torch.zeros(1),
+                torch.zeros(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+                {},
+            )
+
+    env = IsaacLabWrapper(
+        CameraEnv(), device=torch.device("cpu"), from_tiled_camera=True
+    )
+    try:
+        rollout = env.rollout(2)
+        frames = torch.tensor([1, 2, 3], dtype=torch.uint8)
+        frames = frames.reshape(1, 3, 1, 1, 1).expand(1, 3, 1, 1, 3)
+        torch.testing.assert_close(rollout["pixels"], frames[:, :-1])
+        torch.testing.assert_close(rollout["next", "pixels"], frames[:, 1:])
+    finally:
+        env.close()
 
 
 @pytest.mark.skipif(not _has_isaaclab, reason="Isaaclab not found")
@@ -1222,3 +1277,7 @@ class TestIsaacLabEvaluator:
             assert torch.isfinite(torch.as_tensor(result["eval/reward"]))
         finally:
             evaluator.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, *sys.argv[1:]]))
