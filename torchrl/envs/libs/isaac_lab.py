@@ -362,14 +362,13 @@ class IsaacLabWrapper(GymWrapper):
 
     def _read_tiled_camera_pixels(self) -> torch.Tensor:
         pixels = self._get_tiled_camera().data.output[self.tiled_camera_data_type]
-        pixels = _isaac_data_to_torch(pixels).to(self.device)
+        pixels = _isaac_data_to_torch(pixels)
         if self.pixels_channels is not None:
             pixels = pixels[..., : self.pixels_channels]
-        if self.pixels_dtype is not None and pixels.dtype != self.pixels_dtype:
-            if self.pixels_dtype == torch.uint8 and pixels.dtype.is_floating_point:
-                pixels = pixels.mul(255).clamp(0, 255)
-            pixels = pixels.to(self.pixels_dtype)
-        return pixels
+        if self.pixels_dtype == torch.uint8 and pixels.dtype.is_floating_point:
+            pixels = pixels.to(self.device).mul(255).clamp(0, 255)
+        # Isaac Lab reuses the sensor buffer across steps.
+        return pixels.to(device=self.device, dtype=self.pixels_dtype, copy=True)
 
     def _add_tiled_camera_pixels(self, observations):
         if not self.from_tiled_camera:
