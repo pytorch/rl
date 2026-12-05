@@ -1,0 +1,128 @@
+defaults:
+  - _self_
+  - method: oracle
+
+env:
+  task: Lift
+  robot: Panda
+  control_freq: 20
+  max_steps: 100
+  position_only: true
+  hard_reset: true
+  camera: null
+  image_size: 84
+  seed: 0
+
+demos:
+  path: null
+  num_demos: 20
+  cut: simulator
+
+reward:
+  source: oracle
+  classifier_path: null
+
+intervention:
+  enabled: true
+  stall_steps: 10
+  stall_speed: 0.002
+  workspace_radius: 0.35
+  max_takeover: 30
+  noise_std: 0.1
+
+collector:
+  total_frames: 40_000
+  frames_per_batch: 50
+  async_collection: false
+
+replay:
+  demo_capacity: 100_000
+  online_capacity: 1_000_000
+  demo_fraction: 0.5
+  prefetch: 2
+  device: null
+  store_oracle: true
+
+network:
+  hidden_sizes: [256, 256]
+  device: null
+
+optim:
+  batch_size: 256
+  utd_ratio: 4
+  cta_ratio: 2
+  lr: 3.0e-4
+  gamma: 0.97
+  tau: 0.005
+  alpha_init: 0.01
+  num_qvalue_nets: 10
+  backup_entropy: false
+
+compile:
+  compile: true
+  mode: reduce-overhead
+
+logger:
+  backend: wandb
+  project: hil-serl-learner
+  group: null
+  run_id: null
+  exp_name: hil_serl_lift
+  log_dir: hil_serl_logs
+  log_interval: 500
+  eval_every: 5_000
+  eval_episodes: 10
+  final_eval_episodes: 30
+  onnx_latency: false
+  oracle_diagnostics: true
+  progress_bar: false
+
+classifier:
+  source: synthetic
+  input: state
+  shift: 4
+  human_paths: []
+  extra_negatives: []
+  out: classifier.pt
+  seed: 0
+  positives: 200
+  negatives: 1000
+  near_miss_share: 0.3
+  episode_steps: 100
+  collect_env:
+    position_only: false
+    hard_reset: true
+  controller_noise: 0.3
+  random_noise: 2.0
+  train_episodes: 40
+  held_out_episodes: 40
+  epochs: 200
+  lr: 1.0e-3
+
+feedback:
+  query_rule: none
+  order: oldest
+  rate: 0.0
+  window: 20
+  query_seconds: 3.0
+  write_back: true
+  answers_out: null
+
+protocol:
+  round: 0
+  stop_after_false_positives: 0
+  prior_questions: 0
+  prior_false_positives: 0
+  prior_human_seconds: 0.0
+
+reward_model:
+  refit_every: 0
+  steps: 200
+  lr: 3.0e-4
+  assumed_negatives: 0
+  labelled_demos: true
+
+checkpoint:
+  path: null
+  interval: 10_000
+  resume: false
