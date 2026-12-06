@@ -36,9 +36,11 @@ written. Defaults to `"pixels"`.
 - **pixels_dtype** ([*torch.dtype*](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.dtype)*,**optional*) - dtype used for the output pixels.
 If `torch.uint8` is requested and the camera returns floating
 point data, values are scaled from `[0, 1]` to `[0, 255]`.
-Defaults to `torch.uint8`.
+`None` preserves the sensor's Torch dtype. Defaults to
+`torch.uint8`.
 - **pixels_channels** (*int**,**optional*) - Number of channels to keep from the
-camera output. Defaults to `3`.
+camera output. `None` preserves all channels, including alpha
+when present. Defaults to `3`.
 
 For other arguments, see the [`torchrl.envs.GymWrapper`](torchrl.envs.GymWrapper.html#torchrl.envs.GymWrapper) documentation.
 
