@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="430" viewBox="-25 0 980 430" font-family="Helvetica, Arial, sans-serif" font-size="15">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-human" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#b45309"/>
+    </marker>
+  </defs>
+  <rect x="-25" y="0" width="980" height="430" fill="#ffffff"/>
+
+  <g stroke="#334155" stroke-width="1.5" fill="#f1f5f9">
+    <rect x="20" y="40" width="140" height="54" rx="8"/>
+    <rect x="360" y="40" width="140" height="54" rx="8"/>
+    <rect x="530" y="40" width="140" height="54" rx="8"/>
+    <rect x="360" y="330" width="140" height="54" rx="8"/>
+  </g>
+  <g stroke="#1d4ed8" stroke-width="1.5" fill="#dbeafe">
+    <rect x="720" y="40" width="140" height="54" rx="8"/>
+    <rect x="720" y="190" width="140" height="54" rx="8"/>
+  </g>
+  <g stroke="#b45309" stroke-width="1.5" fill="#fef3c7">
+    <rect x="190" y="40" width="140" height="54" rx="8"/>
+    <rect x="530" y="190" width="140" height="54" rx="8"/>
+    <rect x="190" y="190" width="310" height="54" rx="8"/>
+  </g>
+
+  <g text-anchor="middle" fill="#0f172a">
+    <text x="90" y="72">Policy</text>
+    <text x="260" y="63">Person may</text>
+    <text x="260" y="82">take over</text>
+    <text x="430" y="72">Environment</text>
+    <text x="600" y="63">Success</text>
+    <text x="600" y="82">classifier</text>
+    <text x="790" y="72">Online buffer</text>
+    <text x="790" y="222">Demo buffer</text>
+    <text x="600" y="222">Demonstrations</text>
+    <text x="345" y="213">Person checks the successes</text>
+    <text x="345" y="232">the classifier claims</text>
+    <text x="430" y="362">SAC update</text>
+  </g>
+
+  <g stroke="#334155" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
+    <path d="M160 67 H188"/>
+    <path d="M330 67 H358"/>
+    <path d="M500 67 H528"/>
+    <path d="M670 67 H718"/>
+    <path d="M670 217 H718"/>
+    <path d="M790 244 V345 H502"/>
+    <path d="M860 67 H910 V370 H502"/>
+    <path d="M360 357 H90 V96"/>
+  </g>
+  <g stroke="#b45309" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#arrow-human)">
+    <path d="M790 94 V188"/>
+    <path d="M500 205 H515 V130 H600 V96"/>
+  </g>
+
+  <g font-size="13" fill="#475569">
+    <text x="694" y="58" text-anchor="middle">reward</text>
+    <text x="800" y="146">corrected steps</text>
+    <text x="800" y="163">are stored twice</text>
+    <text x="506" y="140" text-anchor="end">false successes</text>
+    <text x="506" y="157" text-anchor="end">fix the reward</text>
+    <text x="646" y="338" text-anchor="middle">half of each batch</text>
+    <text x="706" y="390" text-anchor="middle">half of each batch</text>
+    <text x="225" y="349" text-anchor="middle">new weights</text>
+  </g>
+
+  <g font-size="13" fill="#475569">
+    <rect x="20" y="404" width="14" height="14" rx="3" fill="#fef3c7" stroke="#b45309"/>
+    <text x="42" y="416">from a person</text>
+    <rect x="160" y="404" width="14" height="14" rx="3" fill="#dbeafe" stroke="#1d4ed8"/>
+    <text x="182" y="416">replay buffers</text>
+    <rect x="300" y="404" width="14" height="14" rx="3" fill="#f1f5f9" stroke="#334155"/>
+    <text x="322" y="416">learned or simulated</text>
+  </g>
+</svg>

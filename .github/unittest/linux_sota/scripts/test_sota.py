@@ -261,6 +261,91 @@ commands = {
   buffer.size=120 \
   logger.backend=
 """,
+    "hil_serl": """python sota-implementations/hil_serl/hil_serl.py \
+  method=oracle \
+  demos.num_demos=2 \
+  env.max_steps=20 \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  optim.batch_size=10 \
+  optim.utd_ratio=1 \
+  replay.demo_capacity=1000 \
+  replay.online_capacity=1000 \
+  compile.compile=false \
+  logger.eval_every=48 \
+  logger.eval_episodes=1 \
+  logger.final_eval_episodes=1 \
+  logger.onnx_latency=false \
+  logger.backend=
+""",
+    "hil_serl_pixels_review": """python sota-implementations/hil_serl/train_reward_classifier.py \
+  classifier.input=pixels \
+  env.camera=agentview \
+  classifier.train_episodes=2 \
+  classifier.held_out_episodes=1 \
+  classifier.episode_steps=20 \
+  classifier.positives=4 \
+  classifier.negatives=20 \
+  classifier.epochs=1 \
+  classifier.out=$SOTA_LOG_DIR/hil_serl/classifier_0.pt \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/classifier_0 \
+&& python sota-implementations/hil_serl/hil_serl.py \
+  method=vice_raq \
+  env.camera=agentview \
+  reward.classifier_path=$SOTA_LOG_DIR/hil_serl/classifier_0.pt \
+  feedback.rate=200 \
+  feedback.answers_out=$SOTA_LOG_DIR/hil_serl/negatives_0 \
+  reward_model.refit_every=1 \
+  reward_model.steps=2 \
+  reward_model.assumed_negatives=10 \
+  demos.num_demos=2 \
+  env.max_steps=20 \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  optim.batch_size=10 \
+  optim.utd_ratio=1 \
+  replay.demo_capacity=1000 \
+  replay.online_capacity=1000 \
+  compile.compile=false \
+  logger.eval_every=48 \
+  logger.eval_episodes=1 \
+  logger.final_eval_episodes=1 \
+  logger.onnx_latency=false \
+  logger.backend= \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/vice_raq \
+&& python sota-implementations/hil_serl/train_reward_classifier.py \
+  classifier.input=pixels \
+  env.camera=agentview \
+  classifier.train_episodes=2 \
+  classifier.held_out_episodes=1 \
+  classifier.episode_steps=20 \
+  classifier.positives=4 \
+  classifier.negatives=20 \
+  classifier.epochs=1 \
+  "classifier.extra_negatives=[$SOTA_LOG_DIR/hil_serl/negatives_0]" \
+  classifier.out=$SOTA_LOG_DIR/hil_serl/classifier_1.pt \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/classifier_1 \
+&& python sota-implementations/hil_serl/hil_serl.py \
+  method=hil_serl_review \
+  env.camera=agentview \
+  reward.classifier_path=$SOTA_LOG_DIR/hil_serl/classifier_1.pt \
+  protocol.round=1 \
+  demos.num_demos=2 \
+  env.max_steps=20 \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  optim.batch_size=10 \
+  optim.utd_ratio=1 \
+  replay.demo_capacity=1000 \
+  replay.online_capacity=1000 \
+  compile.compile=false \
+  logger.eval_every=48 \
+  logger.eval_episodes=1 \
+  logger.final_eval_episodes=1 \
+  logger.onnx_latency=false \
+  logger.backend= \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/review_1
+""",
     "sac": """python sota-implementations/sac/sac.py \
   env.max_episode_steps=20 \
   collector.total_frames=48 \
@@ -596,8 +681,7 @@ def test_commands(algo, monkeypatch, tmp_path):
     if dataset_id is not None:
         monkeypatch.setenv("HOME", str(tmp_path))
         _write_synthetic_d4rl_dataset(tmp_path, dataset_id)
-    if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
-        monkeypatch.setenv("SOTA_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("SOTA_LOG_DIR", str(tmp_path))
     run_command(commands[algo])
     if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
         scalar_roots = list(tmp_path.rglob("scalars"))
