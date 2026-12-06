@@ -3662,6 +3662,46 @@ class TestGRPOTrainer:
         assert stepper.optimizer_step_count == 2
         assert sender.update_calls == 1
 
+    @pytest.mark.parametrize(
+        "micro_steps, expected_loss, expected_norm, expected_weight",
+        [(2, 10.0, 10.0, 0.05), (4, 9.753125, 9.875, 0.1)],
+    )
+    def test_gradient_accumulation_within_a_batch(
+        self, micro_steps, expected_loss, expected_norm, expected_weight
+    ):
+        # Every second micro-step steps the optimizer and reports grad_norm; the
+        # others don't report it. Four micro-steps report two different norms
+        # (10 and 9.75), so they also check that each key is averaged over the
+        # steps that reported it.
+        model = nn.Linear(1, 1, bias=False)
+        nn.init.zeros_(model.weight)
+        collector = MockingIterableCollector([_make_grpo_batch()])
+        collector.init_random_frames = 0
+        with pytest.warns(UserWarning, match="experimental"):
+            trainer = GRPOTrainer(
+                collector=collector,
+                total_frames=2,
+                frame_skip=1,
+                optim_steps_per_batch=micro_steps,
+                loss_module=_GRPORegressionLoss(model),
+                optimizer=torch.optim.SGD(model.parameters(), lr=0.05),
+                gradient_accumulation_steps=2,
+                progress_bar=False,
+            )
+        reported = {}
+
+        def capture(optim_steps, average_losses):
+            reported.update(average_losses.to_dict())
+
+        trainer.register_op("post_optim_complete_log", capture)
+
+        trainer.train()
+
+        assert trainer.optimization_stepper.optimizer_step_count == micro_steps // 2
+        assert reported["loss_objective"] == pytest.approx(expected_loss)
+        assert reported["grad_norm"] == pytest.approx(expected_norm)
+        assert model.weight.item() == pytest.approx(expected_weight)
+
     def test_buffer_writing_collector_trains_from_replay_buffer(self):
         # LLM collectors created with a replay_buffer write to it directly and
         # yield None; the trainer must sample from the buffer and track frames
