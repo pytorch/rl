@@ -92,14 +92,19 @@ def _make_mcadvantage_queue(candidate_group_size: int) -> deque:
     return deque(maxlen=candidate_group_size)
 
 
-def _group_mean_std(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    # Reduce the values shifted by a member of the group. A group of identical
-    # values then has a mean equal to that value and an exactly zero std, so
-    # its advantage is zero. Reducing the raw values leaves a float rounding
-    # residue in ``values - mean`` that the std normalization amplifies.
-    shift = values.amin()
-    shifted = values - shift
-    return shifted.mean() + shift, shifted.std()
+def _group_centering_stats(
+    values: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    minimum = values.amin()
+    maximum = values.amax()
+    shifted = values - minimum
+    offset = shifted.mean()
+    # Adjacent rewards have no representable midpoint. Keep their mean offset
+    # separate, and center wider groups in the original reward coordinates.
+    adjacent = torch.nextafter(minimum, maximum) == maximum
+    origin = torch.where(adjacent, minimum, minimum + offset)
+    mean_offset = torch.where(adjacent, offset, 0.0)
+    return origin, mean_offset, shifted.std()
 
 
 def _get_ray():
@@ -1614,9 +1619,10 @@ class MCAdvantage(Transform):
             else:
                 reward = tds.get(self.rewards_key)
             reward_values = reward.values() if reward.is_nested else reward
-            reward_mean, reward_scale = _group_mean_std(reward_values)
-            advantage = (reward - reward_mean) / reward_scale.clamp_min(1e-6)
+            origin, mean_offset, reward_scale = _group_centering_stats(reward_values)
+            advantage = (reward - origin - mean_offset) / reward_scale.clamp_min(1e-6)
             if self.verbose:
+                reward_mean = origin + mean_offset
                 torchrl_logger.info(f"Advantage: {reward_mean=} {reward_scale=}")
             tds.set(self.advantage_key, advantage)
             self.written_groups += 1
@@ -1687,8 +1693,8 @@ class MCAdvantage(Transform):
                         f"Dropping group: mean return {mean_return} outside ({low}, {high})."
                     )
                 return None
-        returns_mean, returns_scale = _group_mean_std(returns)
-        advantage = (returns - returns_mean) / returns_scale.clamp_min(1e-6)
+        origin, mean_offset, returns_scale = _group_centering_stats(returns)
+        advantage = (returns - origin - mean_offset) / returns_scale.clamp_min(1e-6)
         if self.verbose:
             torchrl_logger.info(f"Group returns: {returns=} {advantage=}")
         for traj, reward, adv in zip(trajs, rewards, advantage.unbind(0)):
