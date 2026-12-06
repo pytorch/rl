@@ -47,10 +47,26 @@ def _isaac_data_to_torch(value: Any) -> torch.Tensor:
     return torch.as_tensor(value)
 
 
-# Source installations use the core package version (e.g. 0.47.2 for Lab 2.3,
-# 28.0.0 for Lab 3.0), while release wheels can use the distribution version.
-@implement_for("isaaclab", None, "3.0")
+# Isaac Lab reports 0.0.0 when source-tree imports lack distribution metadata.
+@implement_for("isaaclab", None, "0.0.1")
 def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:
+    from isaaclab.sensors import CameraCfg
+
+    identity = CameraCfg.OffsetCfg().rot
+    if identity == (0, 0, 0, 1):
+        return CameraCfg, "xyzw"
+    if identity == (1, 0, 0, 0):
+        from isaaclab.sensors import TiledCameraCfg
+
+        return TiledCameraCfg, "wxyz"
+    raise ValueError(
+        f"Cannot determine Isaac Lab camera quaternion order from {identity!r}."
+    )
+
+
+# Installed versions can use core (0.47.2, 28.0.0) or release (2.3.0, 3.0.0) numbering.
+@implement_for("isaaclab", "0.0.1", "3.0")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:  # noqa: F811
     from isaaclab.sensors import TiledCameraCfg
 
     return TiledCameraCfg, "wxyz"
@@ -226,14 +242,16 @@ class IsaacLabWrapper(GymWrapper):
         clipping_range: tuple[float, float] = (0.1, 100.0),
         render_interval: int | None = None,
     ) -> Any:
-        """Attach an Isaac Lab camera sensor configuration.
+        """Attach a camera sensor to an Isaac Lab environment configuration.
 
-        Call before creating the environment, then wrap it with
-        ``from_tiled_camera=True``. Uses ``CameraCfg`` on Isaac Lab 3.x and
-        ``TiledCameraCfg`` on 2.x.
+        Call this helper before creating the environment. It updates ``env_cfg.scene``
+        in place. Then wrap the environment with :class:`IsaacLabWrapper` and set
+        ``from_tiled_camera=True`` to capture camera observations in headless runs.
 
         Args:
-            env_cfg (Any): Isaac Lab environment config to mutate.
+            env_cfg (Any): Isaac Lab environment config with a ``scene`` on which
+                to set the sensor. When setting ``render_interval``, the config
+                must also expose ``sim.render_interval``.
 
         Keyword Args:
             sensor_name (str, optional): Name used in ``env.scene.sensors``.
@@ -347,8 +365,12 @@ class IsaacLabWrapper(GymWrapper):
             cfg = camera.cfg
             channels = self.pixels_channels
             dtype = self.pixels_dtype
+            if channels is None and self.tiled_camera_data_type == "rgb":
+                channels = 3
             if channels is None or dtype is None:
-                pixels = self._read_tiled_camera_pixels()
+                pixels = _isaac_data_to_torch(
+                    camera.data.output[self.tiled_camera_data_type]
+                )
                 if channels is None:
                     channels = pixels.shape[-1]
                 if dtype is None:

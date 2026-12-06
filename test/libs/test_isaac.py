@@ -343,7 +343,7 @@ def _install_fake_isaaclab(monkeypatch):
     return ManagerBasedEnv, DirectRLEnv, DirectMARLEnv
 
 
-def _check_isaaclab_camera_config(version):
+def _check_isaaclab_camera_config(version, camera_class, order):
     """Exercise camera configuration in a fresh process for version dispatch."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         _install_fake_isaaclab(monkeypatch)
@@ -353,39 +353,51 @@ def _check_isaaclab_camera_config(version):
         sim.PinholeCameraCfg = types.SimpleNamespace
         sensors = types.ModuleType("isaaclab.sensors")
 
-        class CameraConfig(types.SimpleNamespace):
-            OffsetCfg = types.SimpleNamespace
+        class CameraCfg(types.SimpleNamespace):
+            class OffsetCfg(types.SimpleNamespace):
+                rot = (1, 0, 0, 0) if order == "wxyz" else (0, 0, 0, 1)
 
-        is_v2 = version == "0.47.2"
-        setattr(sensors, "TiledCameraCfg" if is_v2 else "CameraCfg", CameraConfig)
+        class TiledCameraCfg(CameraCfg):
+            pass
+
+        sensors.CameraCfg = CameraCfg
+        sensors.TiledCameraCfg = TiledCameraCfg
         monkeypatch.setitem(sys.modules, "isaaclab.sim", sim)
         monkeypatch.setitem(sys.modules, "isaaclab.sensors", sensors)
         cfg = types.SimpleNamespace(scene=types.SimpleNamespace())
 
         IsaacLabWrapper.add_tiled_camera_config(cfg)
-        expected = (0.9945, 0.0, 0.1045, 0.0) if is_v2 else (0.0, 0.1045, 0.0, 0.9945)
+        assert type(cfg.scene.tiled_camera) is getattr(sensors, camera_class)
+        expected = (
+            (0.9945, 0.0, 0.1045, 0.0)
+            if order == "wxyz"
+            else (0.0, 0.1045, 0.0, 0.9945)
+        )
         assert cfg.scene.tiled_camera.offset.rot == expected
 
         # An asymmetric rotation detects incorrect component permutations.
         wxyz = (0.0, 0.6, 0.0, 0.8)
         xyzw = (0.6, 0.0, 0.8, 0.0)
-        native_rot = wxyz if is_v2 else xyzw
+        native_rot = wxyz if order == "wxyz" else xyzw
         IsaacLabWrapper.add_tiled_camera_config(cfg, rot=native_rot)
         assert cfg.scene.tiled_camera.offset.rot == native_rot
 
 
 @pytest.mark.parametrize(
-    "version",
+    "version,camera_class,order",
     [
-        pytest.param("0.47.2", id="lab-2.3-core"),
-        pytest.param("3.0.0", id="lab-3.0-wheel"),
-        pytest.param("28.0.0", id="lab-3.0-source-core"),
+        pytest.param("0.47.2", "TiledCameraCfg", "wxyz", id="lab-2.3-core"),
+        pytest.param("2.3.0", "TiledCameraCfg", "wxyz", id="lab-2.3-release"),
+        pytest.param("3.0.0", "CameraCfg", "xyzw", id="lab-3.0-wheel"),
+        pytest.param("28.0.0", "CameraCfg", "xyzw", id="lab-3.0-source-core"),
+        pytest.param("0.0.0", "CameraCfg", "xyzw", id="no-metadata-xyzw"),
+        pytest.param("0.0.0", "TiledCameraCfg", "wxyz", id="no-metadata-wxyz"),
     ],
 )
-def test_isaaclab_camera_config(version):
+def test_isaaclab_camera_config(version, camera_class, order):
     # Isolate implement_for's cached version dispatch in a fresh process.
     process = mp.get_context("spawn").Process(
-        target=_check_isaaclab_camera_config, args=(version,)
+        target=_check_isaaclab_camera_config, args=(version, camera_class, order)
     )
     process.start()
     try:
@@ -400,28 +412,36 @@ def test_isaaclab_camera_config(version):
 
 @pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
 @pytest.mark.parametrize(
-    "proxy_output,pixels_dtype,pixels_channels",
+    "data_type,proxy_output,pixels_dtype,pixels_channels",
     [
-        pytest.param(False, None, None, id="tensor-infer-both"),
-        pytest.param(True, None, 3, id="proxy-infer-dtype"),
-        pytest.param(True, torch.uint8, None, id="proxy-infer-channels"),
-        pytest.param(True, torch.uint8, 3, id="proxy-explicit-rgb"),
+        pytest.param("rgba", False, None, None, id="rgba-tensor-infer-both"),
+        pytest.param("rgb", True, None, 3, id="rgb-proxy-infer-dtype"),
+        pytest.param("rgba", True, torch.uint8, None, id="rgba-proxy-keep-alpha"),
+        pytest.param("rgba", True, torch.uint8, 3, id="rgba-proxy-drop-alpha"),
+        pytest.param("rgb", True, torch.uint8, None, id="rgb-spec-before-first-frame"),
     ],
 )
 def test_isaaclab_camera_pixels(
-    monkeypatch, proxy_output, pixels_dtype, pixels_channels
+    monkeypatch, data_type, proxy_output, pixels_dtype, pixels_channels
 ):
     ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
     monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
     monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
     gym = gym_lib.gym_backend()
-    pixels = torch.tensor([0.0, 0.5, 1.0, 0.25]).reshape(1, 1, 1, 4)
+    values = [0.0, 0.5, 1.0] if data_type == "rgb" else [0.0, 0.5, 1.0, 0.25]
+    pixels = torch.tensor(values).reshape(1, 1, 1, -1)
     pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
 
     class ProxyArray:
         # Deliberately not a Torch dtype; metadata must come from the Torch view.
         dtype = object()
         torch = pixels
+
+    frame = ProxyArray() if proxy_output else pixels
+    # Known RGB shape and dtype let the wrapper build its spec before any frame is available.
+    output = (
+        {} if data_type == "rgb" and pixels_dtype is not None else {data_type: frame}
+    )
 
     class CameraEnv(ManagerBasedEnv, gym.Env):
         num_envs = 1
@@ -440,9 +460,7 @@ def test_isaaclab_camera_pixels(
                 sensors={
                     "tiled_camera": types.SimpleNamespace(
                         cfg=types.SimpleNamespace(height=1, width=1),
-                        data=types.SimpleNamespace(
-                            output={"rgb": ProxyArray() if proxy_output else pixels}
-                        ),
+                        data=types.SimpleNamespace(output=output),
                     )
                 }
             )
@@ -466,16 +484,17 @@ def test_isaaclab_camera_pixels(
         CameraEnv(),
         device=torch.device("cpu"),
         from_tiled_camera=True,
+        tiled_camera_data_type=data_type,
         pixels_key=pixels_key,
         pixels_dtype=pixels_dtype,
         pixels_channels=pixels_channels,
     )
     try:
-        expected = (
-            pixels
-            if pixels_dtype is None
-            else torch.tensor([0, 127, 255, 63], dtype=torch.uint8).reshape(1, 1, 1, 4)
-        )
+        output[data_type] = frame
+        expected = pixels
+        if pixels_dtype == torch.uint8:
+            byte_values = [0, 127, 255] if data_type == "rgb" else [0, 127, 255, 63]
+            expected = torch.tensor(byte_values, dtype=torch.uint8).reshape(1, 1, 1, -1)
         expected = expected[..., :pixels_channels]
         assert env.observation_spec[pixels_key].is_in(expected)
         rollout = env.rollout(2)
