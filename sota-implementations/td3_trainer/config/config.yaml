@@ -41,7 +41,7 @@ networks:
     num_cells: [256, 256]
     activation_class:
       _target_: torch.nn.ReLU
-    device: mps
+    device: cpu
 
   qvalue_network:
     in_features: 23
@@ -49,7 +49,7 @@ networks:
     num_cells: [256, 256]
     activation_class:
       _target_: torch.nn.ReLU
-    device: mps
+    device: cpu
 
 # Model building blocks
 policy_module1:
