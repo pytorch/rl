@@ -117,7 +117,9 @@ the same default view on both versions.
 
 Camera outputs use their ``.torch`` views on Isaac Lab 3. Set
 ``pixels_dtype=None`` to preserve the sensor dtype and ``pixels_channels=None``
-to preserve all channels, including alpha. ``pixels_key`` also accepts nested
+to keep every channel in the selected output. For alpha, set
+``data_type="rgba"`` on the camera and ``tiled_camera_data_type="rgba"`` on
+the wrapper. The ``pixels_key`` argument also accepts nested
 keys such as ``("camera", "pixels")``.
 
 Use ``from_tiled_camera=True`` for pixel observations on Isaac Lab 3; the legacy
