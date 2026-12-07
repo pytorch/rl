@@ -29,3 +29,13 @@ install_tensordict() {
 }
 
 install_tensordict
+
+# TODO: Remove this PyPI fallback once test-infra drops the Python 3.15
+# smoke-test index restriction from https://github.com/pytorch/test-infra/pull/8357
+if [[ ${PYTHON_VERSION:-} == 3.15* && -n ${BUILD_ENV_FILE:-} ]]; then
+    cat >> "${BUILD_ENV_FILE}" <<'EOF'
+if [[ -n ${SMOKE_TEST_SCRIPT:-} ]]; then
+    export PIP_EXTRA_INDEX_URL="${PIP_EXTRA_INDEX_URL:+${PIP_EXTRA_INDEX_URL} }https://pypi.org/simple"
+fi
+EOF
+fi
