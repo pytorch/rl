@@ -49,3 +49,9 @@ elif [[ -n "${SMOKE_TEST_SCRIPT:-}" ]]; then
 else
     echo "Torch is not installed - tensordict will be installed later."
 fi
+
+# TODO: Remove this PyPI fallback once test-infra drops the Python 3.15
+# smoke-test index restriction from https://github.com/pytorch/test-infra/pull/8357
+if [[ ${RUNNER_OS:-} == Linux && ${PYTHON_VERSION:-} == 3.15* && -n ${SMOKE_TEST_SCRIPT:-} ]]; then
+    export PIP_EXTRA_INDEX_URL="${PIP_EXTRA_INDEX_URL:+${PIP_EXTRA_INDEX_URL} }https://pypi.org/simple"
+fi
