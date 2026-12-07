@@ -1053,7 +1053,7 @@ class TestEnsemble:
         for member_id, member in enumerate(members):
             member.extend(TensorDict({"member": torch.full((4,), member_id)}, [4]))
         rb = ReplayBufferEnsemble(
-            *members, fractions=[0.25, 0.75], batch_size=4, prefetch=2
+            *members, fractions=[0.25, 0.75], batch_size=4, prefetch=1
         )
         target = rb if owner == "ensemble" else rb.sampler
         original_sample = rb.sampler.sample
