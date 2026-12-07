@@ -2032,7 +2032,11 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
     ) -> None:
         """Finishes processes started by ray.init() during async execution."""
         self._stop = True
-        if hasattr(self, "_thread") and self._thread.is_alive():
+        if (
+            hasattr(self, "_thread")
+            and self._thread.is_alive()
+            and threading.current_thread() is not self._thread
+        ):
             self._thread.join(timeout=timeout)
         self.shutdown(close_env=close_env)
 
