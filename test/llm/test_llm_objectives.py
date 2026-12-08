@@ -170,23 +170,33 @@ class TestMCAdvantage:
         assert (out["advantage"] == 0).all()
 
     @pytest.mark.parametrize("trajectory_return", [None, "sum"])
-    def test_mc_advantage_is_invariant_to_common_offset(self, trajectory_return):
-        def advantages(offset):
+    @pytest.mark.parametrize(
+        ("rewards", "expected"),
+        [
+            pytest.param([0.0, 2**-18], [-1 / 2**0.5, 1 / 2**0.5], id="adjacent"),
+            pytest.param(
+                [0.0, 0.0, 0.0, 2**-17], [-0.5, -0.5, -0.5, 1.5], id="two-ulps"
+            ),
+        ],
+    )
+    def test_mc_advantage_is_invariant_to_common_offset(
+        self, trajectory_return, rewards, expected
+    ):
+        expected = torch.tensor(expected, dtype=torch.float32)
+        # At the large offsets the rewards are representable but their mean
+        # lies between two representable values.
+        for offset in (0.0, 32.0, -32.0 - rewards[-1]):
             transform = MCAdvantage(
-                grpo_size=2, prompt_key="group_id", trajectory_return=trajectory_return
+                grpo_size=len(rewards),
+                prompt_key="group_id",
+                trajectory_return=trajectory_return,
             )
-            lower = _make_group_traj(0, [offset], dtype=torch.float32)
-            upper = _make_group_traj(0, [offset + 2**-18], dtype=torch.float32)
-            assert transform.inv(lower) is None
-            group = transform.inv(upper)
-            return group.get("advantage").reshape(-1)
-
-        # Both rewards are representable in float32 at every offset.
-        # At the two large offsets their midpoint lies between adjacent values.
-        expected = torch.tensor([-1.0, 1.0], dtype=torch.float32) / 2**0.5
-        torch.testing.assert_close(advantages(0.0), expected)
-        torch.testing.assert_close(advantages(32.0), expected)
-        torch.testing.assert_close(advantages(-32.0 - 2**-18), expected)
+            for value in rewards:
+                group = transform.inv(
+                    _make_group_traj(0, [offset + value], dtype=torch.float32)
+                )
+            assert group is not None
+            torch.testing.assert_close(group["advantage"].reshape(-1), expected)
 
     @pytest.mark.parametrize("trajectory_return", [None, "sum"])
     @pytest.mark.parametrize(
