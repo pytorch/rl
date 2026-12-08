@@ -395,6 +395,85 @@ def _make_tdmpc2_td(batch_shape=(2,), *, is_init=True, previous_mean=None):
     )
 
 
+class _TdMpc2NoiseTable:
+    """Serve every random draw of a ``TdMpc2Planner`` from a table.
+
+    Draw number ``k`` of environment ``e`` is the same tensor whatever the
+    batch that environment is planned in, so that a batch, its chunks and its
+    elements taken one at a time can be compared exactly.
+    """
+
+    _randn = staticmethod(torch.randn)
+    _randperm = staticmethod(torch.randperm)
+    _exponential = staticmethod(torch.Tensor.exponential_)
+
+    def __init__(self, total: int, seed: int = 0):
+        self.total = total
+        self.seed = seed
+        self.envs = []
+        self.draw_index = 0
+
+    def _generator(self) -> torch.Generator:
+        generator = torch.Generator()
+        generator.manual_seed(self.seed * 100003 + self.draw_index)
+        self.draw_index += 1
+        return generator
+
+    def _draw(self, shape, dtype, exponential=False) -> torch.Tensor:
+        shape = tuple(shape)
+        # The sampling noise is [horizon, batch, ...], the rest [batch, ...].
+        time_major = len(shape) == 4
+        per_env = (shape[0],) + shape[2:] if time_major else shape[1:]
+        table = torch.empty(self.total, *per_env, dtype=torch.float64)
+        if exponential:
+            self._exponential(table, generator=self._generator())
+        else:
+            table = self._randn(
+                table.shape, dtype=torch.float64, generator=self._generator()
+            )
+        out = table[self.envs]
+        if time_major:
+            out = out.transpose(0, 1)
+        assert out.shape == shape
+        return out.to(dtype)
+
+    def plan(self, planner, td, first_env=0):
+        """Run ``planner`` on ``td``, whose first row is ``first_env``."""
+        table = self
+        plan = planner._plan
+        offset = [first_env]
+
+        def counted(latent, previous_mean, is_init):
+            count = latent.shape[0]
+            table.envs = list(range(offset[0], offset[0] + count))
+            table.draw_index = 0
+            offset[0] += count
+            return plan(latent, previous_mean, is_init)
+
+        def randn(*size, dtype=None, **kwargs):
+            if len(size) == 1 and not isinstance(size[0], int):
+                size = size[0]
+            return table._draw(size, dtype or torch.get_default_dtype())
+
+        def randn_like(x, **kwargs):
+            return table._draw(x.shape, x.dtype)
+
+        def randperm(n, **kwargs):
+            return table._randperm(n, generator=table._generator())
+
+        def exponential_(self, *args, **kwargs):
+            return self.copy_(table._draw(self.shape, self.dtype, True))
+
+        with patch.object(planner, "_plan", counted), patch.object(
+            torch, "randn", randn
+        ), patch.object(torch, "randn_like", randn_like), patch.object(
+            torch, "randperm", randperm
+        ), patch.object(
+            torch.Tensor, "exponential_", exponential_
+        ):
+            return planner(td.clone())
+
+
 @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
 class TestTdMpc2Planner:
     def test_output(self):
@@ -473,47 +552,176 @@ class TestTdMpc2Planner:
     def test_partial_reset(self):
         planner = _make_tdmpc2_planner(num_pi_trajs=0)
         observations = torch.randn(2, TDMPC2_OBSERVATION_DIM)
-        previous_mean = torch.stack(
-            [
-                torch.zeros(TDMPC2_HORIZON, TDMPC2_ACTION_DIM),
-                torch.ones(TDMPC2_HORIZON, TDMPC2_ACTION_DIM),
-            ]
+
+        def plan(previous_mean):
+            batch = TensorDict(
+                {
+                    "observation": observations,
+                    "is_init": torch.tensor([[True], [False]]),
+                    "_tdmpc2_prev_mean": previous_mean,
+                },
+                batch_size=[2],
+            )
+            torch.manual_seed(0)
+            return planner(batch)
+
+        zeros = torch.zeros(2, TDMPC2_HORIZON, TDMPC2_ACTION_DIM)
+        reference = plan(zeros)
+
+        # The warm start of a reset environment is ignored.
+        reset_changed = zeros.clone()
+        reset_changed[0] = 0.5
+        output = plan(reset_changed)
+        torch.testing.assert_close(output["action"], reference["action"])
+        torch.testing.assert_close(
+            output["next", "_tdmpc2_prev_mean"],
+            reference["next", "_tdmpc2_prev_mean"],
         )
-        batch = TensorDict(
-            {
-                "observation": observations,
-                "is_init": torch.tensor([[True], [False]]),
-                "_tdmpc2_prev_mean": previous_mean,
+
+        # The warm start of a running environment is used, and only there.
+        running_changed = zeros.clone()
+        running_changed[1] = 0.5
+        output = plan(running_changed)
+        torch.testing.assert_close(
+            output["next", "_tdmpc2_prev_mean"][0],
+            reference["next", "_tdmpc2_prev_mean"][0],
+        )
+        assert not torch.allclose(
+            output["next", "_tdmpc2_prev_mean"][1],
+            reference["next", "_tdmpc2_prev_mean"][1],
+        )
+
+    def test_batch_matches_single(self):
+        # Without sampling noise the plan is a function of the observation
+        # alone, so a batch has to give what its elements give one by one.
+        planner = _make_tdmpc2_planner(
+            num_samples=1,
+            num_elites=1,
+            num_pi_trajs=0,
+            iterations=1,
+            min_std=0.0,
+            max_std=0.0,
+        )
+        planner.eval()
+        td = _make_tdmpc2_td((3,), is_init=False)
+        td["_tdmpc2_prev_mean"] = (
+            torch.rand(3, TDMPC2_HORIZON, TDMPC2_ACTION_DIM) * 2 - 1
+        )
+        batched = planner(td.clone())
+        for index in range(3):
+            single = planner(td[index].clone())
+            torch.testing.assert_close(batched["action"][index], single["action"])
+            torch.testing.assert_close(
+                batched["next", "_tdmpc2_prev_mean"][index],
+                single["next", "_tdmpc2_prev_mean"],
+            )
+        # The fitted mean is the shifted warm start.
+        torch.testing.assert_close(
+            batched["next", "_tdmpc2_prev_mean"][:, :-1],
+            td["_tdmpc2_prev_mean"][:, 1:],
+        )
+
+    @pytest.mark.parametrize(
+        "exploration", [ExplorationType.RANDOM, ExplorationType.DETERMINISTIC]
+    )
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {},
+            {"num_pi_trajs": 0},
+            {"num_samples": 12, "num_elites": 5, "num_pi_trajs": 3, "iterations": 3},
+            {"temperature": 5.0, "min_std": 0.3, "max_std": 1.0},
+        ],
+    )
+    def test_batch_matches_single_same_noise(self, kwargs, exploration):
+        # Planning for a batch gives what planning for its environments one
+        # at a time gives, as long as each environment draws the same noise.
+        batch = 5
+        torch.manual_seed(0)
+        planner = _make_tdmpc2_planner(**kwargs)
+        chunked = TdMpc2Planner(
+            planner.world_model,
+            planner.policy_prior,
+            planner.q_ensemble,
+            horizon=TDMPC2_HORIZON,
+            discount=0.97,
+            batch_chunk_size=2,
+            **{
+                "num_samples": 4,
+                "num_elites": 2,
+                "num_pi_trajs": 1,
+                "iterations": 2,
+                **kwargs,
             },
-            batch_size=[2],
+        )
+        td = _make_tdmpc2_td((batch,), is_init=False)
+        td["_tdmpc2_prev_mean"] = (
+            torch.rand(batch, TDMPC2_HORIZON, TDMPC2_ACTION_DIM) * 2 - 1
+        )
+        td["is_init"][1] = True
+        keys = ("action", ("next", "_tdmpc2_prev_mean"))
+
+        with set_exploration_type(exploration):
+            batched = _TdMpc2NoiseTable(batch).plan(planner, td)
+            in_chunks = _TdMpc2NoiseTable(batch).plan(chunked, td)
+            for key in keys:
+                torch.testing.assert_close(in_chunks[key], batched[key])
+            for index in range(batch):
+                single = _TdMpc2NoiseTable(batch).plan(
+                    planner, td[index : index + 1], first_env=index
+                )
+                for key in keys:
+                    torch.testing.assert_close(
+                        single[key][0], batched[key][index], atol=1e-6, rtol=1e-5
+                    )
+            # The table drives the plan: another table gives another one.
+            other = _TdMpc2NoiseTable(batch, seed=1).plan(planner, td)
+        assert not torch.allclose(other["action"], batched["action"])
+
+    @pytest.mark.parametrize("batch_chunk_size", [1, 2, 3, 8])
+    def test_batch_chunk_size(self, batch_chunk_size):
+        # Chunking only bounds the memory of a pass: without sampling noise
+        # every chunk size has to give the plan of the whole batch.
+        kwargs = {
+            "num_samples": 1,
+            "num_elites": 1,
+            "num_pi_trajs": 0,
+            "iterations": 1,
+            "min_std": 0.0,
+            "max_std": 0.0,
+        }
+        torch.manual_seed(0)
+        planner = _make_tdmpc2_planner(**kwargs)
+        chunked = TdMpc2Planner(
+            planner.world_model,
+            planner.policy_prior,
+            planner.q_ensemble,
+            horizon=TDMPC2_HORIZON,
+            discount=0.97,
+            batch_chunk_size=batch_chunk_size,
+            **kwargs,
+        )
+        planner.eval()
+        chunked.eval()
+        td = _make_tdmpc2_td((2, 3), is_init=False)
+        td["_tdmpc2_prev_mean"] = (
+            torch.rand(2, 3, TDMPC2_HORIZON, TDMPC2_ACTION_DIM) * 2 - 1
+        )
+        td["is_init"][0, 1] = True
+        expected = planner(td.clone())
+        with patch.object(chunked, "_plan", wraps=chunked._plan) as plan:
+            output = chunked(td.clone())
+        assert plan.call_count == -(-6 // batch_chunk_size)
+        torch.testing.assert_close(output["action"], expected["action"])
+        torch.testing.assert_close(
+            output["next", "_tdmpc2_prev_mean"],
+            expected["next", "_tdmpc2_prev_mean"],
         )
 
-        torch.manual_seed(0)
-        batched = planner(batch)
-        torch.manual_seed(0)
-        first = planner(
-            TensorDict(
-                {
-                    "observation": observations[0],
-                    "is_init": torch.tensor(True),
-                    "_tdmpc2_prev_mean": previous_mean[0],
-                },
-                batch_size=[],
-            )
-        )
-        second = planner(
-            TensorDict(
-                {
-                    "observation": observations[1],
-                    "is_init": torch.tensor(False),
-                    "_tdmpc2_prev_mean": previous_mean[1],
-                },
-                batch_size=[],
-            )
-        )
-
-        torch.testing.assert_close(batched["action"][0], first["action"])
-        torch.testing.assert_close(batched["action"][1], second["action"])
+    @pytest.mark.parametrize("batch_chunk_size", [0, -1, 1.5, True])
+    def test_invalid_batch_chunk_size(self, batch_chunk_size):
+        with pytest.raises((TypeError, ValueError)):
+            _make_tdmpc2_planner(batch_chunk_size=batch_chunk_size)
 
     def test_invalid_iterations(self):
         with pytest.raises(ValueError):
