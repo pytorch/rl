@@ -1,4 +1,4 @@
-# Flaky Test Report - 2026-12-07
+# Flaky Test Report - 2026-12-08
 
 ## Summary
 
@@ -14,8 +14,8 @@
 
 | Test | Failure Rate | Failures | Flaky Score | Last Failed |
 |------|--------------|----------|-------------|-------------|
-| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` 🆕 | 23.0% (20/87) | 20 | 0.46 | 2026-12-06 |
-| `...t_fractions_change_during_prefetch_keeps_labels[ensemble]` 🆕 | 18.4% (16/87) | 16 | 0.37 | 2026-12-06 |
+| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` 🆕 | 20.0% (20/100) | 20 | 0.40 | 2026-12-06 |
+| `...t_fractions_change_during_prefetch_keeps_labels[ensemble]` 🆕 | 19.0% (19/100) | 19 | 0.38 | 2026-12-07 |
 
 
 ### Newly Flaky Tests
@@ -34,4 +34,4 @@
 
 ---
 
-*Generated at 2026-12-07T06:28:38.762007+00:00*
+*Generated at 2026-12-08T06:22:34.238534+00:00*
