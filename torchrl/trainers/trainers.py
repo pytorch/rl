@@ -2091,9 +2091,11 @@ class Trainer:
                 else:
                     for key, item in losses_detached.items():
                         val = average_losses.get(key)
+                        # Scale by the Python weight first: val * (num_steps - 1)
+                        # would overflow low-precision (e.g. float16) losses.
                         average_losses.set(
                             key,
-                            val * (num_steps - 1) / num_steps + item / num_steps,
+                            val * ((num_steps - 1) / num_steps) + item / num_steps,
                         )
                 del sub_batch, losses_detached
 

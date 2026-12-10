@@ -2314,6 +2314,31 @@ class TestPostOptimCompleteLog:
             captured["average_losses"]["loss"], torch.tensor(3.5)
         )
 
+    def test_average_losses_do_not_overflow_float16(self):
+        class _Float16LossStepper(_CountingStepper):
+            def step(self, trainer, sub_batch):
+                self.calls += 1
+                return TensorDict({"loss": torch.tensor(1024.0, dtype=torch.float16)})
+
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_Float16LossStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        # 2 epochs x 40 steps: 1024 * (num_steps - 1) passes the float16 max
+        # (65504) at num_steps = 65.
+        trainer.optim_steps(TensorDict(), optim_steps_per_batch=40, num_epochs=2)
+
+        torch.testing.assert_close(
+            captured["average_losses"]["loss"],
+            torch.tensor(1024.0, dtype=torch.float16),
+        )
+
     def test_exhausted_sampler_does_not_count_a_step(self):
         # PPO-style schedule: each epoch iterates the buffer until the sampler
         # is exhausted (optim_steps_per_batch=None).
