@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Literal, TYPE_CHECKING
 
@@ -24,14 +24,14 @@ else:
     _CollectorBackend = str
 
 
-def _set_env_configs_partial(create_env_fn) -> None:
+def _partial_env_configs(create_env_fn):
     # Multi-collectors take one env config per worker, or a single one that
-    # every worker uses (with ``num_workers``).
-    env_cfgs = (
-        [create_env_fn] if isinstance(create_env_fn, ConfigBase) else create_env_fn
-    )
-    for env_cfg in env_cfgs:
-        env_cfg._partial_ = True
+    # every worker uses (with ``num_workers``). Mark copies as partial, so each
+    # worker builds its own env and the caller's configs are left unchanged
+    # (e.g. to build an evaluation env from the same config).
+    if isinstance(create_env_fn, ConfigBase):
+        return replace(create_env_fn, _partial_=True)
+    return [replace(env_cfg, _partial_=True) for env_cfg in create_env_fn]
 
 
 @dataclass
@@ -218,7 +218,7 @@ class MultiSyncCollectorConfig(BaseCollectorConfig):
     _partial_: bool = False
 
     def __post_init__(self):
-        _set_env_configs_partial(self.create_env_fn)
+        self.create_env_fn = _partial_env_configs(self.create_env_fn)
         if self.policy_factory is not None:
             self.policy_factory._partial_ = True
         if self.weight_updater is not None:
@@ -285,7 +285,7 @@ class MultiAsyncCollectorConfig(BaseCollectorConfig):
     _partial_: bool = False
 
     def __post_init__(self):
-        _set_env_configs_partial(self.create_env_fn)
+        self.create_env_fn = _partial_env_configs(self.create_env_fn)
         if self.policy_factory is not None:
             self.policy_factory._partial_ = True
         if self.weight_updater is not None:

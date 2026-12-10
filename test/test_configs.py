@@ -62,7 +62,7 @@ from torchrl.data.replay_buffers.writers import (
     TensorDictRoundRobinWriter,
     WriterEnsemble,
 )
-from torchrl.envs import AsyncEnvPool, ParallelEnv, SerialEnv, TransformedEnv
+from torchrl.envs import AsyncEnvPool, EnvBase, ParallelEnv, SerialEnv, TransformedEnv
 from torchrl.envs.libs.vmas import VmasEnv
 from torchrl.modules import (
     ConvNet,
@@ -2211,13 +2211,22 @@ class TestCollectorsConfig:
             "multi_sync": MultiSyncCollectorConfig,
             "multi_async": MultiAsyncCollectorConfig,
         }[collector]
+        env_cfg = GymEnvConfig(env_name="Pendulum-v1")
         cfg = cfg_cls(
-            create_env_fn=GymEnvConfig(env_name="Pendulum-v1"),
+            create_env_fn=env_cfg,
             num_workers=2,
             frames_per_batch=10,
             total_frames=10,
         )
         assert cfg.create_env_fn._partial_
+        # The caller's config is not marked partial, so it can still build an
+        # env directly, e.g. for evaluation.
+        assert not env_cfg._partial_
+        eval_env = instantiate(env_cfg)
+        try:
+            assert isinstance(eval_env, EnvBase)
+        finally:
+            eval_env.close()
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore",
@@ -2284,7 +2293,9 @@ class TestCollectorsConfig:
 
         # Check create_env_fn
         if collector in ["multi_sync", "multi_async"]:
-            assert cfg.create_env_fn == [env_cfg]
+            # A partial copy: the caller's env_cfg is left unchanged.
+            assert cfg.create_env_fn == [dataclasses.replace(env_cfg, _partial_=True)]
+            assert not env_cfg._partial_
         else:
             assert cfg.create_env_fn == env_cfg
 
