@@ -27,7 +27,7 @@ dependencies:
     - accelerate
     - datasets
     - ray
-    - vllm==0.30.0
+    - vllm==0.32.0
     # Note: SGLang is installed in a separate workflow (test-linux-llm-sglang.yml)
     # due to Triton version conflicts with vLLM
     - mcp

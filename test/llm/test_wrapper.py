@@ -102,6 +102,8 @@ def vllm_instance() -> tuple[LLM, AutoTokenizer]:  # noqa # type: ignore
 
     model = LLM(
         "Qwen/Qwen2.5-0.5B",
+        # Exercise the same worker that TorchRL launches through Ray.
+        worker_cls="torchrl.modules.llm.backends.vllm.vllm_sync._vLLMWorker",
         max_num_batched_tokens=32768,  # Match max_model_len
         max_model_len=32768,
         gpu_memory_utilization=0.3,  # Limit to 30% GPU memory to avoid OOM with multiple engines
@@ -218,7 +220,7 @@ def test_async_vllm_prefix_caching_defaults_to_false(monkeypatch):
     fake_vllm = types.SimpleNamespace(
         AsyncEngineArgs=FakeAsyncEngineArgs,
         # Version dispatch caches its first resolution; preserve the real backend.
-        __version__=getattr(vllm_async.vllm, "__version__", "0.30.0"),
+        __version__=getattr(vllm_async.vllm, "__version__", "0.32.0"),
     )
     captured = {}
 
