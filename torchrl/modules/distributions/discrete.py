@@ -123,10 +123,7 @@ class OneHotCategorical(D.Categorical):
 
     @property
     def mode(self) -> torch.Tensor:
-        if hasattr(self, "logits"):
-            return (self.logits == self.logits.max(-1, True)[0]).to(torch.long)
-        else:
-            return (self.probs == self.probs.max(-1, True)[0]).to(torch.long)
+        return F.one_hot(self.logits.argmax(dim=-1), self.num_samples)
 
     @property
     def deterministic_sample(self):
@@ -550,10 +547,7 @@ class MaskedOneHotCategorical(MaskedCategorical):
     def mode(self) -> torch.Tensor:
         if self._sparse_mask:
             return F.one_hot(super().mode, self.num_samples)
-        if hasattr(self, "logits"):
-            return (self.logits == self.logits.max(-1, True)[0]).to(torch.long)
-        else:
-            return (self.probs == self.probs.max(-1, True)[0]).to(torch.long)
+        return F.one_hot(self.logits.argmax(dim=-1), self.num_samples)
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
         return super().log_prob(value.argmax(dim=-1))
@@ -760,6 +754,7 @@ class LLMMaskedCategorical(D.Distribution):
         - For token-level masking, if a token is masked at a given position, log_prob will return -inf for that entry.
         - For position-level masking, if a position is masked (ignore_index), log_prob will return 0.0 for that entry (correct for cross-entropy loss).
         - Sampling always respects the mask (masked tokens/positions are never sampled).
+        - ``mode`` and ``deterministic_sample`` return the argmax of the masked logits.
 
     All documented use cases are covered by tests in test_distributions.py.
     """
@@ -890,6 +885,10 @@ class LLMMaskedCategorical(D.Distribution):
         """Get the mode using masked logits."""
         masked_logits = self._sampling_logits
         return masked_logits.argmax(dim=-1)
+
+    @property
+    def deterministic_sample(self):
+        return self.mode
 
     def entropy(self) -> torch.Tensor:
         """Compute entropy using masked logits."""

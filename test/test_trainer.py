@@ -16,6 +16,7 @@ import tempfile
 import warnings
 from argparse import Namespace
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from copy import deepcopy
 from functools import partial
 from operator import attrgetter
@@ -46,9 +47,13 @@ from torchrl.data import (
     LazyMemmapStorage,
     LazyTensorStorage,
     ListStorage,
+    OfflineToOnlineReplayBuffer,
+    ReplayBuffer,
+    ReplayBufferEnsemble,
     SamplerWithoutReplacement,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
+    TensorDictRoundRobinWriter,
 )
 from torchrl.envs import (
     Compose,
@@ -61,6 +66,7 @@ from torchrl.envs import (
 )
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.modules import (
+    AdditiveGaussianModule,
     FlowMatchingPolicy,
     GRUModule,
     MLP,
@@ -73,6 +79,7 @@ from torchrl.modules import (
 from torchrl.objectives import (
     ClipPPOLoss,
     CQLLoss,
+    DQNLoss,
     FQLLoss,
     HardUpdate,
     LossModule,
@@ -92,13 +99,25 @@ from torchrl.trainers.algorithms.ddpg import DDPGTrainer
 from torchrl.trainers.algorithms.dqn import DQNTrainer
 from torchrl.trainers.algorithms.grpo import GRPOTrainer
 from torchrl.trainers.algorithms.iql import IQLTrainer
-from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
+from torchrl.trainers.algorithms.offline_to_online import (
+    OfflineToOnlineReplayBufferHook,
+    OfflineToOnlineTrainer,
+)
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
 from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 from torchrl.trainers.helpers import transformed_env_constructor
+from torchrl.trainers.reward_feedback import (
+    ClaimedPositives,
+    HumanFeedbackLogger,
+    LabelProvenance,
+    OracleAnswerer,
+    RewardFeedbackHook,
+    RewardModelHook,
+    TopConfidence,
+)
 from torchrl.trainers.trainers import (
     _has_tqdm,
     _has_ts,
@@ -117,6 +136,7 @@ from torchrl.trainers.trainers import (
     REWARD_KEY,
     RewardNormalizer,
     SelectKeys,
+    TargetNetUpdaterHook,
     UpdateWeights,
     ValueEstimatorHook,
 )
@@ -2210,6 +2230,37 @@ class TestOptimizationStepper:
         sd = torch.load(file)
         assert "optimization_stepper" in sd
 
+    @pytest.mark.parametrize("updates_replay_priority", [False, True])
+    def test_stepper_updates_replay_priority(self, updates_replay_priority):
+        """post_loss ops (e.g. priority updates) run after a stepper's step,
+        unless the stepper updates the replay priorities itself."""
+
+        class TDErrorStepper(_CountingStepper):
+            def step(self, trainer: Trainer, sub_batch: TensorDict) -> TensorDict:
+                self.index = sub_batch.get("index").clone()
+                sub_batch.set("td_error", torch.full(sub_batch.shape, 2.0))
+                return super().step(trainer, sub_batch)
+
+        stepper = TDErrorStepper()
+        stepper.updates_replay_priority = updates_replay_priority
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=stepper,
+        )
+        S = 8
+        replay_buffer = TensorDictPrioritizedReplayBuffer(
+            alpha=0.7, beta=0.5, storage=ListStorage(S)
+        )
+        replay_buffer.extend(TensorDict({"x": torch.randn(S, 3)}, [S]))
+        ReplayBufferTrainer(replay_buffer=replay_buffer, batch_size=4).register(trainer)
+
+        trainer.optim_steps(TensorDict())
+
+        assert stepper.calls == 1
+        for idx in range(S):
+            updated = not updates_replay_priority and idx in stepper.index
+            assert (replay_buffer._sampler._sum_tree[idx] != 1.0) == updated
+
 
 class TestPostOptimCompleteLog:
     def _make_trainer(
@@ -2771,6 +2822,32 @@ class TestOnPolicyTargetNetUpdater:
         assert any(
             not torch.allclose(after.get(key), current.get(key)) for key in before
         )
+
+
+class TestTrainerHookRegistration:
+    def test_target_net_updater_steps_after_every_optim_step(self):
+        loss_module = DQNLoss(
+            TensorDictModule(nn.Linear(3, 2), ["observation"], ["action_value"]),
+            action_space="one-hot",
+            delay_value=True,
+        )
+        updater = HardUpdate(loss_module, value_network_update_interval=100)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=3,
+            loss_module=loss_module,
+            optimization_stepper=_CountingStepper(),
+        )
+        trainer._pbar_str = OrderedDict()
+        hook = TargetNetUpdaterHook(updater)
+        with pytest.warns(UserWarning, match="registers the hook at 'post_optim'"):
+            hook.register(trainer, "target_net_updater")
+
+        trainer.optim_steps(TensorDict())
+
+        assert updater.counter == 3
 
 
 class TestValueEstimatorHook:
@@ -4299,6 +4376,804 @@ class TestTdMpc2Trainer:
                 replay_buffer=replay_buffer,
                 batch_size=2,
                 progress_bar=False,
+            )
+
+
+def _feedback_ensemble(capacity: int = 16) -> ReplayBufferEnsemble:
+    members = [
+        TensorDictReplayBuffer(
+            storage=LazyTensorStorage(capacity),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+        )
+        for _ in range(2)
+    ]
+    return ReplayBufferEnsemble(
+        *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+    )
+
+
+def _feedback_batch(reward, success, observation=None, terminated=None, truncated=None):
+    n = len(reward)
+    reward = torch.tensor(reward, dtype=torch.bool).unsqueeze(-1)
+    terminated = (
+        reward.clone() if terminated is None else torch.tensor(terminated).unsqueeze(-1)
+    )
+    truncated = (
+        torch.zeros(n, 1, dtype=torch.bool)
+        if truncated is None
+        else torch.tensor(truncated).unsqueeze(-1)
+    )
+    data = TensorDict(
+        {
+            ("next", "observation"): observation
+            if observation is not None
+            else torch.arange(n, dtype=torch.float).unsqueeze(-1),
+            ("next", "reward"): reward.float(),
+            ("next", "done"): terminated | truncated,
+            ("next", "terminated"): terminated,
+            ("next", "truncated"): truncated,
+            ("next", "success"): torch.tensor(success, dtype=torch.bool).unsqueeze(-1),
+            ("next", "success_prob"): reward.float(),
+        },
+        [n],
+    )
+    return LabelProvenance()(data)
+
+
+def _write(replay, data, copy):
+    data = data.clone()
+    data.set("intervention", torch.tensor(copy).unsqueeze(-1))
+    hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
+    return hook.extend(data)
+
+
+def _stored(member, key):
+    return member.storage.get(torch.arange(len(member))).get(key).reshape(-1).tolist()
+
+
+class _ThresholdClassifier(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(()))
+
+    def logits(self, observation):
+        return self.scale * (observation[..., :1] - 2.5)
+
+    def forward(self, observation):
+        prob = torch.sigmoid(self.logits(observation))
+        return prob, prob > 0.5
+
+
+def _feedback_trainer(replay):
+    loss = make_fql_loss()
+    return OfflineToOnlineTrainer(
+        loss_module=loss,
+        optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+        replay_buffer=replay,
+        target_net_updater=SoftUpdate(loss, tau=0.1),
+        offline_copy_key="intervention",
+        enable_logging=False,
+        progress_bar=False,
+    )
+
+
+def _collect(trainer, data, intervention=None):
+    data = data.clone()
+    if intervention is None:
+        intervention = [False] * data.shape[0]
+    data.set("intervention", torch.tensor(intervention).unsqueeze(-1))
+    trainer.optim_steps(data, optim_steps_per_batch=0)
+
+
+class TestRewardFeedback:
+    def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
+        replay = _feedback_ensemble(capacity=1)
+        batch = _write(
+            replay,
+            _feedback_batch([1], [0], observation=torch.tensor([[4.0]])),
+            [False],
+        )
+        replacement = _feedback_batch([1], [1], observation=torch.tensor([[8.0]]))
+        hook = RewardFeedbackHook(
+            replay,
+            TensorDictModule(
+                nn.Identity(), in_keys=[("next", "observation")], out_keys=["score"]
+            ),
+            OracleAnswerer(),
+            rate=1000.0,
+        )
+        member = replay[1]
+        generations_of = member.writer.generations_of
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            overwrites = []
+
+            def overwrite_after_generation_read(index):
+                generation = generations_of(index)
+                if not overwrites:
+                    overwrites.append(executor.submit(member.extend, replacement))
+                    try:
+                        overwrites[0].result(timeout=0.1)
+                    except FuturesTimeoutError:
+                        pass  # A consistent read holds the writer out until it finishes.
+                return generation
+
+            monkeypatch.setattr(
+                member.writer, "generations_of", overwrite_after_generation_read
+            )
+            hook(batch)
+            overwrites[0].result(timeout=10)
+
+        assert hook.questions == 1
+        assert hook.answers["observation"].tolist() == [[4.0]]
+        assert hook.answers["label"].tolist() == [False]
+        assert _stored(member, ("next", "observation")) == [8.0]
+        assert _stored(member, ("next", "reward")) == [1.0]
+
+    @pytest.mark.parametrize("write_back", [True, False])
+    def test_answers_and_optional_writeback(self, write_back):
+        replay = _feedback_ensemble()
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0, 1, 1], [0, 0, 1, 0]),
+            [True, False, False, True],
+        )
+        hook = RewardFeedbackHook(
+            replay,
+            ClaimedPositives(),
+            OracleAnswerer(),
+            rate=750.0,
+            write_back=write_back,
+        )
+        hook(batch)
+        # More credit must not cause an answered transition to be queried again.
+        hook(_write(replay, _feedback_batch([0, 0], [0, 0]), [False, False]))
+        online, demo = replay[1], replay[0]
+        rewards = (
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            if write_back
+            else [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]
+        )
+        checked = [True, False, True, True, False, False] if write_back else [False] * 6
+        truncated = (
+            [True, False, False, True, False, False] if write_back else [False] * 6
+        )
+        assert _stored(online, ("next", "reward")) == rewards
+        assert _stored(online, ("next", "truncated")) == truncated
+        assert _stored(online, ("next", "done")) == [
+            True,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ]
+        assert _stored(online, ("label", "checked")) == checked
+        assert _stored(demo, ("next", "reward")) == [float(not write_back)] * 2
+        assert _stored(demo, ("label", "checked")) == [write_back] * 2
+        assert hook.questions == 3
+        assert hook.corrected == hook.false_positives == 2
+        assert sorted(hook.answers.get("label").tolist()) == [False, False, True]
+
+    def test_restored_candidates_and_fractional_budget(self):
+        replay = _feedback_ensemble()
+        first = _write(replay, _feedback_batch([1, 0, 0], [0, 0, 0]), [False] * 3)
+        hook = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
+        )
+        hook(first)
+        assert hook.questions == 0  # Three frames earn three quarters of a question.
+        restored = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
+        )
+        restored.load_state_dict(hook.state_dict())
+        restored(_write(replay, _feedback_batch([0], [0]), [False]))
+        assert restored.questions == 1
+        assert _stored(replay[1], ("next", "reward")) == [0.0] * 4
+        assert _stored(replay[1], ("label", "checked")) == [True, False, False, False]
+
+    @pytest.mark.parametrize(
+        "rule,expected",
+        [
+            (ClaimedPositives(), [4.0, 0.0, 1.0]),
+            (ClaimedPositives(order="newest"), [0.25, 0.0, 1.0]),
+            (TopConfidence(prob_key=("model", "prob")), [0.2, 0.8, 0.5]),
+        ],
+    )
+    def test_query_rules_rank_candidates(self, rule, expected):
+        data = TensorDict(
+            {
+                ("next", "reward"): torch.tensor([1.0, 0.0, 1.0]),
+                "age": torch.tensor([3, 2, 0]),
+                ("model", "prob"): torch.tensor([0.2, 0.8, 0.5]),
+            },
+            [3],
+        )
+        torch.testing.assert_close(
+            rule(data)["score"], torch.tensor(expected), atol=2e-6, rtol=0
+        )
+
+    def test_reward_model_skips_records_overwritten_during_inference(self):
+        replay = _feedback_ensemble(capacity=2)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([0, 0], [1, 1], observation=observation),
+            [False, False],
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+            assumed_negatives=0,
+        )
+        replacement = _feedback_batch([0], [0], observation=torch.zeros(1, 1))
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def overwrite_during_inference(module, inputs):
+                executor.submit(_write, replay, replacement, [False]).result(timeout=10)
+                # Inference must retain the observations it was asked to classify.
+                torch.testing.assert_close(inputs[0], observation)
+
+            handle = classifier.register_forward_pre_hook(overwrite_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        online = replay[1]
+        assert _stored(online, ("next", "observation")) == [0.0, 4.0]
+        assert _stored(online, ("next", "reward")) == [0.0, 1.0]
+        assert _stored(online, ("next", "terminated")) == [False, True]
+        assert _stored(online, ("label", "version")) == [0, 1]
+        assert _stored(online, ("next", "success_prob"))[0] == 0.0
+        assert model.relabelled == 1
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_reward_model_preserves_answers_received_during_inference(self, shared):
+        replay = _feedback_ensemble()
+        for member_id in range(2):
+            replay[member_id].share(shared)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0], [0, 1], observation=observation),
+            [True, False],
+        )
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def answer_during_inference(module, inputs):
+                executor.submit(feedback, batch).result(timeout=10)
+                assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0]
+
+            handle = classifier.register_forward_pre_hook(answer_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 1.0]
+        assert _stored(replay[1], ("next", "terminated")) == [False, True]
+        assert _stored(replay[1], ("label", "checked")) == [True, False]
+        assert _stored(replay[1], ("label", "version")) == [0, 1]
+        assert _stored(replay[0], ("next", "reward")) == [0.0]
+        assert model.relabelled == 1
+
+    @pytest.mark.parametrize("label", [False, True])
+    def test_reward_model_learns_from_single_class_answers(self, label):
+        replay = _feedback_ensemble()
+        observation = torch.full((4, 1), 0.0 if label else 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([not label] * 4, [label] * 4, observation=observation),
+            [False] * 4,
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.full((4,), label, dtype=torch.bool),
+                batch_size=[4],
+            ),
+            steps=40,
+            lr=0.1,
+        )
+        model(batch)
+        assert (classifier(observation)[1] == label).all()
+        assert _stored(replay[1], ("next", "reward")) == [float(label)] * 4
+
+    def test_logger_reports_false_claims_and_refreshes_replay_audit(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([1, 1, 0, 0], [1, 0, 0, 1])
+        data.set("intervention", torch.tensor([[True], [False], [False], [False]]))
+        _write(replay, data, [False] * 4)
+        logger = HumanFeedbackLogger(
+            control_freq=2.0,
+            oracle_key=("next", "success"),
+            replay_buffer=replay,
+            audit_every=1,
+        )
+        out = logger(data)
+        assert out["human/intervention_rate"] == 0.25
+        assert out["human/seconds"] == 0.5
+        assert out["reward/claims"] == 2.0
+        assert out["reward/false_claims"] == 1.0
+        assert out["reward/false_claim_rate"] == 0.5
+        assert out["reward/missed"] == 1.0
+        assert out["replay/label_error_online"] == 0.5
+        assert out["replay/false_positive_rows_online"] == 1.0
+        # A second audit must reflect corrections made since the first one.
+        corrected = data.clone().set(
+            ("next", "reward"), data["next", "success"].float()
+        )
+        replay[1].empty()
+        replay[1].extend(corrected)
+        assert logger(data)["replay/label_error_online"] == 0.0
+
+    def test_questions_follow_rewards_relabelled_since_collection(self):
+        replay = _feedback_ensemble()
+        trainer = _feedback_trainer(replay)
+        provenance = LabelProvenance()
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=200.0
+        )
+        feedback.register(trainer)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        ).register(trainer)
+        _collect(trainer, _feedback_batch([1, 0, 0], [0, 0, 0]))
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0]
+        _collect(trainer, _feedback_batch([0, 0, 0], [0, 0, 0]))
+        assert feedback.questions == 0
+        assert feedback.corrected == 0
+        assert feedback.false_positives == 0
+
+    def test_reward_model_keeps_offline_rewards(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1], observation=torch.zeros(2, 1))
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )
+        model.register(trainer)
+        _collect(
+            trainer,
+            _feedback_batch([0, 0, 0, 0], [0, 0, 0, 0]),
+            intervention=[True, False, False, False],
+        )
+        assert _stored(replay[0], ("next", "reward")) == [1.0, 1.0, 0.0]
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0, 1.0]
+
+    def test_offline_data_without_provenance(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1]).exclude("label")
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=500.0, write_back=False
+        )
+        feedback.register(trainer)
+        _collect(trainer, _feedback_batch([1, 0], [0, 0]))
+        assert feedback.questions == 1
+        assert feedback.false_positives == 1
+        batch = _feedback_batch([1], [0])
+        batch.set("intervention", torch.zeros(1, 1, dtype=torch.bool))
+        stored = trainer.replay_hook.extend(batch)
+        with pytest.raises(ValueError, match="LabelProvenance"):
+            RewardFeedbackHook(
+                replay, ClaimedPositives(), OracleAnswerer(), rate=500.0
+            )(stored)
+
+    def test_feedback_rejects_buffers_without_write_addresses(self):
+        replay = _feedback_ensemble()
+        with pytest.raises(ValueError, match="routing_mode='mask'"):
+            RewardFeedbackHook(
+                ReplayBufferEnsemble(replay[0], replay[1], routing_key="route"),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+        offline = ReplayBuffer(storage=LazyTensorStorage(4))
+        offline.extend(_feedback_batch([0], [0]))
+        with pytest.raises(TypeError, match="ReplayBufferEnsemble"):
+            RewardFeedbackHook(
+                OfflineToOnlineReplayBuffer(offline_dataset=offline, online_capacity=4),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+
+    def test_reward_key_is_read_and_written(self):
+        key = ("next", "task", "reward")
+        claimed = torch.tensor([[1.0], [0.0], [1.0]])
+        data = TensorDict(
+            {
+                ("next", "observation"): torch.tensor([[0.0], [3.0], [1.0]]),
+                ("next", "reward"): torch.zeros(3, 1),
+                ("next", "done"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "task", "reward"): claimed,
+                ("next", "task", "done"): claimed.bool(),
+                ("next", "task", "terminated"): claimed.bool(),
+                ("next", "task", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "success"): torch.tensor([[False], [False], [True]]),
+                ("next", "success_prob"): claimed.clone(),
+            },
+            [3],
+        )
+        provenance = LabelProvenance(reward_key=key)
+        data = provenance(data)
+        replay = _feedback_ensemble()
+        batch = _write(replay, data, [False] * 3)
+        feedback = RewardFeedbackHook(
+            replay,
+            ClaimedPositives(reward_key=key),
+            OracleAnswerer(),
+            rate=1000.0,
+            reward_key=key,
+        )
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            feedback=feedback,
+            refit_every=1,
+            steps=0,
+            reward_key=key,
+        )
+        logger = HumanFeedbackLogger(control_freq=1.0, reward_key=key)
+
+        model(feedback(batch))
+        out = logger(data)
+
+        online = replay[1]
+        assert feedback.questions == 2
+        assert feedback.false_positives == 1
+        assert _stored(online, key) == [0.0, 1.0, 1.0]
+        assert _stored(online, ("label", "checked")) == [True, False, True]
+        assert _stored(online, ("label", "version")) == [0, 1, 0]
+        assert provenance.version == 1
+        assert model.relabelled == 1
+        assert _stored(online, ("next", "task", "terminated")) == [False, True, True]
+        assert _stored(online, ("next", "task", "truncated")) == [True, False, False]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "done")) == [False, False, False]
+        assert out["reward/claims"] == 2.0
+        assert out["human/intervention_rate"] == 0.0
+
+    def test_relabelling_keeps_failure_terminations(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch(
+            [0, 1, 0, 0],
+            [0, 0, 0, 0],
+            observation=torch.zeros(4, 1),
+            terminated=[True, True, False, False],
+            truncated=[False, False, True, False],
+        )
+        batch = _write(replay, data, [False] * 4)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )(batch)
+        online = replay[1]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "terminated")) == [True, False, False, False]
+        assert _stored(online, ("next", "truncated")) == [False, True, True, False]
+        assert _stored(online, ("next", "done")) == [True, True, True, False]
+
+    def test_overwritten_candidates_are_never_asked(self):
+        replay = _feedback_ensemble(capacity=2)
+        first = _write(replay, _feedback_batch([1, 1], [0, 0]), [False, False])
+        second = _write(replay, _feedback_batch([1, 1], [1, 1]), [False, False])
+        hook = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        hook(first)
+        hook(second)
+        assert hook.questions == 2
+        assert hook.false_positives == 0
+        assert _stored(replay[1], ("label", "checked")) == [True, True]
+
+    def test_reward_model_state_dict_roundtrip(self):
+        def make(replay):
+            return RewardModelHook(
+                _ThresholdClassifier(),
+                replay,
+                LabelProvenance(),
+                labelled=TensorDict(
+                    observation=torch.arange(4.0).unsqueeze(-1),
+                    label=torch.tensor([True, False, True, False]),
+                ).auto_batch_size_(),
+                refit_every=2,
+                steps=3,
+                batch_size=2,
+                seed=1,
+            )
+
+        replay = _feedback_ensemble()
+        batch = _write(replay, _feedback_batch([0], [0]), [False])
+        model = make(replay)
+        model(batch)
+        restored = make(replay)
+        restored.load_state_dict(model.state_dict())
+        for hook in (model, restored):
+            hook(batch)
+            hook(batch)
+        assert restored.provenance.version == model.provenance.version == 2
+        assert restored.refits == model.refits == 2
+        torch.testing.assert_close(
+            restored.classifier.state_dict(), model.classifier.state_dict()
+        )
+
+
+def _small_sac_loss(
+    obs_dim: int = 3, act_dim: int = 2, value_network: bool = False
+) -> SACLoss:
+    actor = ProbabilisticActor(
+        TensorDictModule(
+            nn.Sequential(nn.Linear(obs_dim, 2 * act_dim), NormalParamExtractor()),
+            in_keys=["observation"],
+            out_keys=["loc", "scale"],
+        ),
+        in_keys=["loc", "scale"],
+        distribution_class=TanhNormal,
+        spec=Bounded(-1.0, 1.0, (act_dim,)),
+    )
+    qvalue = ValueOperator(
+        MLP(in_features=obs_dim + act_dim, out_features=1, num_cells=[8]),
+        in_keys=["observation", "action"],
+    )
+    value = None
+    if value_network:
+        value = ValueOperator(
+            MLP(in_features=obs_dim, out_features=1, num_cells=[8]),
+            in_keys=["observation"],
+        )
+    loss = SACLoss(actor, qvalue, value_network=value, num_qvalue_nets=2)
+    loss.make_value_estimator(gamma=0.9)
+    return loss
+
+
+def _sac_batch(n: int = 8, obs_dim: int = 3, act_dim: int = 2) -> TensorDict:
+    return TensorDict(
+        {
+            "observation": torch.randn(n, obs_dim),
+            "action": torch.rand(n, act_dim) * 2 - 1,
+            ("next", "observation"): torch.randn(n, obs_dim),
+            ("next", "reward"): torch.randn(n, 1),
+            ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+            ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+        },
+        [n],
+    )
+
+
+def _sac_stepper(
+    loss: SACLoss, interval: int, alpha: bool = True
+) -> SACOptimizationStepper:
+    return SACOptimizationStepper(
+        torch.optim.SGD(loss.qvalue_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD([loss.log_alpha], lr=0.1) if alpha else None,
+        actor_update_interval=interval,
+    )
+
+
+class TestSACOptimizationStepper:
+    def _make(self, interval, alpha=True):
+        loss = _small_sac_loss()
+        stepper = _sac_stepper(loss, interval, alpha)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        return loss, stepper, trainer
+
+    @staticmethod
+    def _moved(loss, stepper, trainer, batch):
+        actor = loss.actor_network_params.detach().clone()
+        critic = loss.qvalue_network_params.detach().clone()
+        alpha = loss.log_alpha.detach().clone()
+        stepper.step(trainer, batch)
+        assert all(p.grad is None for p in loss.parameters())
+        return (
+            not (loss.actor_network_params == actor).all(),
+            not (loss.qvalue_network_params == critic).all(),
+            not torch.equal(loss.log_alpha.detach(), alpha),
+        )
+
+    def test_actor_and_temperature_update_every_interval(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=3)
+        batch = _sac_batch()
+        moved = [self._moved(loss, stepper, trainer, batch) for _ in range(6)]
+        assert [actor for actor, _, _ in moved] == [True, False, False] * 2
+        assert [alpha for _, _, alpha in moved] == [True, False, False] * 2
+        assert all(critic for _, critic, _ in moved)
+
+    def test_state_dict_resumes_schedule_and_optimizer_state(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=2)
+        stepper.critic_optimizer.param_groups[0]["momentum"] = 0.9
+        batch = _sac_batch()
+        stepper.step(trainer, batch)
+        state = deepcopy(stepper.state_dict())
+        loss_b, stepper_b, trainer_b = self._make(interval=2)
+        loss_b.load_state_dict(loss.state_dict())
+        stepper_b.load_state_dict(state)
+        for update_actor in (False, True):
+            torch.manual_seed(1)
+            stepper.step(trainer, batch)
+            torch.manual_seed(1)
+            assert self._moved(loss_b, stepper_b, trainer_b, batch)[0] == update_actor
+            torch.testing.assert_close(loss_b.state_dict(), loss.state_dict())
+
+    def test_fixed_temperature_receives_no_gradient(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=1, alpha=False)
+        alpha = loss.log_alpha.detach().clone()
+        for _ in range(3):
+            stepper.step(trainer, _sac_batch())
+        assert loss.log_alpha.grad is None
+        assert torch.equal(loss.log_alpha.detach(), alpha)
+
+    def test_parameters_outside_every_optimizer_raise(self):
+        loss = _small_sac_loss(value_network=True)
+        stepper = _sac_stepper(loss, interval=2)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        with pytest.raises(ValueError, match="value_network_params"):
+            stepper.step(trainer, _sac_batch())
+
+    def test_state_dict_rejects_mismatched_temperature_optimizer(self):
+        _, with_alpha, _ = self._make(interval=2)
+        _, without_alpha, _ = self._make(interval=2, alpha=False)
+        with pytest.raises(ValueError, match="optimizers"):
+            without_alpha.load_state_dict(with_alpha.state_dict())
+        with pytest.raises(ValueError, match="optimizers"):
+            with_alpha.load_state_dict(without_alpha.state_dict())
+
+
+class TestSACTrainerOptimizationStepper:
+    obs_dim = act_dim = 7
+
+    def _make(self):
+        torch.manual_seed(0)
+        loss = _small_sac_loss(self.obs_dim, self.act_dim)
+        policy = TensorDictSequential(
+            loss.actor_network,
+            AdditiveGaussianModule(Bounded(-1.0, 1.0, (self.act_dim,)), sigma_init=0.1),
+        )
+        remote_policy = deepcopy(policy)
+        collector = Collector(
+            ContinuousActionVecMockEnv(),
+            remote_policy,
+            frames_per_batch=4,
+            total_frames=8,
+            auto_register_policy_transforms=True,
+        )
+        with pytest.warns(UserWarning, match="experimental/prototype"):
+            trainer = SACTrainer(
+                collector=collector,
+                total_frames=8,
+                frame_skip=1,
+                optim_steps_per_batch=2,
+                loss_module=loss,
+                optimization_stepper=_sac_stepper(loss, interval=2),
+                collector_policy=policy,
+                replay_buffer=TensorDictReplayBuffer(
+                    storage=LazyTensorStorage(16), batch_size=4
+                ),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+        return trainer, policy, remote_policy
+
+    def test_scheduled_updates_sync_collector_policy(self):
+        trainer, policy, remote_policy = self._make()
+        initial = deepcopy(policy.state_dict())
+        actor = trainer.loss_module.actor_network_params
+        snapshots = [actor.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(actor.detach().clone())
+        )
+        trainer.train()
+        moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
+        assert moved == [True, False, True, False]
+        assert any(
+            not torch.equal(value, initial[key])
+            for key, value in policy.state_dict().items()
+        )
+        torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
+
+    def test_collector_policy_copy_rejected(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="not a copy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=deepcopy(TensorDictSequential(loss.actor_network)),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+    def test_collector_policy_rejected_with_ray_learner(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="collector_policy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=TensorDictSequential(loss.actor_network),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                learner_backend="ray",
+                progress_bar=False,
+                enable_logging=False,
             )
 
 

@@ -2066,6 +2066,13 @@ class Trainer:
 
                 if self.optimization_stepper is not None:
                     losses_detached = self.optimization_stepper.step(self, sub_batch)
+                    # The stepper computed the loss, so run the batch-level
+                    # post_loss ops (e.g. priority updates) now, unless the
+                    # stepper already updated the replay priorities itself.
+                    if not getattr(
+                        self.optimization_stepper, "updates_replay_priority", False
+                    ):
+                        self._post_loss_hook(sub_batch)
                     self._post_optim_hook()
                 else:
                     losses_td = self.loss_module(sub_batch)
@@ -3606,8 +3613,17 @@ class TargetNetUpdaterHook(TrainerHookBase):
         self.target_params_updater.step()
         return tensordict
 
-    def register(self, trainer: Trainer, name: str):
-        trainer.register_op("post_steps", self)
+    def register(self, trainer: Trainer, name: str = "target_net_updater"):
+        # TODO: remove this warning in v0.17.
+        warnings.warn(
+            "From v0.15.1, TargetNetUpdaterHook.register() registers the hook at "
+            "'post_optim', so the target network is updated after every optimizer "
+            "step. It was previously registered at 'post_steps' and updated once "
+            "per batch. To keep the previous behavior, use "
+            "trainer.register_op('post_steps', hook) instead.",
+            stacklevel=2,
+        )
+        trainer.register_op("post_optim", self)
 
 
 class ValueEstimatorHook(TrainerHookBase):

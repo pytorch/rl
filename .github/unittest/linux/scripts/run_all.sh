@@ -85,8 +85,10 @@ printf "* Creating venv with Python ${PYTHON_VERSION}\n"
 rm -rf "${env_dir}"
 uv venv --python "${PYTHON_VERSION}" "${env_dir}"
 source "${env_dir}/bin/activate"
+torch_constraints="${env_dir}/torch-constraints.txt"
+: > "$torch_constraints"
 uv_pip_install() {
-  uv pip install --no-progress --python "${env_dir}/bin/python" "$@"
+  uv pip install --no-progress --python "${env_dir}/bin/python" --constraint "$torch_constraints" "$@"
 }
 
 # Verify CPython
@@ -110,11 +112,31 @@ export MKL_THREADING_LAYER=GNU
 export CKPT_BACKEND=torch
 export BATCHED_PIPE_TIMEOUT=60
 
+# Select the PyTorch wheels before dependencies such as timm can install them.
+unset PYTORCH_VERSION
+torch_index="https://download.pytorch.org/whl"
+case "$TORCH_VERSION" in
+  nightly) torch_install_args=(--pre --index-url "$torch_index/nightly/$CU_VERSION") ;;
+  stable) torch_install_args=(--index-url "$torch_index/$CU_VERSION") ;;
+  *) echo "Unsupported TORCH_VERSION: $TORCH_VERSION" >&2; exit 1 ;;
+esac
+uv_pip_install "${torch_install_args[@]}" \
+  "torch${TORCH_STABLE_VERSION:+==${TORCH_STABLE_VERSION}}" torchvision
+bash "${root_dir}/.github/unittest/helpers/assert_torch_version.sh" "$TORCH_VERSION" "$CU_VERSION"
+python -c '
+from importlib.metadata import version
+
+for package in ("torch", "torchvision"):
+    print(f"{package}=={version(package)}")
+' > "$torch_constraints"
+
 # ==================================================================================== #
 # ================================ Install dependencies ============================== #
 
 printf "* Installing dependencies\n"
 
+# pygame has no Python 3.15 support yet; pygame-ce provides the same import.
+# onnxruntime has no Python 3.15 wheels; its tests skip when it is unavailable.
 # Install base dependencies
 uv_pip_install \
   hypothesis \
@@ -122,7 +144,8 @@ uv_pip_install \
   cloudpickle \
   "pyvers>=0.2.3" \
   packaging \
-  pygame \
+  "pygame; python_version < '3.15'" \
+  "pygame-ce; python_version >= '3.15'" \
   "moviepy<2.0.0" \
   tqdm \
   pytest \
@@ -155,7 +178,7 @@ uv_pip_install \
   timm \
   onnx \
   "onnxscript>=0.7.1" \
-  onnxruntime
+  "onnxruntime; python_version < '3.15'"
 
 # Dataset adapter tests are collected by the CPU bulk shard.
 if [[ "${CU_VERSION:-}" == cpu && "${TORCHRL_TEST_SHARD:-all}" == bulk ]]; then
@@ -169,33 +192,33 @@ fi
 
 # Install dm_control for Python < 3.13
 # labmaze (dm_control dependency) doesn't have Python 3.13+ wheels
-if [[ "$PYTHON_VERSION" != "3.13" && "$PYTHON_VERSION" != "3.14" ]]; then
+if [[ "$PYTHON_VERSION" != "3.13" && "$PYTHON_VERSION" != "3.14" && "$PYTHON_VERSION" != "3.15" ]]; then
   echo "installing dm_control"
   uv_pip_install "dm_control>=1.0.41" "mujoco>=3.8.1,<3.9.0"
 fi
 
 # Install ray for Python < 3.14 (ray doesn't support Python 3.14 yet)
-if [[ "$PYTHON_VERSION" != "3.14" ]]; then
+if [[ "$PYTHON_VERSION" != "3.14" && "$PYTHON_VERSION" != "3.15" ]]; then
   echo "installing ray"
   uv_pip_install ray
 fi
 
 # Install trackio for Python < 3.14 (trackio wheels may not be available for Python 3.14 yet)
-if [[ "$PYTHON_VERSION" != "3.14" ]]; then
+if [[ "$PYTHON_VERSION" != "3.14" && "$PYTHON_VERSION" != "3.15" ]]; then
   echo "installing trackio"
   uv_pip_install trackio
 fi
 
 # Install mujoco for Python < 3.14 (mujoco doesn't have Python 3.14 wheels yet)
-if [[ "$PYTHON_VERSION" != "3.14" ]]; then
+if [[ "$PYTHON_VERSION" != "3.14" && "$PYTHON_VERSION" != "3.15" ]]; then
   echo "installing mujoco"
   uv_pip_install "mujoco>=3.8.1,<3.9.0"
 fi
 
 # Install gymnasium
 echo "installing gymnasium"
-if [[ "$PYTHON_VERSION" == "3.14" ]]; then
-  # Python 3.14: no mujoco wheels available, ale_py also failing
+if [[ "$PYTHON_VERSION" == "3.14" || "$PYTHON_VERSION" == "3.15" ]]; then
+  # Avoid mujoco and ale_py on the newest Python versions.
   uv_pip_install "gymnasium>=1.1"
 elif [[ "$PYTHON_VERSION" == "3.12" ]]; then
   uv_pip_install ale-py sympy
@@ -205,7 +228,7 @@ else
 fi
 
 # sanity check
-if [[ "$PYTHON_VERSION" != "3.13" && "$PYTHON_VERSION" != "3.14" ]]; then
+if [[ "$PYTHON_VERSION" != "3.13" && "$PYTHON_VERSION" != "3.14" && "$PYTHON_VERSION" != "3.15" ]]; then
   python -c "
 import dm_control
 from dm_control import composer
@@ -222,8 +245,6 @@ fi
 # ============================================================================================ #
 # ================================ PyTorch & TorchRL ========================================= #
 
-unset PYTORCH_VERSION
-
 if [ "${CU_VERSION:-}" == cpu ] ; then
     echo "Using cpu build"
 else
@@ -238,24 +259,6 @@ fi
 # submodules
 git submodule sync && git submodule update --init --recursive
 
-printf "Installing PyTorch with %s\n" "${CU_VERSION}"
-if [[ "$TORCH_VERSION" == "nightly" ]]; then
-  if [ "${CU_VERSION:-}" == cpu ] ; then
-      uv_pip_install --upgrade --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cpu
-  else
-      uv_pip_install --upgrade --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/$CU_VERSION
-  fi
-elif [[ "$TORCH_VERSION" == "stable" ]]; then
-  if [ "${CU_VERSION:-}" == cpu ] ; then
-      uv_pip_install --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu
-  else
-      uv_pip_install --upgrade torch torchvision --index-url https://download.pytorch.org/whl/$CU_VERSION
-  fi
-else
-  printf "Failed to install pytorch"
-  exit 1
-fi
-
 # smoke test
 python -c "import functorch"
 
@@ -266,8 +269,10 @@ export pybind11_DIR
 
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
+  tensordict_source=main
   uv_pip_install --no-build-isolation --no-deps git+https://github.com/pytorch/tensordict.git
 else
+  tensordict_source=stable
   uv_pip_install --no-deps tensordict
 fi
 
@@ -282,11 +287,7 @@ else
 fi
 
 # install torchcodec from the PyTorch wheel index (nightly wheels for torch nightly)
-if [[ "$TORCH_VERSION" == "nightly" ]]; then
-  uv_pip_install --pre --index-url "https://download.pytorch.org/whl/nightly/${CU_VERSION}" torchcodec
-else
-  uv_pip_install --index-url "https://download.pytorch.org/whl/${CU_VERSION}" torchcodec
-fi
+uv_pip_install "${torch_install_args[@]}" torchcodec
 
 if [ "${CU_VERSION:-}" != cpu ] ; then
   printf "* Installing VC1\n"
@@ -352,8 +353,7 @@ fi
 export PYTORCH_TEST_WITH_SLOW='1'
 python -m torch.utils.collect_env
 
-bash "${root_dir}/.github/unittest/helpers/assert_torch_version.sh" "$TORCH_VERSION"
-bash "${root_dir}/.github/unittest/helpers/assert_torch_tensordict_versions.sh" "$TORCH_VERSION"
+bash "${root_dir}/.github/unittest/helpers/assert_torch_tensordict_versions.sh" "$TORCH_VERSION" "$tensordict_source"
 
 Xvfb :99 -screen 0 1024x768x24 &
 

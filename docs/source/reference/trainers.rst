@@ -70,3 +70,41 @@ example script. See :doc:`dreamer_v3` for the loss and target-update composition
    ~torchrl.trainers.algorithms.configs.DreamerV3UpdateRatioConfig
    ~torchrl.trainers.algorithms.DreamerV3OptimizationStepper
    ~torchrl.trainers.algorithms.configs.DreamerV3OptimizationStepperConfig
+
+Revisable rewards
+-----------------
+
+Rewards produced by a learned model are stored with their provenance, so they
+can be revised during training: an answerer (a person, or the simulator
+standing in for one) labels transitions chosen by a query rule, the answers are
+written back to every stored copy, and a reward model refit on the answers
+relabels the transitions nobody checked. With
+:class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`
+and ``offline_copy_key``, these hooks run HIL-SERL, VICE-RAQ and related
+methods on one :class:`~torchrl.trainers.algorithms.OfflineToOnlineTrainer`.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.reward_feedback.LabelProvenance
+   ~torchrl.trainers.reward_feedback.RewardFeedbackHook
+   ~torchrl.trainers.reward_feedback.RewardModelHook
+   ~torchrl.trainers.reward_feedback.HumanFeedbackLogger
+   ~torchrl.trainers.reward_feedback.ClaimedPositives
+   ~torchrl.trainers.reward_feedback.TopConfidence
+   ~torchrl.trainers.reward_feedback.OracleAnswerer
+   ~torchrl.trainers.reward_feedback.QueryBudget
+   ~torchrl.trainers.reward_feedback.reward_patch
+
+SAC optimization
+----------------
+
+Updates the critic on every step and the actor and temperature every few
+steps, as HIL-SERL does.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.algorithms.SACOptimizationStepper

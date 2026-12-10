@@ -7,17 +7,50 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import inspect
+from copy import deepcopy
 
 import pytest
 import torch
 from tensordict import TensorDict
+from tensordict.nn import NormalParamExtractor, TensorDictModule, TensorDictSequential
 
-from torchrl.data import LazyTensorStorage, OfflineToOnlineReplayBuffer, ReplayBuffer
+from torchrl.collectors import Collector
+from torchrl.data import (
+    Bounded,
+    LazyTensorStorage,
+    ListStorage,
+    OfflineToOnlineReplayBuffer,
+    PrioritizedSampler,
+    ReplayBuffer,
+    ReplayBufferEnsemble,
+    TensorDictMaxValueWriter,
+    TensorDictReplayBuffer,
+    TensorDictRoundRobinWriter,
+)
 from torchrl.data.datasets import utils as dataset_utils
 from torchrl.data.datasets.utils import load_dataset, register_dataset
 from torchrl.data.replay_buffers.offline_to_online import prefill_replay_buffer
+from torchrl.data.replay_buffers.samplers import ConsumingSampler, SliceSampler
+from torchrl.envs import RewardScaling
 from torchrl.envs.libs.gym import _has_gym
+
+from torchrl.modules import (
+    AdditiveGaussianModule,
+    FlowMatchingPolicy,
+    MLP,
+    OneStepPolicy,
+    ProbabilisticActor,
+    TanhNormal,
+    ValueOperator,
+)
+from torchrl.objectives import FQLLoss, SACLoss, SoftUpdate
 from torchrl.testing.gym_helpers import PENDULUM_VERSIONED
+from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv
+from torchrl.trainers.algorithms.offline_to_online import (
+    OfflineToOnlineReplayBufferHook,
+    OfflineToOnlineTrainer,
+)
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 
 # Running a SAC loss requires a tensordict new enough to support
 # ``to_module(preserve_module_state=...)``; the offline-to-online wiring itself
@@ -298,6 +331,105 @@ class TestPrefillReplayBuffer:
         target = ReplayBuffer(storage=LazyTensorStorage(10_000))
         result = prefill_replay_buffer(target, offline, n_samples=50)
         assert result is target
+
+    @pytest.mark.parametrize("n_samples", [None, 120])
+    @pytest.mark.parametrize("slice_sampler", [False, True])
+    def test_prefill_copies_each_transition_once_in_order(
+        self, n_samples, slice_sampler
+    ):
+        """The prefix of the dataset is copied once each, in storage order.
+
+        Before the fix the copy was drawn with ``dataset.sample``, which
+        samples with replacement: transitions were duplicated or missing and
+        trajectories were shuffled. A dataset built with a slice sampler, as
+        offline datasets often are, is copied the same way.
+        """
+        sampler = (
+            SliceSampler(num_slices=2, traj_key="episode") if slice_sampler else None
+        )
+        offline = ReplayBuffer(storage=LazyTensorStorage(300), sampler=sampler)
+        offline.extend(
+            TensorDict(
+                {"step": torch.arange(300), "episode": torch.arange(300) // 50},
+                batch_size=[300],
+            )
+        )
+        target = ReplayBuffer(storage=LazyTensorStorage(1000))
+        prefill_replay_buffer(target, offline, n_samples=n_samples, chunk_size=37)
+        expected = torch.arange(300 if n_samples is None else n_samples)
+        assert torch.equal(target[:]["step"], expected)
+
+    @pytest.mark.parametrize("layout", ["tensor", "list", "reloaded"])
+    def test_prefill_wrapped_dataset_copies_oldest_first(self, layout):
+        """A circular dataset that wrapped is copied from its oldest transition.
+
+        The oldest slot comes from the round-robin writer's cursor, which list
+        storages use too and which survives ``load_state_dict``.
+        """
+        make_storage = ListStorage if layout == "list" else LazyTensorStorage
+        offline = ReplayBuffer(storage=make_storage(100))
+        offline.extend(TensorDict({"step": torch.arange(150)}, batch_size=[150]))
+        if layout == "reloaded":
+            reloaded = ReplayBuffer(storage=LazyTensorStorage(100))
+            reloaded.load_state_dict(offline.state_dict())
+            offline = reloaded
+        target = ReplayBuffer(storage=LazyTensorStorage(1000))
+        prefill_replay_buffer(target, offline, n_samples=60, chunk_size=25)
+        assert torch.equal(target[:]["step"], torch.arange(50, 110))
+
+    def test_prefill_non_round_robin_dataset_keeps_storage_order(self):
+        """A full dataset whose writer is not round-robin is copied in storage order.
+
+        A max-value writer replaces the lowest-ranked slot, so the last write
+        position says nothing about which transition is oldest.
+        """
+        offline = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(10),
+            writer=TensorDictMaxValueWriter(rank_key="score"),
+        )
+        for step in range(15):
+            offline.extend(
+                TensorDict(
+                    {
+                        "step": torch.tensor([step]),
+                        "score": torch.tensor([float(step * 7 % 15)]),
+                    },
+                    batch_size=[1],
+                )
+            )
+        target = ReplayBuffer(storage=LazyTensorStorage(100))
+        prefill_replay_buffer(target, offline)
+        assert torch.equal(target[:]["step"], offline[:]["step"])
+
+    def test_prefill_consuming_sampler_skips_consumed_transitions(self):
+        """A dataset with a ``ConsumingSampler`` only hands over unconsumed transitions."""
+        offline = ReplayBuffer(
+            storage=LazyTensorStorage(10), sampler=ConsumingSampler()
+        )
+        offline.extend(TensorDict({"step": torch.arange(10)}, batch_size=[10]))
+        consumed = set(offline.sample(4)["step"].tolist())
+        target = ReplayBuffer(storage=LazyTensorStorage(100))
+        prefill_replay_buffer(target, offline)
+        copied = target[:]["step"].tolist()
+        assert sorted(copied) == sorted(set(range(10)) - consumed)
+
+    def test_prefill_multidim_storage_is_sampled(self):
+        """A multi-dimensional dataset storage is still drawn with ``dataset.sample()``.
+
+        Under a fixed seed the copy matches the dataset's own draws of 16, 16
+        and 8 transitions, the chunks ``n_samples=40`` and ``chunk_size=16``
+        ask for.
+        """
+        offline = ReplayBuffer(storage=LazyTensorStorage(150, ndim=2))
+        offline.extend(
+            TensorDict({"step": torch.arange(150).reshape(50, 3)}, batch_size=[50, 3])
+        )
+        torch.manual_seed(0)
+        expected = torch.cat([offline.sample(n)["step"] for n in (16, 16, 8)])
+        target = ReplayBuffer(storage=LazyTensorStorage(1000))
+        torch.manual_seed(0)
+        prefill_replay_buffer(target, offline, n_samples=40, chunk_size=16)
+        assert torch.equal(target[:]["step"], expected)
 
     def test_prefill_respects_chunk_size(self, monkeypatch):
         offline = _make_offline_buffer(n=1000)
@@ -603,6 +735,74 @@ class TestOfflineToOnlineReplayBufferHook:
         rb2.anneal(step=50, total_steps=100)
         assert rb2.offline_fraction == pytest.approx(0.25)
 
+    def test_offline_copy_key_writes_flagged_transitions_to_both_members(self):
+        members = [
+            TensorDictReplayBuffer(
+                storage=LazyTensorStorage(16),
+                writer=TensorDictRoundRobinWriter(track_generations=True),
+            )
+            for _ in range(2)
+        ]
+        replay = ReplayBufferEnsemble(
+            *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+        )
+        replay[0].extend(_make_online_data(2))
+        hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
+        batch = _make_online_data(4).refine_names("time")
+        batch["observation"] = torch.arange(4.0).unsqueeze(-1).expand(4, 4)
+        batch.set("intervention", torch.tensor([[True], [False], [True], [False]]))
+        batch.set("loc", torch.zeros(4, 2))
+        out = hook.extend(batch)
+        assert out.names == ["time"]
+        assert out["replay_address"].names == ["time", None]
+        assert len(replay[1]) == 4
+        assert len(replay[0]) == 4
+        assert replay[0][2:4]["observation"][:, 0].tolist() == [0.0, 2.0]
+        assert out["replay_address", "present"].tolist() == [
+            [True, True],
+            [False, True],
+            [True, True],
+            [False, True],
+        ]
+        assert "loc" not in replay[1][0].keys()
+
+    def test_offline_copies_and_state_dict(self):
+        def make_replay(dataset):
+            offline = ReplayBuffer(storage=LazyTensorStorage(8))
+            offline.extend(dataset)
+            return OfflineToOnlineReplayBuffer(
+                offline_dataset=offline, online_capacity=8, batch_size=4
+            )
+
+        dataset = _make_online_data(4)
+        replay = make_replay(dataset)
+        hook = OfflineToOnlineReplayBufferHook(
+            replay, offline_copy_key=("collector", "human")
+        )
+        batch = _make_online_data(3)
+        batch.set(("collector", "human"), torch.tensor([True, False, True]))
+        hook.extend(batch)
+        assert len(replay.online_buffer) == 3
+        assert len(replay.offline_buffer) == 6
+        torch.testing.assert_close(
+            replay.offline_buffer[4:]["observation"], batch[[0, 2]]["observation"]
+        )
+        restored = make_replay(dataset)
+        OfflineToOnlineReplayBufferHook(
+            restored, offline_copy_key=("collector", "human")
+        ).load_state_dict(hook.state_dict())
+        torch.testing.assert_close(restored.offline_buffer[:], replay.offline_buffer[:])
+
+    def test_offline_copy_key_requires_mask_routing(self):
+        members = [
+            TensorDictReplayBuffer(storage=LazyTensorStorage(4)) for _ in range(2)
+        ]
+        with pytest.raises(ValueError, match="routing_mode='mask'"):
+            OfflineToOnlineReplayBufferHook(
+                ReplayBufferEnsemble(*members, routing_key="route"),
+                offline_copy_key="intervention",
+            )
+
 
 class TestOfflineToOnlineAnnealHook:
     def test_anneal_decays_fraction(self):
@@ -698,7 +898,7 @@ class TestOfflineToOnlineTrainer:
             collected_frames=0,
             total_frames=1,
             save_trainer=MagicMock(),
-            loss_module=SimpleNamespace(actor_network=torch.nn.Linear(1, 1)),
+            collector_policy=torch.nn.Linear(1, 1),
         )
         collector = MagicMock(spec=BaseCollector)
         collector.__iter__.return_value = iter(())
@@ -802,6 +1002,133 @@ class TestOfflineToOnlineTrainer:
         assert saved_steps == expected_steps + [
             step for step in range(completed + 1, 4) if step % save_interval == 0
         ] + [4]
+
+    def test_offline_steps_sample_the_offline_member_of_an_ensemble(self):
+        members = [
+            TensorDictReplayBuffer(storage=LazyTensorStorage(16)) for _ in range(2)
+        ]
+        replay = ReplayBufferEnsemble(
+            *members,
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=4,
+        )
+        batch = _make_online_data(8, obs_dim=3)
+        batch["next", "observation"] = torch.randn(8, 3)
+        batch["next", "done"] = torch.zeros(8, 1, dtype=torch.bool)
+        batch["next", "terminated"] = torch.zeros(8, 1, dtype=torch.bool)
+        replay[0].extend(batch)
+        loss = FQLLoss(
+            FlowMatchingPolicy(MLP(6, 2, num_cells=[8]), 2, num_steps=2),
+            OneStepPolicy(MLP(5, 2, num_cells=[8]), 2),
+            ValueOperator(MLP(5, 1, num_cells=[8]), in_keys=["observation", "action"]),
+        )
+        trainer = OfflineToOnlineTrainer(
+            loss_module=loss,
+            optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+            replay_buffer=replay,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=2,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        trainer.train()
+        assert trainer.completed_steps == 2
+        assert len(replay[1]) == 0
+
+    @pytest.mark.skipif(not _LOSS_RUNNABLE, reason="needs a compatible tensordict")
+    @pytest.mark.parametrize(
+        "buffer_type,has_online",
+        [
+            (TensorDictReplayBuffer, False),
+            (TensorDictReplayBuffer, True),
+            (ReplayBuffer, False),
+        ],
+    )
+    def test_training_updates_replay_priorities(self, buffer_type, has_online):
+        torch.manual_seed(0)
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(torch.nn.Linear(2, 2), NormalParamExtractor()),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            spec=Bounded(-1.0, 1.0, (1,)),
+        )
+        qvalue = MLP(3, 1, num_cells=[])
+        for parameter in qvalue.parameters():
+            torch.nn.init.zeros_(parameter)
+        loss = SACLoss(
+            actor,
+            ValueOperator(qvalue, in_keys=["observation", "action"]),
+            target_entropy=-1.0,
+        )
+        demo, online = (
+            buffer_type(
+                storage=LazyTensorStorage(2),
+                sampler=PrioritizedSampler(2, alpha=1.0, beta=1.0),
+            )
+            for _ in range(2)
+        )
+        data = TensorDict(
+            {
+                "observation": torch.zeros(2, 2),
+                "action": torch.zeros(2, 1),
+                ("next", "observation"): torch.zeros(2, 2),
+                ("next", "reward"): torch.tensor([[1.0], [100.0]]),
+                ("next", "done"): torch.ones(2, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.ones(2, 1, dtype=torch.bool),
+            },
+            [2],
+        )
+        demo.extend(data)
+        if has_online:
+            online.extend(data)
+        replay = ReplayBufferEnsemble(
+            demo,
+            online,
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=32,
+        )
+        trainer = OfflineToOnlineTrainer(
+            loss_module=loss,
+            optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+            replay_buffer=replay,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=1,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        trainer.train()
+        # With zero Q-values and terminal transitions, reward determines TD error.
+        for member in (demo, online) if has_online else (demo,):
+            index = member.sample(1024, return_info=True)[1]["index"]
+            assert (index == 1).float().mean() > 0.95
+
+    def test_offline_only_sample_applies_ensemble_transform(self):
+        replay = ReplayBufferEnsemble(
+            TensorDictReplayBuffer(storage=LazyTensorStorage(16)),
+            TensorDictReplayBuffer(storage=LazyTensorStorage(16)),
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=4,
+            transform=RewardScaling(loc=0.0, scale=10.0, in_keys=["reward"]),
+        )
+        replay[0].extend(TensorDict(reward=torch.ones(8, 1), batch_size=[8]))
+        hook = OfflineToOnlineReplayBufferHook(replay)
+
+        offline_only = hook.sample(None)
+        replay[1].extend(TensorDict(reward=torch.ones(8, 1), batch_size=[8]))
+        mixed = hook.sample(None)
+
+        assert offline_only["reward"].reshape(-1).tolist() == [10.0] * 4
+        assert mixed["reward"].reshape(-1).tolist() == [10.0] * 4
 
     def test_online_requires_collector(self):
         from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
@@ -973,6 +1300,91 @@ class TestOfflineToOnlineTrainer:
         # Online experience accumulated and the offline fraction annealed away.
         assert len(rb.online_buffer) > 0
         assert rb.offline_fraction < 0.5
+
+    @pytest.mark.skipif(
+        not _LOSS_RUNNABLE,
+        reason="needs a tensordict supporting to_module(preserve_module_state)",
+    )
+    def test_scheduled_updates_sync_collector_after_offline_steps(self):
+        torch.manual_seed(0)
+        dim = 7
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(
+                    torch.nn.Linear(dim, 2 * dim), NormalParamExtractor()
+                ),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            spec=Bounded(-1.0, 1.0, (dim,)),
+        )
+        loss = SACLoss(
+            actor,
+            ValueOperator(
+                MLP(2 * dim, 1, num_cells=[8]), in_keys=["observation", "action"]
+            ),
+        )
+        loss.make_value_estimator(gamma=0.9)
+        policy = TensorDictSequential(
+            actor, AdditiveGaussianModule(Bounded(-1.0, 1.0, (dim,)), sigma_init=0.1)
+        )
+        replay = TensorDictReplayBuffer(storage=LazyTensorStorage(64), batch_size=4)
+        for data in Collector(
+            ContinuousActionVecMockEnv(),
+            deepcopy(policy),
+            frames_per_batch=8,
+            total_frames=8,
+            auto_register_policy_transforms=True,
+        ):
+            replay.extend(data.reshape(-1))
+        remote_policy = deepcopy(policy)
+        trainer = OfflineToOnlineTrainer(
+            collector=Collector(
+                ContinuousActionVecMockEnv(),
+                remote_policy,
+                frames_per_batch=4,
+                total_frames=8,
+                auto_register_policy_transforms=True,
+            ),
+            total_frames=8,
+            loss_module=loss,
+            replay_buffer=replay,
+            optimization_stepper=SACOptimizationStepper(
+                torch.optim.SGD(
+                    loss.qvalue_network_params.flatten_keys().values(), lr=0.1
+                ),
+                torch.optim.SGD(
+                    loss.actor_network_params.flatten_keys().values(), lr=0.1
+                ),
+                actor_update_interval=2,
+            ),
+            collector_policy=policy,
+            target_net_updater=SoftUpdate(loss, tau=0.1),
+            offline_steps=2,
+            batch_size=4,
+            enable_logging=False,
+            progress_bar=False,
+        )
+        initial = deepcopy(policy.state_dict())
+        params = loss.actor_network_params
+        snapshots = [params.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(params.detach().clone())
+        )
+        trainer.train()
+        assert [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])] == [
+            True,
+            False,
+            True,
+            False,
+        ]
+        assert any(
+            not torch.equal(value, initial[key])
+            for key, value in policy.state_dict().items()
+        )
+        torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
 
 
 if __name__ == "__main__":
