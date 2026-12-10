@@ -706,9 +706,7 @@ def _slice_data(data: TensorDict, slice_len, pad_value):
         return pad(data, [0, slice_len - data.shape[-1]], value=pad_value)
 
     if data.ndim == 1:
-        random_range = (
-            ((data.shape[-1] - slice_len) * torch.rand(())).floor().int().item()
-        )
+        random_range = torch.randint(0, data.shape[-1] - slice_len + 1, ()).item()
         random_range = slice(random_range, random_range + slice_len)
     else:
         raise NotImplementedError(data)
