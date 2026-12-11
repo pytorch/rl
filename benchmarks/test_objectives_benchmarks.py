@@ -33,6 +33,7 @@ from torchrl.modules import (
 )
 from torchrl.objectives import (
     A2CLoss,
+    AMPLoss,
     ClipPPOLoss,
     CQLLoss,
     DDPGLoss,
@@ -1545,6 +1546,52 @@ def test_transitive_q_speed(
             sum(
                 [val for key, val in losses.items() if key.startswith("loss")]
             ).backward()
+
+        benchmark.pedantic(
+            loss_and_bw,
+            args=(td,),
+            setup=loss.zero_grad,
+            iterations=1,
+            warmup_rounds=5,
+            rounds=50,
+        )
+    else:
+        benchmark(loss, td)
+
+
+@pytest.mark.parametrize("backward", [None, "backward"])
+@pytest.mark.parametrize("compile", [False, True, "reduce-overhead"])
+def test_amp_speed(benchmark, backward, compile, n_obs=32, ncells=256, batch=4096):
+    if compile == "reduce-overhead" and backward is not None:
+        pytest.skip("reduce-overhead with backward causes segfaults in CI")
+    if compile:
+        torch._dynamo.reset_code_caches()
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    discriminator = Mod(
+        MLP(
+            in_features=2 * n_obs, out_features=1, num_cells=[ncells] * 2, device=device
+        ),
+        in_keys=["observation", ("next", "observation")],
+        out_keys=["discriminator_score"],
+    )
+    td = TensorDict(
+        {
+            "observation": torch.randn(batch, n_obs),
+            ("next", "observation"): torch.randn(batch, n_obs),
+            ("expert", "observation"): torch.randn(batch, n_obs),
+            ("expert", "next", "observation"): torch.randn(batch, n_obs),
+        },
+        [batch],
+        device=device,
+    )
+    loss = AMPLoss(discriminator)
+    loss(td)
+    loss = _maybe_compile(loss, compile, td)
+
+    if backward:
+
+        def loss_and_bw(td):
+            sum(loss(td).values()).backward()
 
         benchmark.pedantic(
             loss_and_bw,
