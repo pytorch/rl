@@ -7,6 +7,7 @@ from __future__ import annotations
 import builtins
 import doctest
 import importlib.util
+import json
 import os
 import shutil
 import time
@@ -1501,6 +1502,81 @@ def test_preallocate_nontensor_fields_does_not_alias_next_mission():
     assert dest[0]["next", "observation", "mission"] == b"pick up a green key"
     assert dest[1]["observation", "mission"] == b"pick up a green key"
     assert dest[1]["next", "observation", "mission"] == b"open the red door"
+
+
+@pytest.mark.filterwarnings(
+    "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
+)
+@pytest.mark.parametrize("split_trajs", [False, True])
+def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
+    """A prepared Minari dataset whose missions are bytes loads from its cache.
+
+    The bytes missions are pickled into the memmap, and tensordict warns
+    about loading them by default (and refuses to from 0.16 on), so the
+    loads of TorchRL's own preprocessed data pass ``allow_pickle=True``.
+    """
+    missions = [b"pick up a blue box", b"pick up a green key", b"open the red door"]
+    episode = _minari_like_episode(missions, n_actions=2)
+    data = TensorDict({}, batch_size=[2])
+    _preallocate_nontensor_fields(data, episode, total_steps=2, name_map=_NAME_MATCH)
+    patched = _patch_nontensor_data_to_stack(episode.clone())
+    data.get("observation").update_(
+        _extract_nontensor_fields(patched.get("observations")[:-1].clone())
+    )
+    data.get(("next", "observation")).update_(
+        _extract_nontensor_fields(patched.get("observations")[1:].clone())
+    )
+    data["action"] = torch.zeros(2, 1)
+    data["next", "done"] = torch.tensor([[False], [True]])
+    path = tmp_path / "bytes-missions-v0"
+    data.memmap(path)
+    assert (path / "observation" / "mission" / "pickle.pkl").exists()
+    with open(path / "env_metadata.json", "w") as file:
+        json.dump({"observation_space": None, "action_space": None}, file)
+
+    dataset = MinariExperienceReplay(
+        "bytes-missions-v0",
+        batch_size=2,
+        root=tmp_path,
+        download=False,
+        split_trajs=split_trajs,
+    )
+    first = dataset[0][0] if split_trajs else dataset[0]
+    assert first["observation", "mission"] == b"pick up a blue box"
+    assert first["next", "observation", "mission"] == b"pick up a green key"
+
+
+@pytest.mark.filterwarnings(
+    "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
+)
+def test_openx_prepared_bytes_instructions_load(tmp_path):
+    """A prepared OpenX dataset whose instructions are bytes loads from its cache.
+
+    Bytes are pickled into the memmap, and tensordict warns about loading
+    them by default (and refuses to from 0.16 on), so the load of TorchRL's
+    own preprocessed data passes ``allow_pickle=True``.
+    """
+    data = TensorDict(
+        {
+            "action": torch.zeros(2, 7),
+            "language_instruction": NonTensorStack(b"pick up the cup", b"put it down"),
+            ("next", "done"): torch.tensor([[False], [True]]),
+        },
+        batch_size=[2],
+    )
+    path = tmp_path / "bytes-instructions"
+    data.memmap(path)
+    assert (path / "language_instruction" / "pickle.pkl").exists()
+
+    dataset = OpenXExperienceReplay(
+        "bytes-instructions",
+        batch_size=2,
+        root=tmp_path,
+        download=False,
+        streaming=False,
+    )
+    assert dataset[0]["language_instruction"] == b"pick up the cup"
+    assert dataset[1]["language_instruction"] == b"put it down"
 
 
 @pytest.mark.skipif(not _has_minari or not _has_gymnasium, reason="Minari not found")
