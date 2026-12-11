@@ -93,6 +93,54 @@ class TestEnsemble:
             )
         raise NotImplementedError
 
+    def test_index_with_ellipsis_and_integer_scalars(self):
+        rb0 = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+        rb1 = TensorDictReplayBuffer(storage=LazyTensorStorage(8))
+        rb0.extend(TensorDict(obs=torch.arange(4), batch_size=[4]))
+        rb1.extend(TensorDict(obs=torch.arange(10, 14), batch_size=[4]))
+        rb = ReplayBufferEnsemble(rb0, rb1)
+
+        # a leading ellipsis selects every member, like ":"
+        assert rb[...] is rb
+        assert rb.storage[...] is rb.storage
+        assert rb.sampler[...] is rb.sampler
+        assert rb.writer[...] is rb.writer
+        assert rb[..., 0]["obs"].tolist() == [0, 10]
+        assert rb[..., 1:3]["obs"].tolist() == [[1, 2], [11, 12]]
+        assert [td["obs"].tolist() for td in rb.storage[..., 0]] == [0, 10]
+
+        # integer scalars that are not Python ints select one member
+        for index in (np.int64(1), torch.tensor(1)):
+            assert rb[index] is rb1
+            assert rb.storage[index] is rb1.storage
+            assert rb.sampler[index] is rb1.sampler
+            assert rb.writer[index] is rb1.writer
+        assert rb[torch.tensor(1), 2]["obs"].item() == 12
+
+    def test_ellipsis_indexes_multidimensional_nested_samples(self):
+        members = []
+        for offset in (0, 100):
+            # dim_extend=0 keeps the [4, 3] layout, so the index reaches the
+            # trailing storage axes rather than a transposed append dimension
+            member = TensorDictReplayBuffer(
+                storage=LazyTensorStorage(12, ndim=2), dim_extend=0
+            )
+            member.extend(
+                TensorDict(
+                    {("next", "obs"): torch.arange(12).reshape(4, 3) + offset}, [4, 3]
+                )
+            )
+            members.append(member)
+        ensemble = ReplayBufferEnsemble(*members)
+        expected = torch.tensor([[4, 7], [104, 107]])
+        torch.testing.assert_close(ensemble[..., 1:3, 1]["next", "obs"], expected)
+        torch.testing.assert_close(
+            ensemble[np.array(1), 1:3, 1]["next", "obs"], expected[1]
+        )
+        selected = ensemble.storage[..., 1:3, 1]
+        for item, values in zip(selected, expected):
+            torch.testing.assert_close(item["next", "obs"], values)
+
     @staticmethod
     def _make_routed_member(max_size=8, *, sampler=None):
         if sampler is None:
