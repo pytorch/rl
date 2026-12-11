@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from filelock import FileLock
 from tensordict import make_tensordict, NonTensorData, pad, TensorDict
 from tensordict.utils import _is_non_tensor
 
@@ -351,9 +352,6 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             if self.download == "force" or (
                 self.download and not self._is_downloaded()
             ):
-                if download == "force" and os.path.exists(self.data_path_root):
-                    shutil.rmtree(self.data_path_root)
-
                 storage = self._download_and_preproc()
             else:
                 storage = TensorStorage(TensorDict.load_memmap(self.root / dataset_id))
@@ -473,6 +471,36 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         return os.path.exists(self.data_path_root)
 
     def _download_and_preproc(self):
+        target = self.data_path_root
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(target.with_name(f".{target.name}.lock")):
+            staging = target.with_name(f".{target.name}.incomplete")
+            previous = staging / "previous"
+            # Recover a forced rebuild interrupted between the two directory renames.
+            if previous.exists() and not target.exists():
+                previous.rename(target)
+            if staging.exists():
+                shutil.rmtree(staging)
+            # Another constructor may have finished the download while we waited.
+            if self.download != "force" and self._is_downloaded():
+                return TensorStorage(TensorDict.load_memmap(target))
+
+            staging.mkdir()
+            prepared = staging / "prepared"
+            try:
+                self._write_memmap(prepared)
+                if target.exists():
+                    target.rename(previous)
+                prepared.rename(target)
+            finally:
+                if previous.exists() and not target.exists():
+                    previous.rename(target)
+                shutil.rmtree(staging)
+
+            # Reopen the files at their published paths, including non-tensor fields.
+            return TensorStorage(TensorDict.load_memmap(target, allow_pickle=True))
+
+    def _write_memmap(self, destination: Path) -> None:
         if not _has_datasets:
             raise ImportError(
                 f"the `datasets` library is required for the dataset {self.dataset_id}."
@@ -520,29 +548,36 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 expand_non_tensor,
                 is_leaf=lambda x: issubclass(x, torch.Tensor) or _is_non_tensor(x),
             )
-            td_data = td_data.memmap_like(self.root / self.dataset_id)
-            if _has_tqdm:
-                pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
-            else:
-                pbar = dataset
-            idx0 = 0
-            idx1 = 0
-            episode = 0
-            for data in pbar:
-                current_ep = torch.stack(
-                    [
-                        _make_tensordict_image_conv(step)
-                        for step in data["data.pickle"]["steps"]
-                    ]
-                ).contiguous()
-                _format_data(current_ep, episode)
-                episode += 1
-                idx1 += len(current_ep)
-                td_data[idx0:idx1] = current_ep
-                idx0 = idx1
+            td_data = td_data.memmap_like(destination)
+            try:
                 if _has_tqdm:
-                    pbar.update(current_ep.shape[0])
-            return TensorStorage(td_data.lock_())
+                    pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
+                else:
+                    pbar = dataset
+                idx0 = 0
+                idx1 = 0
+                episode = 0
+                for data in pbar:
+                    current_ep = torch.stack(
+                        [
+                            _make_tensordict_image_conv(step)
+                            for step in data["data.pickle"]["steps"]
+                        ]
+                    ).contiguous()
+                    _format_data(current_ep, episode)
+                    episode += 1
+                    idx1 += len(current_ep)
+                    td_data[idx0:idx1] = current_ep
+                    idx0 = idx1
+                    if _has_tqdm:
+                        pbar.update(current_ep.shape[0])
+                if idx1 != total_frames:
+                    raise RuntimeError(
+                        f"Expected {total_frames} frames in {self.dataset_id}, but wrote {idx1}."
+                    )
+            finally:
+                # Release the mappings before the staging directory is moved or removed.
+                del td_data
 
 
 class _StreamingStorage(Storage):

@@ -2130,6 +2130,78 @@ class TestOpenX:
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
 
 
+@pytest.mark.parametrize(
+    "download,failure",
+    [(True, "exception"), (True, "short_read"), ("force", "exception")],
+)
+def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failure):
+    def episode(values):
+        return {
+            "data.pickle": {
+                "steps": [
+                    {
+                        "observation": {"state": [value]},
+                        "action": [0],
+                        "reward": -value,
+                        "is_first": i == 0,
+                        "is_last": i == len(values) - 1,
+                        "is_terminal": i == len(values) - 1,
+                    }
+                    for i, value in enumerate(values)
+                ]
+            }
+        }
+
+    episodes = [episode([7, 8]), episode([21, 22])]
+
+    class InterruptedDownload:
+        def __init__(self):
+            self.passes = 0
+
+        def __iter__(self):
+            self.passes += 1
+            yield episodes[0]
+            if self.passes == 2:
+                if failure == "exception":
+                    raise OSError("interrupted download")
+                return
+            yield episodes[1]
+
+    sources = [InterruptedDownload(), episodes]
+    if download == "force":
+        sources.insert(0, [episode([3, 4])])
+    sources = iter(sources)
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(load_dataset=lambda *a, **kw: next(sources)),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+
+    def open_dataset(download):
+        return OpenXExperienceReplay(
+            "test", root=tmp_path, streaming=False, download=download
+        )
+
+    if download == "force":
+        open_dataset(True)
+    if failure == "exception":
+        with pytest.raises(OSError, match="interrupted download"):
+            open_dataset(download)
+    else:
+        with pytest.raises(RuntimeError, match="Expected 4 frames.*wrote 2"):
+            open_dataset(download)
+
+    if download == "force":
+        old = open_dataset(False)[:]["observation", "state"].flatten().tolist()
+        assert old == [3, 4]
+    expected = torch.tensor([7, 8, 21, 22])
+    for mode in (download, False):
+        data = open_dataset(mode)[:]
+        torch.testing.assert_close(data["observation", "state"].squeeze(-1), expected)
+        torch.testing.assert_close(data["next", "reward"].squeeze(-1), -expected)
+
+
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
 def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
     steps = [
