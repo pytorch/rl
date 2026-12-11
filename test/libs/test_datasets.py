@@ -2130,6 +2130,45 @@ class TestOpenX:
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_openx_iteration_preserves_episode_identity(monkeypatch, tmp_path, streaming):
+    episodes = [
+        {
+            "data.pickle": {
+                "steps": [
+                    {
+                        "observation": {"state": [float(episode * 10 + i)]},
+                        "action": [float(i)],
+                        "reward": 0.0,
+                        "is_first": i == 0,
+                        "is_last": i == length - 1,
+                        "is_terminal": i == length - 1,
+                    }
+                    for i in range(length)
+                ]
+            }
+        }
+        for episode, length in enumerate((2, 3))
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(load_dataset=lambda *args, **kwargs: episodes),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    dataset = OpenXExperienceReplay(
+        "fake_id",
+        streaming=streaming,
+        shuffle=False,
+        download=not streaming,
+        root=tmp_path,
+    )
+    for _ in range(2):
+        data = torch.cat(list(iter(dataset))) if streaming else dataset[:]
+        assert data["episode"].tolist() == [0, 0, 1, 1, 1]
+        assert data["observation", "state"].squeeze(-1).tolist() == [0, 1, 10, 11, 12]
+
+
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
 def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
     steps = [

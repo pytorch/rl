@@ -595,8 +595,7 @@ class _StreamingStorage(Storage):
         self.dataset_iter = iter(dataset)
 
     def __iter__(self):
-        episode = 0
-        for data in self.dataset:
+        for episode, data in enumerate(self.dataset):
             if self.base_path:
                 data = data[self.base_path]
             data = torch.stack(
