@@ -356,7 +356,9 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
 
                 storage = self._download_and_preproc()
             else:
-                storage = TensorStorage(TensorDict.load_memmap(self.root / dataset_id))
+                storage = TensorStorage(
+                    TensorDict.load_memmap(self.root / dataset_id, allow_pickle=True)
+                )
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
                     raise ValueError(
