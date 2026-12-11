@@ -23,7 +23,13 @@ from .vllm_plugin import FP32_OVERRIDES_ENV_VAR
 
 try:
     from vllm import LLM
-    from vllm.worker.worker import Worker
+
+    try:
+        from vllm.worker.worker import Worker
+    except ModuleNotFoundError as err:
+        if err.name not in {"vllm.worker", "vllm.worker.worker"}:
+            raise
+        from vllm.v1.worker.gpu_worker import Worker
 
     _has_vllm = True
 except ImportError:
