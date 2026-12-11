@@ -508,7 +508,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                         td = td.expand(2, *td.shape)
                         _format_data(td, 0)
                         td = td[0]
-                total_frames += len(data["data.pickle"]["steps"])
+                total_frames += len(_episode_steps(data["data.pickle"]["steps"]))
             td_data = td.expand(total_frames)
 
             def expand_non_tensor(x):
@@ -532,7 +532,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 current_ep = torch.stack(
                     [
                         _make_tensordict_image_conv(step)
-                        for step in data["data.pickle"]["steps"]
+                        for step in _episode_steps(data["data.pickle"]["steps"])
                     ]
                 ).contiguous()
                 _format_data(current_ep, episode)
@@ -600,7 +600,10 @@ class _StreamingStorage(Storage):
             if self.base_path:
                 data = data[self.base_path]
             data = torch.stack(
-                [_make_tensordict_image_conv(step) for step in data["steps"]]
+                [
+                    _make_tensordict_image_conv(step)
+                    for step in _episode_steps(data["steps"])
+                ]
             ).contiguous()
             _format_data(data, episode)
             if self.slice_len is not None:
@@ -647,7 +650,10 @@ class _StreamingStorage(Storage):
             if self.base_path:
                 data = data[self.base_path]
             data = torch.stack(
-                [_make_tensordict_image_conv(step) for step in data["steps"]]
+                [
+                    _make_tensordict_image_conv(step)
+                    for step in _episode_steps(data["steps"])
+                ]
             ).contiguous()
             _format_data(data, episode)
             data = _slice_data(data, slice_len=slice_len, pad_value=self.pad)
@@ -745,6 +751,16 @@ class _StreamingSampler(Sampler):
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         ...
+
+
+def _episode_steps(steps):
+    # Some OpenX datasets (e.g. berkeley_autolab_ur5, taco_play) repeat the
+    # final step and flag both copies with is_last: when an episode ends with
+    # consecutive is_last steps, keep only the first of them.
+    end = len(steps)
+    while end > 1 and steps[end - 1]["is_last"] and steps[end - 2]["is_last"]:
+        end -= 1
+    return steps[:end]
 
 
 OPENX_KEY_MAP = {
