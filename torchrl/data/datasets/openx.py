@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from filelock import FileLock
@@ -145,7 +145,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
 
         download (bool or str, optional): Download a missing cache with ``True``, or
             rebuild it with ``"force"``. A rebuild replaces the cache after preprocessing
-            completes. Defaults to ``None``, which downloads when ``streaming=False``
+            completes. Use ``False`` with ``streaming=False`` to open an existing cache
+            offline. Defaults to ``None``, which downloads when ``streaming=False``
             and streams when both options are omitted.
         sampler (Sampler, optional): the sampler to be used. If none is provided
             a default RandomSampler() will be used.
@@ -312,7 +313,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         replacement: bool | None = None,
         streaming: bool | None = None,
         root: str | Path | None = None,
-        download: bool | None = None,
+        download: bool | Literal["force"] | None = None,
         sampler: Sampler | None = None,
         writer: Writer | None = None,
         collate_fn: Callable | None = None,
@@ -483,9 +484,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         with ExitStack() as stack:
             try:
                 stack.enter_context(FileLock(target.with_name(f".{target.name}.lock")))
-                if not target.exists() and _has_openx_backup(staging):
-                    # A writer exited between the two directory renames.
-                    previous.rename(target)
+                if _has_openx_backup(staging):
+                    # The target exists if the writer published the replacement.
+                    if not target.exists():
+                        previous.rename(target)
                     _clear_openx_staging(staging)
             except OSError as error:
                 if (

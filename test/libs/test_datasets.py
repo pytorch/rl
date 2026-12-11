@@ -2204,8 +2204,10 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
 
 
 @pytest.mark.parametrize("readonly", [False, True])
-def test_openx_offline_reopen_interrupted_refresh(tmp_path, monkeypatch, readonly):
-    # The writer moved the old cache aside and exited before publishing the new one.
+@pytest.mark.parametrize("published", [False, True])
+def test_openx_offline_reopen_interrupted_refresh(
+    tmp_path, monkeypatch, readonly, published
+):
     staging = tmp_path / ".fixture.incomplete"
     previous = staging / "previous"
     observations = torch.tensor([[7], [8]])
@@ -2214,6 +2216,9 @@ def test_openx_offline_reopen_interrupted_refresh(tmp_path, monkeypatch, readonl
         staging / "prepared"
     )
     (staging / ".torchrl-openx").touch()
+    target = tmp_path / "fixture"
+    if published:
+        (staging / "prepared").rename(target)
     if readonly:
 
         def deny_lock(*args, **kwargs):
@@ -2223,11 +2228,12 @@ def test_openx_offline_reopen_interrupted_refresh(tmp_path, monkeypatch, readonl
     dataset = OpenXExperienceReplay(
         "fixture", root=tmp_path, streaming=False, download=False
     )
-    torch.testing.assert_close(dataset[:]["observation", "state"], observations)
+    expected = -observations if published else observations
+    torch.testing.assert_close(dataset[:]["observation", "state"], expected)
     if readonly:
-        assert previous.is_dir() and not (tmp_path / "fixture").exists()
+        assert previous.is_dir() and target.exists() == published
     else:
-        assert (tmp_path / "fixture").is_dir() and not staging.exists()
+        assert target.is_dir() and not staging.exists()
 
 
 def test_openx_preserves_unowned_staging_directory(tmp_path):
