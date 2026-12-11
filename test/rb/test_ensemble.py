@@ -117,6 +117,30 @@ class TestEnsemble:
             assert rb.writer[index] is rb1.writer
         assert rb[torch.tensor(1), 2]["obs"].item() == 12
 
+    def test_ellipsis_indexes_multidimensional_nested_samples(self):
+        members = []
+        for offset in (0, 100):
+            # dim_extend=0 keeps the [4, 3] layout, so the index reaches the
+            # trailing storage axes rather than a transposed append dimension
+            member = TensorDictReplayBuffer(
+                storage=LazyTensorStorage(12, ndim=2), dim_extend=0
+            )
+            member.extend(
+                TensorDict(
+                    {("next", "obs"): torch.arange(12).reshape(4, 3) + offset}, [4, 3]
+                )
+            )
+            members.append(member)
+        ensemble = ReplayBufferEnsemble(*members)
+        expected = torch.tensor([[4, 7], [104, 107]])
+        torch.testing.assert_close(ensemble[..., 1:3, 1]["next", "obs"], expected)
+        torch.testing.assert_close(
+            ensemble[np.array(1), 1:3, 1]["next", "obs"], expected[1]
+        )
+        selected = ensemble.storage[..., 1:3, 1]
+        for item, values in zip(selected, expected):
+            torch.testing.assert_close(item["next", "obs"], values)
+
     @staticmethod
     def _make_routed_member(max_size=8, *, sampler=None):
         if sampler is None:
