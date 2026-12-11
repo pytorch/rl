@@ -1238,9 +1238,11 @@ class CountingEnv(EnvBase):
             device = self.full_action_spec[self.action_key].device
         except KeyError:
             device = self.device
-        self.count += action.to(
-            dtype=torch.int,
-            device=device if self.device is None else self.device,
+        self.count.add_(
+            action.to(
+                dtype=torch.int,
+                device=device if self.device is None else self.device,
+            )
         )
         if self.reward_keys:
             reward_spec = self.full_reward_spec[self.reward_keys[0]]

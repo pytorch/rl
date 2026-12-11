@@ -18,9 +18,12 @@ from tensordict.nn import TensorDictModule
 from torch import nn
 from torchrl.collectors import Collector, MultiAsyncCollector, MultiSyncCollector
 from torchrl.data import LazyTensorStorage, ReplayBuffer
+from torchrl.envs import StepCounter, TransformedEnv
+from torchrl.objectives.value import GAE
 from torchrl.testing.mocking_classes import (
     _MaskedResetCountingEnv,
     ContinuousActionVecMockEnv,
+    CountingEnv,
     CountingEnvWithString,
 )
 from torchrl.testing.modules import BiasModule
@@ -186,6 +189,38 @@ class TestCompile:
                 frames_per_batch=2,
                 compile_rollout=True,
             )
+
+    def test_compile_rollout_timeout_bootstrap(self):
+        env = TransformedEnv(
+            CountingEnv(
+                max_steps=torch.tensor([[1], [100]]), batch_size=[2], device="cpu"
+            ),
+            StepCounter(max_steps=3),
+        )
+        collector = Collector(
+            env,
+            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            frames_per_batch=8,
+            total_frames=8,
+            compile_rollout={"backend": "eager", "chunk_size": 2, "warmup": 0},
+        )
+        try:
+            batch = next(iter(collector))
+            batch["state_value"] = batch["observation"].float()
+            batch["next", "state_value"] = batch["next", "observation"].float()
+            GAE(gamma=0.5, lmbda=0.9, value_network=None)(batch)
+            terminal = batch[0, 1]["next"]
+            timeout = batch[1, 2]["next"]
+            assert terminal["terminated"].item()
+            assert timeout["truncated"].item() and not timeout["terminated"].item()
+            assert timeout["observation"].item() == 3
+            assert batch["observation"][1, 3].item() == 0
+            torch.testing.assert_close(batch["value_target"][0, 1], terminal["reward"])
+            torch.testing.assert_close(
+                batch["value_target"][1, 2], timeout["reward"] + 1.5
+            )
+        finally:
+            collector.shutdown()
 
     def test_compile_rollout_snapshots_reused_actions(self):
         class AlternatingAction(nn.Module):
