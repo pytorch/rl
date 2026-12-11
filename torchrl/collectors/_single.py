@@ -904,13 +904,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 raise ValueError(
                     "compile_rollout requires batch replay-buffer writes (extend_buffer=True)."
                 )
-            devices = {self.env_device, self.policy_device, self.storing_device} - {
-                None
-            }
-            if len(devices) > 1:
-                raise ValueError(
-                    "compile_rollout requires colocated policy, environment and storage."
-                )
+            self._check_rollout_devices((self.env_device,))
             if track_traj_ids and self._traj_pool_val is not None:
                 raise ValueError(
                     "compile_rollout requires a collector-local trajectory ID pool."
@@ -1459,10 +1453,24 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             pool = self._traj_pool_val = _TrajectoryPool()
         return pool
 
+    def _check_rollout_devices(self, env_devices):
+        devices = {self.policy_device, self.storing_device, *env_devices} - {None}
+        if len(devices) > 1:
+            raise ValueError(
+                "compile_rollout requires colocated policy, environment and storage. "
+                f"Found devices {devices}."
+            )
+
     def _make_carrier(self):
         # The carrier holds rollout state across iterations and calls.
         with torch.no_grad():
             self._carrier = self.env.reset()
+        if self._compiled_rollout is not None and self.env_device is None:
+            self._check_rollout_devices(
+                value.device
+                for value in self._carrier.values(True, True)
+                if isinstance(value, torch.Tensor)
+            )
         self._carrier_has_no_device = self.env_device is None or (
             self._compiled_rollout is None and self.policy_device != self.env_device
         )
@@ -2203,11 +2211,17 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 if cursor is not None:
                     cursor.copy_(next_id)
                 if self._use_buffers:
-                    self._final_rollout[..., start : start + steps].update_(chunk)
+                    # Indexed assignment also updates non-tensor leaves on the parent.
+                    self._final_rollout[..., start : start + steps] = chunk
                 else:
                     chunks.append(chunk.clone())
                 self._record_stepped_frames(chunk.numel())
-        result = self._final_rollout if self._use_buffers else torch.cat(chunks, dim=-1)
+        if self._use_buffers:
+            result = self._final_rollout
+        else:
+            result = torch.cat(chunks, dim=-1)
+            if self.storing_device is not None and result.device is None:
+                result = result.to(self.storing_device)
         return self._maybe_set_truncated(result.refine_names(..., "time"))
 
     @torch.no_grad()

@@ -21,6 +21,7 @@ from torchrl.data import LazyTensorStorage, ReplayBuffer
 from torchrl.testing.mocking_classes import (
     _MaskedResetCountingEnv,
     ContinuousActionVecMockEnv,
+    CountingEnvWithString,
 )
 from torchrl.testing.modules import BiasModule
 
@@ -131,6 +132,59 @@ class TestCompile:
                 TensorDictModule(torch.ones_like, ["observation"], ["action"]),
                 frames_per_batch=5,
                 compile_rollout={"chunk_size": chunk_size},
+            )
+
+    def test_compile_rollout_buffered_string_observations(self):
+        class LabeledCountingEnv(CountingEnvWithString):
+            def get_random_string(self):
+                return str(self.count.item())
+
+        collector = Collector(
+            LabeledCountingEnv(max_steps=100, device="cpu"),
+            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            frames_per_batch=3,
+            total_frames=6,
+            use_buffers=True,
+            compile_rollout={"backend": "eager", "chunk_size": 2},
+        )
+        try:
+            for start, batch in zip((0, 3), collector, strict=True):
+                assert [step["string"] for step in batch] == [
+                    str(i) for i in range(start, start + 3)
+                ]
+                assert [step["next", "string"] for step in batch] == [
+                    str(i) for i in range(start + 1, start + 4)
+                ]
+        finally:
+            collector.shutdown()
+
+    def test_compile_rollout_deviceless_env_storage(self):
+        collector = Collector(
+            _MaskedResetCountingEnv(device=None),
+            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            storing_device="cpu",
+            use_buffers=False,
+            frames_per_batch=2,
+            total_frames=2,
+            compile_rollout={"backend": "eager", "warmup": 0},
+        )
+        try:
+            batch = next(iter(collector))
+            assert batch.device == batch["action"].device == torch.device("cpu")
+        finally:
+            collector.shutdown()
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_compile_rollout_deviceless_env_storage_mismatch(self):
+        with pytest.raises(ValueError, match="requires colocated"):
+            Collector(
+                _MaskedResetCountingEnv(device=None),
+                TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+                storing_device="cuda:0",
+                use_buffers=False,
+                frames_per_batch=2,
+                compile_rollout=True,
             )
 
     def test_compile_rollout_snapshots_reused_actions(self):
