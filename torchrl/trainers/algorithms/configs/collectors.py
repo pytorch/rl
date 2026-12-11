@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from copy import copy
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Literal, TYPE_CHECKING
 
-from omegaconf import MISSING
+from omegaconf import DictConfig, MISSING
 
 from torchrl.trainers.algorithms.configs.common import ConfigBase
 from torchrl.trainers.algorithms.configs.envs import EnvConfig
@@ -24,14 +25,16 @@ else:
     _CollectorBackend = str
 
 
+def _partial_env_config(env_cfg):
+    worker_env_cfg = copy(env_cfg)
+    worker_env_cfg._partial_ = True
+    return worker_env_cfg
+
+
 def _partial_env_configs(create_env_fn):
-    # Multi-collectors take one env config per worker, or a single one that
-    # every worker uses (with ``num_workers``). Mark copies as partial, so each
-    # worker builds its own env and the caller's configs are left unchanged
-    # (e.g. to build an evaluation env from the same config).
-    if isinstance(create_env_fn, ConfigBase):
-        return replace(create_env_fn, _partial_=True)
-    return [replace(env_cfg, _partial_=True) for env_cfg in create_env_fn]
+    if isinstance(create_env_fn, (ConfigBase, DictConfig)):
+        return _partial_env_config(create_env_fn)
+    return [_partial_env_config(env_cfg) for env_cfg in create_env_fn]
 
 
 @dataclass

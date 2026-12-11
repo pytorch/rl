@@ -2195,12 +2195,14 @@ class TestCollectorsConfig:
         finally:
             collector_instance.shutdown(timeout=10)
 
+    @pytest.mark.parametrize("env_cfg_type", ["dataclass", "dictconfig"])
     @pytest.mark.parametrize("collector", ["multi_sync", "multi_async"])
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
-    def test_multi_collector_config_single_env(self, collector):
+    def test_multi_collector_config_single_env(self, collector, env_cfg_type):
         """A single env config plus ``num_workers`` is shared by every worker."""
         from hydra.utils import instantiate
+        from omegaconf import OmegaConf
         from torchrl.trainers.algorithms.configs.collectors import (
             MultiAsyncCollectorConfig,
             MultiSyncCollectorConfig,
@@ -2212,6 +2214,8 @@ class TestCollectorsConfig:
             "multi_async": MultiAsyncCollectorConfig,
         }[collector]
         env_cfg = GymEnvConfig(env_name="Pendulum-v1")
+        if env_cfg_type == "dictconfig":
+            env_cfg = OmegaConf.structured(env_cfg)
         cfg = cfg_cls(
             create_env_fn=env_cfg,
             num_workers=2,
