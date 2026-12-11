@@ -69,12 +69,12 @@ def set_list_to_stack():
         yield
 
 
-def _make_group_traj(group_id, rewards, group_key="group_id"):
+def _make_group_traj(group_id, rewards, group_key="group_id", *, dtype=None):
     n_steps = len(rewards)
     return TensorDict(
         {
             group_key: torch.full((n_steps,), group_id),
-            ("next", "reward"): torch.tensor(rewards).reshape(n_steps, 1),
+            ("next", "reward"): torch.tensor(rewards, dtype=dtype).reshape(n_steps, 1),
             ("next", "done"): torch.tensor([False] * (n_steps - 1) + [True]).reshape(
                 n_steps, 1
             ),
@@ -168,6 +168,62 @@ class TestMCAdvantage:
         out = adv_t.inv(_make_group_traj(0, [0.7, 0.7]))
         assert out is not None
         assert (out["advantage"] == 0).all()
+
+    @pytest.mark.parametrize("trajectory_return", [None, "sum"])
+    @pytest.mark.parametrize(
+        ("rewards", "expected"),
+        [
+            pytest.param([0.0, 2**-18], [-1 / 2**0.5, 1 / 2**0.5], id="adjacent"),
+            pytest.param(
+                [0.0, 0.0, 0.0, 2**-17], [-0.5, -0.5, -0.5, 1.5], id="two-ulps"
+            ),
+        ],
+    )
+    def test_mc_advantage_is_invariant_to_common_offset(
+        self, trajectory_return, rewards, expected
+    ):
+        expected = torch.tensor(expected, dtype=torch.float32)
+        # At the large offsets the rewards are representable but their mean
+        # lies between two representable values.
+        for offset in (0.0, 32.0, -32.0 - rewards[-1]):
+            transform = MCAdvantage(
+                grpo_size=len(rewards),
+                prompt_key="group_id",
+                trajectory_return=trajectory_return,
+            )
+            for value in rewards:
+                group = transform.inv(
+                    _make_group_traj(0, [offset + value], dtype=torch.float32)
+                )
+            assert group is not None
+            torch.testing.assert_close(group["advantage"].reshape(-1), expected)
+
+    @pytest.mark.parametrize("trajectory_return", [None, "sum"])
+    @pytest.mark.parametrize(
+        "rewards",
+        [
+            [-1.0, 1.0, 1.0078125],
+            [2**-8, 1.015625, 1.0234375],
+            [3.890625] * 3 + [1.984375, 1.9921875],
+        ],
+        ids=["mixed-sign", "wide-positive", "within-factor-of-two"],
+    )
+    def test_mc_advantage_distinguishes_bfloat16_rewards(
+        self, trajectory_return, rewards
+    ):
+        transform = MCAdvantage(
+            grpo_size=len(rewards),
+            prompt_key="group_id",
+            trajectory_return=trajectory_return,
+        )
+        for value in rewards:
+            group = transform.inv(_make_group_traj(0, [value], dtype=torch.bfloat16))
+        assert group is not None
+        actual = group["advantage"].reshape(-1)
+        reference = torch.tensor(rewards, dtype=torch.float64)
+        reference = (reference - reference.mean()) / reference.std()
+        torch.testing.assert_close(actual, reference.to(torch.bfloat16))
+        assert actual[-2] < actual[-1]
 
     def test_mc_advantage_same_length_trajectories(self):
         # Same-length trajectories concatenate into a regular TensorDict, whose
