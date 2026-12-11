@@ -12,7 +12,13 @@ from _transforms_common import TransformBase
 from tensordict import TensorDict
 from torch import nn
 
-from torchrl.data import LazyTensorStorage, ReplayBuffer, TensorDictReplayBuffer
+from torchrl.data import (
+    Bounded,
+    LazyTensorStorage,
+    ReplayBuffer,
+    TensorDictReplayBuffer,
+    Unbounded,
+)
 from torchrl.envs import ClipTransform, Compose, SerialEnv, TransformedEnv
 from torchrl.envs.utils import check_env_specs
 
@@ -172,6 +178,23 @@ class TestClipTransform(TransformBase):
             ),
         )
         check_env_specs(env)
+
+    def test_transform_env_reward_out_key(self):
+        # the clipped reward is written to its own entry: its spec goes there and
+        # the original reward keeps its spec
+        env = TransformedEnv(
+            ContinuousActionVecMockEnv(),
+            ClipTransform(
+                in_keys=["reward"], out_keys=["reward_clip"], low=-0.1, high=0.1
+            ),
+        )
+        check_env_specs(env)
+        assert isinstance(env.full_reward_spec["reward"], Unbounded)
+        assert isinstance(env.full_reward_spec["reward_clip"], Bounded)
+        r = env.rollout(3)
+        torch.testing.assert_close(
+            r["next", "reward_clip"], r["next", "reward"].clamp(-0.1, 0.1)
+        )
 
     def test_transform_inverse(self):
         t = ClipTransform(
