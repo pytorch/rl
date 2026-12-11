@@ -78,6 +78,7 @@ class CollectorConfig(BaseCollectorConfig):
     replay_buffer: Any = None
     extend_buffer: bool = True
     trust_policy: bool | None = None
+    compile_rollout: Any = False
     compile_policy: Any = None
     cudagraph_policy: Any = None
     no_cuda_sync: bool = False

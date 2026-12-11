@@ -1260,6 +1260,21 @@ class CountingEnv(EnvBase):
         return tensordict
 
 
+class _MaskedResetCountingEnv(CountingEnv):
+    """Counting environment with a fixed-shape reset for compiled rollout tests."""
+
+    def maybe_reset(self, tensordict):
+        done = tensordict["done"]
+        self.count.masked_fill_(done, self.start_val)
+        return tensordict.update(
+            {
+                "observation": self.count.clone(),
+                "done": torch.zeros_like(done),
+                "terminated": torch.zeros_like(done),
+            }
+        )
+
+
 def get_random_string(min_size, max_size):
     """Return a random ASCII lowercase string with length in [min_size, max_size]."""
     size = random.randint(min_size, max_size)

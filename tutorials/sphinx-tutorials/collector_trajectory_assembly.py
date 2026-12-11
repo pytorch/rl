@@ -15,6 +15,7 @@ Collectors Deep Dive: Trajectory Assembly
       * What ``("collector", "traj_ids")`` and ``("collector", "mask")`` mean
       * How ``done`` and ``truncated`` interact with trajectory splitting
       * When to use ``as_nested=True`` for memory-efficient ragged batches
+      * How compilation preserves episode boundaries across batches
       * How to request complete trajectories with ``trajs_per_batch``
       * How to store complete trajectories in a replay buffer
 
@@ -340,6 +341,24 @@ collector_async.async_shutdown()
 # This pattern is especially useful when environment stepping is slow
 # (e.g. physics simulators or LLM inference): the training loop never
 # idles waiting for new data, and the buffer is always fresh.
+
+######################################################################
+# Compiling collection
+# --------------------
+#
+# With a tensor-based environment and policy on the same device, pass
+# ``compile_rollout=True`` when constructing a direct collector. It compiles
+# short chunks of collection and carries the next policy input across chunk
+# and batch boundaries. You can use the same trajectory splitting and replay
+# buffer code as above. A transition that ends an episode still carries that
+# episode's trajectory ID. The next transition gets a fresh ID.
+#
+# To check an environment's reset logic, use
+# ``compile_rollout={"backend": "eager", "fullgraph": True}``. A tensor mask
+# can select which environments reset inside the graph. A simulator that
+# branches in Python on whether a lane finished can introduce a graph break.
+# On CUDA, ``compile_rollout={"mode": "reduce-overhead"}`` lets Inductor use
+# CUDA graphs for eligible workloads.
 
 ######################################################################
 # Conclusion

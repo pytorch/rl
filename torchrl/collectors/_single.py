@@ -7,7 +7,7 @@ import threading
 import warnings
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from textwrap import indent
 from typing import Any, Literal
 
@@ -260,6 +260,8 @@ class _CollectorMeta(abc.ABCMeta):
             raise TypeError("sync must be a boolean or None.")
 
         kwargs.update(options)
+        if kwargs.pop("compile_rollout", False) is not False:
+            raise ValueError("compile_rollout requires backend='direct'.")
         args, kwargs, num_collectors = cls._normalize_env_fns(
             args, kwargs, num_collectors
         )
@@ -308,7 +310,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
     ``Collector`` as the target of an ``isinstance`` check that must accept
     every dispatched collector.
 
-    A collector requires an environment constructor and a policy.
+    A collector requires an environment constructor and a policy. For Hydra
+    configuration see :class:`~torchrl.trainers.algorithms.configs.CollectorConfig`.
 
     Args:
         create_env_fn (Callable or EnvBase): a callable that returns an instance of
@@ -526,6 +529,19 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         trust_policy (bool, optional): if ``True``, a non-TensorDictModule policy will be trusted to be
             assumed to be compatible with the collector. This defaults to ``True`` for CudaGraphModules
             and ``False`` otherwise.
+        compile_rollout (bool or dict[str, Any], optional): Compile policy inference,
+            environment stepping, resets and trajectory assembly together in short
+            chunks. Defaults to ``False``. A dictionary (including an empty one)
+            enables compilation and forwards its entries to :func:`torch.compile`,
+            except ``chunk_size`` (positive int, default 4), the maximum number
+            of consecutive steps per environment in a compiled call, and
+            ``warmup`` (int, default 1), the number of initial eager chunks.
+            Warmup transitions are collected normally. Use ``{"fullgraph": True}``
+            to diagnose graph breaks or ``{"mode": "reduce-overhead"}`` to request
+            CUDA graph replay on eligible workloads. Requires a direct collector
+            with fixed environment specs and colocated policy, environment and
+            storage. Incompatible with policy-only compilation, per-step replay
+            writes and a configured ``interruptor``.
         compile_policy (bool or Dict[str, Any], optional): if ``True``, the policy will be compiled
             using :func:`~torch.compile` default behaviour. If a dictionary of kwargs is passed, it
             will be used to compile the policy.
@@ -716,6 +732,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         replay_buffer: ReplayBuffer | None = None,
         extend_buffer: bool = True,
         trust_policy: bool | None = None,
+        compile_rollout: bool | dict[str, Any] = False,
         compile_policy: bool | dict[str, Any] | None = None,
         cudagraph_policy: bool | dict[str, Any] | None = None,
         no_cuda_sync: bool = False,
@@ -879,6 +896,55 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         self.split_trajs = split_trajs
         self.track_traj_ids = track_traj_ids
         self._exclude_private_keys = True
+
+        self._compiled_rollout = None
+        if compile_rollout is not False:
+            if compile_rollout is not True and not isinstance(compile_rollout, Mapping):
+                raise TypeError("compile_rollout must be a bool or a mapping.")
+            if self.compiled_policy or self.cudagraphed_policy:
+                raise ValueError(
+                    "compile_rollout includes the policy. Disable compile_policy and cudagraph_policy."
+                )
+            if self.env._has_dynamic_specs or interruptor is not None:
+                raise ValueError(
+                    "compile_rollout requires fixed environment specs and no interruptor."
+                )
+            if self.replay_buffer is not None and not self.extend_buffer:
+                raise ValueError(
+                    "compile_rollout requires batch replay-buffer writes (extend_buffer=True)."
+                )
+            devices = {self.env_device, self.policy_device, self.storing_device} - {
+                None
+            }
+            if len(devices) > 1:
+                raise ValueError(
+                    "compile_rollout requires colocated policy, environment and storage."
+                )
+            if track_traj_ids:
+                if self._traj_pool_val is not None:
+                    raise ValueError(
+                        "compile_rollout requires a collector-local trajectory ID pool."
+                    )
+                self._traj_pool_val = _TrajectoryPool(device=next(iter(devices), "cpu"))
+            compile_kwargs = {} if compile_rollout is True else dict(compile_rollout)
+            chunk_size = compile_kwargs.pop("chunk_size", 4)
+            if (
+                isinstance(chunk_size, bool)
+                or not isinstance(chunk_size, int)
+                or chunk_size < 1
+            ):
+                raise ValueError(
+                    "compile_rollout chunk_size must be a positive integer."
+                )
+            self._rollout_chunk_size = chunk_size
+            warmup = compile_kwargs.get("warmup", 1)
+            if not isinstance(warmup, int) or warmup < 0:
+                raise ValueError(
+                    "compile_rollout warmup must be a nonnegative integer."
+                )
+            self._compiled_rollout = compile_with_warmup(
+                self._rollout_chunk, **compile_kwargs
+            )
 
         # Create carrier and rollout buffers
         self._make_carrier()
@@ -2083,6 +2149,77 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             )
             self._carrier.set(("collector", "traj_ids"), traj_ids)
 
+    def _step_and_advance(self, carrier, env_input):
+        """Separate the stored transition from the next policy input after reset."""
+        transition, successor = self.env.step_and_maybe_reset(env_input)
+        if transition is not carrier:
+            next_data = transition.get("next")
+            if self._carrier_has_no_device:
+                next_data.clear_device_()
+            carrier.set("next", next_data)
+        if self._carrier_has_no_device:
+            successor.clear_device_()
+        if self.track_traj_ids:
+            successor.set("collector", carrier["collector"].copy())
+        return successor
+
+    def _rollout_chunk(self, carrier, steps, random_actions, next_id):
+        """Collect a fixed number of transitions and the state for the next chunk."""
+        transitions = []
+        for t in range(steps):
+            if random_actions:
+                self.env.rand_action(carrier)
+            else:
+                policy_output = self._wrapped_policy(carrier)
+                if policy_output is not carrier:
+                    carrier.update(
+                        policy_output, keys_to_update=self._policy_output_keys
+                    )
+            successor = self._step_and_advance(carrier, carrier)
+            if self.track_traj_ids:
+                done = _aggregate_end_of_traj(
+                    carrier["next"], done_keys=self.env.done_keys
+                )
+                metadata = successor["collector"]
+                ranks = done.reshape(-1).cumsum(0)
+                ids = metadata["traj_ids"]
+                metadata["traj_ids"] = torch.where(
+                    done, next_id + ranks.view_as(ids) - 1, ids
+                )
+                next_id = next_id + ranks[-1]
+            if self._compact_next_keys:
+                carrier = carrier.exclude(*self._compact_next_keys)
+            # Policies and simulators can reuse output storage on the next step.
+            # Clone each leaf so Inductor can fuse the copies into the stack.
+            transitions.append(carrier.apply(torch.clone) if t + 1 < steps else carrier)
+            carrier = successor
+        return torch.stack(transitions, dim=carrier.ndim), carrier, next_id
+
+    def _collect_compiled(self):
+        chunks = []
+        random_actions = self._should_use_random_frames()
+        cursor = self._traj_pool.next_id if self.track_traj_ids else None
+        with set_exploration_type(self.exploration_type):
+            chunk_size = self._rollout_chunk_size
+            for start in range(0, self.frames_per_batch, chunk_size):
+                steps = min(chunk_size, self.frames_per_batch - start)
+                with self._weight_update_lock:
+                    cudagraph_mark_step_begin()
+                    chunk, carrier, next_id = self._compiled_rollout(
+                        self._carrier, steps, random_actions, cursor
+                    )
+                # A subsequent CUDA graph replay may reuse every output address.
+                self._carrier = carrier.clone()
+                if cursor is not None:
+                    cursor.copy_(next_id)
+                if self._use_buffers:
+                    self._final_rollout[..., start : start + steps].update_(chunk)
+                else:
+                    chunks.append(chunk.clone())
+                self._record_stepped_frames(chunk.numel())
+        result = self._final_rollout if self._use_buffers else torch.cat(chunks, dim=-1)
+        return self._maybe_set_truncated(result.refine_names(..., "time"))
+
     @torch.no_grad()
     @_maybe_record_function_decorator("Collector.rollout")
     def rollout(self) -> TensorDictBase:
@@ -2123,6 +2260,9 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         if self.reset_at_each_iter:
             self._carrier.update(self.env.reset())
             self._start_new_trajectories()
+
+        if self._compiled_rollout is not None:
+            return self._collect_compiled()
 
         # self._carrier.fill_(("collector", "step_count"), 0)
         if self._use_buffers and self.track_traj_ids:
@@ -2210,15 +2350,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                         env_input = self._carrier
                 else:
                     env_input = self._carrier
-                env_output, env_next_output = self.env.step_and_maybe_reset(env_input)
-
-                if self._carrier is not env_output:
-                    # ad-hoc update carrier
-                    next_data = env_output.get("next")
-                    if self._carrier_has_no_device:
-                        # Make sure
-                        next_data.clear_device_()
-                    self._carrier.set("next", next_data)
+                env_next_output = self._step_and_advance(self._carrier, env_input)
 
                 # When compact_obs is enabled, drop the obs/state keys from
                 # ("next", ...) before persisting the per-step td. The dropped
@@ -2253,15 +2385,10 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                     else:
                         tensordicts.append(carrier_for_out)
 
-                if self.track_traj_ids:
-                    # carry over collector data without messing up devices
-                    collector_data = self._carrier.get("collector").copy()
+                transition = self._carrier
                 self._carrier = env_next_output
-                if self._carrier_has_no_device:
-                    self._carrier.clear_device_()
                 if self.track_traj_ids:
-                    self._carrier.set("collector", collector_data)
-                    self._update_traj_ids(env_output)
+                    self._update_traj_ids(transition)
 
                 if (
                     self.interruptor is not None

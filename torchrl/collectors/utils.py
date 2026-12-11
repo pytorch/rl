@@ -541,9 +541,15 @@ def _make_meta_params(param):
 
 
 class _TrajectoryPool:
-    def __init__(self, ctx=None, lock: bool = False):
+    def __init__(self, ctx=None, lock: bool = False, *, device=None):
         self.ctx = ctx
-        self._traj_id = torch.zeros((), device="cpu", dtype=torch.int)
+        # Shared counters live in host memory. A compiled direct collector
+        # keeps its private counter alongside the done masks instead.
+        self._traj_id = torch.zeros(
+            (),
+            device=device or "cpu",
+            dtype=torch.int if device is None else torch.int64,
+        )
         # Only use shared memory when multiprocessing context is provided
         # This avoids issues with shared memory when the mp subsystem is in a bad state
         if ctx is not None:
@@ -553,17 +559,22 @@ class _TrajectoryPool:
         else:
             self.lock = contextlib.nullcontext() if not lock else ctx.RLock()
 
+    @property
+    def next_id(self) -> torch.Tensor:
+        """Live counter for device-side updates by a single local collector."""
+        return self._traj_id
+
     def get_traj_and_increment(self, n=1, device=None):
         with self.lock:
             v = self._traj_id.item()
-            out = torch.arange(v, v + n).to(device)
+            out = torch.arange(v, v + n, device=device or self._traj_id.device)
             self._traj_id.copy_(1 + out[-1].item())
         return out
 
     def state_dict(self) -> dict[str, torch.Tensor]:
         """Return the next trajectory identifier without exposing shared storage."""
         with self.lock:
-            return {"traj_id": self._traj_id.clone()}
+            return {"traj_id": self._traj_id.to(device="cpu", copy=True)}
 
     def load_state_dict(self, state_dict: dict[str, torch.Tensor]) -> None:
         """Restore the next trajectory identifier in-place."""

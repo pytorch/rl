@@ -96,10 +96,13 @@ def _cache_value(func):
     def wrapper(self, *args, **kwargs):
         if not self.is_spec_locked or not self.__dict__.get("cache_specs", True):
             return func(self, *args, **kwargs)
-        result = self.__dict__.setdefault("_cache", {}).get(func_name, NO_DEFAULT)
+        cache = self.__dict__.get("_cache")
+        if cache is None:
+            self._cache = cache = {}
+        result = cache.get(func_name, NO_DEFAULT)
         if result is NO_DEFAULT:
             result = func(self, *args, **kwargs)
-            self.__dict__.setdefault("_cache", {})[func_name] = result
+            cache[func_name] = result
         return result
 
     return wrapper

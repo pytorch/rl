@@ -180,6 +180,88 @@ Key Features
 - **Profiler-ready**: Set ``TORCHRL_PROFILING=1`` to emit named ranges on the
   collector, env, and policy hot paths — see :ref:`ref_profiling`
 
+Compiling a rollout
+-------------------
+
+Pass ``compile_rollout=True`` to a direct :class:`Collector` to compile short
+chunks of policy inference, environment stepping, masked resets and trajectory
+assembly together. This is useful for tensor-based environments where Python
+dispatch accounts for a significant fraction of collection time. Use fixed
+environment specs and place the policy, environment and trajectory tensors on
+one device. The collector still counts warmup frames, assigns trajectory IDs,
+and yields batches through its normal iterator.
+
+.. code-block:: python
+
+    collector = Collector(env, policy, device=device, frames_per_batch=1024,
+                          compile_rollout=True)
+    batch = next(iter(collector))
+    episode_ends = batch["next", "done"]
+    trajectory_ids = batch["collector", "traj_ids"]
+
+Choosing a chunk size
+~~~~~~~~~~~~~~~~~~~~~
+
+Use ``compile_rollout={"chunk_size": 8}`` to run up to eight consecutive steps
+per environment in each compiled call. The default is four. A batch of 4,096
+frames from 256 environments takes 16 steps per environment, so a chunk size
+of four makes four calls and a chunk size of eight makes two. If the steps
+do not divide evenly, the collector runs a shorter final chunk, which can
+trigger a second compilation. A chunk never spans two collector batches.
+
+Larger chunks reduce dispatches and give the compiler more steps to optimize.
+They also unroll more of the environment and policy, which can increase
+compilation time and memory use. Try 1, 2, 4, and 8 on a representative batch
+with the same policy, environment, and device. Compare time to the first batch
+and median warmed batch time separately. Set ``warmup=0`` in the dictionary
+when measuring compilation on the first batch. The default of one eager chunk
+can defer compilation to the second batch if the first fits in a single chunk.
+
+To run the collector microbenchmark from the repository root, select the device
+you want to measure (here, MPS). The JSON records ``first_batch_seconds`` in
+each case's ``extra_info`` and the warmed timings in ``stats``. For cold-start
+comparisons, run each case in a fresh process with an empty Inductor cache.
+The MPS benchmark sets the Inductor option ``max_fusion_unique_io_buffers=24``
+throughout the sweep because the eight-step case exceeds the M1 Metal kernel
+buffer limit with default fusion settings.
+
+.. code-block:: bash
+
+    pytest benchmarks/test_collectors_benchmark.py -k 'test_compile_rollout and mps' \
+        --benchmark-json=rollout-mps.json
+
+To measure a tensor-based Pendulum policy, run
+``benchmarks/ad_hoc/bench_compiled_pendulum.py``. Its ``--ddpg`` option includes
+a replay sample, an optimizer step, a target update and policy weight publication
+in each timed iteration.
+
+The end-to-end stress script checks every stored transition against an eager
+collector while a learner samples replay and publishes new policy weights.
+Its default workload uses 17 steps per lane to exercise a short final chunk
+and overwrites a four-batch replay buffer repeatedly. Run it from the same
+checkout with the test dependencies installed.
+
+.. code-block:: bash
+
+    python benchmarks/ad_hoc/bench_collector_rollout_stress.py --device cuda:0 --cudagraphs
+    python benchmarks/ad_hoc/bench_collector_rollout_stress.py --device mps --buffer-limit 24
+
+The collector consumes ``chunk_size`` and ``warmup`` and forwards the remaining
+dictionary entries to :func:`torch.compile`. For example,
+``compile_rollout={"chunk_size": 8, "mode": "reduce-overhead"}`` requests
+eight-step chunks with CUDA graph replay on eligible CUDA workloads.
+Use ``{"backend": "eager", "fullgraph": True}`` to check whether the entire
+chunk can be traced. Python branches on a done tensor, host simulator calls
+and dynamically sized resets can split a graph. For full-graph capture, the
+environment and its transforms must implement a traceable step and reset.
+To verify replay, check a GPU trace for ``cudaGraphLaunch``.
+
+The compiled rollout owns policy execution. Select either ``compile_rollout``
+or the policy-only options ``compile_policy`` and ``cudagraph_policy``.
+Replay buffers can receive complete rollout batches via ``extend_buffer=True``.
+Per-step replay writes and collectors configured with an ``interruptor`` require
+the eager collection path.
+
 Collection hooks
 ----------------
 
