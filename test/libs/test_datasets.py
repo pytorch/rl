@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import builtins
 import doctest
+import errno
 import importlib.util
 import os
 import shutil
@@ -2202,16 +2203,54 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
         torch.testing.assert_close(data["next", "reward"].squeeze(-1), -expected)
 
 
-def test_openx_offline_reopen_interrupted_refresh(tmp_path):
-    # On disk just after the old cache was moved aside and before its replacement
-    # was published. There is no source available to an offline reader.
-    previous = tmp_path / ".fixture.incomplete" / "previous"
+@pytest.mark.parametrize("readonly", [False, True])
+def test_openx_offline_reopen_interrupted_refresh(tmp_path, monkeypatch, readonly):
+    # The writer moved the old cache aside and exited before publishing the new one.
+    staging = tmp_path / ".fixture.incomplete"
+    previous = staging / "previous"
     observations = torch.tensor([[7], [8]])
     TensorDict({"observation": {"state": observations}}, [2]).memmap(previous)
+    TensorDict({"observation": {"state": -observations}}, [2]).memmap(
+        staging / "prepared"
+    )
+    (staging / ".torchrl-openx").touch()
+    if readonly:
+
+        def deny_lock(*args, **kwargs):
+            raise OSError(errno.EROFS, "read-only filesystem")
+
+        monkeypatch.setattr("torchrl.data.datasets.openx.FileLock.acquire", deny_lock)
     dataset = OpenXExperienceReplay(
         "fixture", root=tmp_path, streaming=False, download=False
     )
     torch.testing.assert_close(dataset[:]["observation", "state"], observations)
+    if readonly:
+        assert previous.is_dir() and not (tmp_path / "fixture").exists()
+    else:
+        assert (tmp_path / "fixture").is_dir() and not staging.exists()
+
+
+def test_openx_preserves_unowned_staging_directory(tmp_path):
+    target = tmp_path / "fixture"
+    observations = torch.tensor([[1], [2]])
+    TensorDict({"observation": {"state": observations}}, [2]).memmap(target)
+    staging = tmp_path / ".fixture.incomplete"
+    staging.mkdir()
+    unrelated = staging / "another-job.txt"
+    unrelated.write_text("keep me")
+
+    for mode in (False, True):
+        data = OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=mode
+        )
+        torch.testing.assert_close(data[:]["observation", "state"], observations)
+        assert unrelated.read_text() == "keep me"
+
+    with pytest.raises(FileExistsError, match="staging directory"):
+        OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download="force"
+        )
+    assert unrelated.read_text() == "keep me"
 
 
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
