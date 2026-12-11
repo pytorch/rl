@@ -2130,6 +2130,43 @@ class TestOpenX:
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
 
 
+def test_openx_streaming_checkpoint_roundtrip(monkeypatch, tmp_path):
+    steps = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [0.0],
+            "reward": 0.0,
+            "is_first": i == 0,
+            "is_last": i == 2,
+            "is_terminal": i == 2,
+        }
+        for i in range(3)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    dataset = OpenXExperienceReplay(
+        "fake_id", streaming=True, shuffle=False, batch_size=2, slice_len=2
+    )
+    dataset.dumps(tmp_path / "checkpoint")
+    restored = OpenXExperienceReplay(
+        "fake_id", streaming=True, shuffle=False, batch_size=2, slice_len=2
+    )
+    restored.loads(tmp_path / "checkpoint")
+    torch.manual_seed(4)
+    expected = dataset.sample()
+    torch.manual_seed(4)
+    actual = restored.sample()
+    torch.testing.assert_close(
+        actual["observation", "state"], expected["observation", "state"]
+    )
+
+
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
 def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
     steps = [

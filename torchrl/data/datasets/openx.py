@@ -662,7 +662,9 @@ class _StreamingStorage(Storage):
     def dumps(self, path):
         path = Path(path)
         state_dict = self.state_dict()
-        json.dump(state_dict, path / "state_dict.json")
+        path.mkdir(parents=True, exist_ok=True)
+        with (path / "state_dict.json").open("w", encoding="utf-8") as file:
+            json.dump(state_dict, file)
 
     def state_dict(self) -> dict[str, Any]:
         return {
@@ -679,7 +681,8 @@ class _StreamingStorage(Storage):
 
     def loads(self, path):
         path = Path(path)
-        state_dict = json.load(path / "state_dict.json")
+        with (path / "state_dict.json").open(encoding="utf-8") as file:
+            state_dict = json.load(file)
         self.load_state_dict(state_dict)
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
