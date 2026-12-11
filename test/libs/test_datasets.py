@@ -11,7 +11,6 @@ import json
 import os
 import shutil
 import time
-import warnings
 from contextlib import nullcontext
 from decimal import Decimal
 from importlib.metadata import version
@@ -1505,6 +1504,9 @@ def test_preallocate_nontensor_fields_does_not_alias_next_mission():
     assert dest[1]["next", "observation", "mission"] == b"open the red door"
 
 
+@pytest.mark.filterwarnings(
+    "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
+)
 @pytest.mark.parametrize("split_trajs", [False, True])
 def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
     """A prepared Minari dataset whose missions are bytes loads from its cache.
@@ -1532,22 +1534,21 @@ def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
     with open(path / "env_metadata.json", "w") as file:
         json.dump({"observation_space": None, "action_space": None}, file)
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "error", message=".*pickled non-tensor", category=FutureWarning
-        )
-        dataset = MinariExperienceReplay(
-            "bytes-missions-v0",
-            batch_size=2,
-            root=tmp_path,
-            download=False,
-            split_trajs=split_trajs,
-        )
+    dataset = MinariExperienceReplay(
+        "bytes-missions-v0",
+        batch_size=2,
+        root=tmp_path,
+        download=False,
+        split_trajs=split_trajs,
+    )
     first = dataset[0][0] if split_trajs else dataset[0]
     assert first["observation", "mission"] == b"pick up a blue box"
     assert first["next", "observation", "mission"] == b"pick up a green key"
 
 
+@pytest.mark.filterwarnings(
+    "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
+)
 def test_openx_prepared_bytes_instructions_load(tmp_path):
     """A prepared OpenX dataset whose instructions are bytes loads from its cache.
 
@@ -1567,17 +1568,13 @@ def test_openx_prepared_bytes_instructions_load(tmp_path):
     data.memmap(path)
     assert (path / "language_instruction" / "pickle.pkl").exists()
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "error", message=".*pickled non-tensor", category=FutureWarning
-        )
-        dataset = OpenXExperienceReplay(
-            "bytes-instructions",
-            batch_size=2,
-            root=tmp_path,
-            download=False,
-            streaming=False,
-        )
+    dataset = OpenXExperienceReplay(
+        "bytes-instructions",
+        batch_size=2,
+        root=tmp_path,
+        download=False,
+        streaming=False,
+    )
     assert dataset[0]["language_instruction"] == b"pick up the cup"
     assert dataset[1]["language_instruction"] == b"put it down"
 
