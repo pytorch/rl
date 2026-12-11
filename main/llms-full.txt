@@ -26067,14 +26067,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -27859,9 +27860,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -28087,8 +28091,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -39848,14 +39854,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -41616,9 +41623,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -41844,8 +41854,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -43741,14 +43753,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 *property*frames*: [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)*
@@ -45665,9 +45678,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -45893,8 +45909,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -57921,14 +57939,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -59713,9 +59732,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -59941,8 +59963,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -60809,14 +60833,15 @@ extend(*history: History*, ***, *inplace: bool = True*, *dim: int = 0*) → Hist
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -62657,9 +62682,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -62885,8 +62913,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -68672,7 +68702,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -70305,6 +70336,36 @@ Examples
 torch.Size([6])
 ```
 
+*property*chunk*: [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor) | None*
+
+Splits the tensordict into `chunks` pieces along a batch dimension, as [`torch.chunk()`](https://docs.pytorch.org/docs/stable/generated/torch.chunk.html#torch.chunk) does.
+
+Each piece has `ceil(batch_size[dim] / chunks)` elements, except the
+last one, which can be smaller. So there can be fewer than `chunks`
+pieces. The pieces hold views of the original tensors.
+
+Parameters:
+
+- **chunks** (*int*) - the number of pieces.
+- **dim** (*int**,**optional*) - the batch dimension to split. Defaults to
+`0`.
+
+Returns:
+
+A tuple of tensordicts.
+
+Examples
+
+```
+>>> import torch
+>>> from tensordict import TensorDict
+>>> td = TensorDict(x=torch.arange(5), batch_size=[5])
+>>> [t["x"] for t in td.chunk(2)]
+[tensor([0, 1, 2]), tensor([3, 4])]
+>>> [t["x"] for t in td.chunk(4)]
+[tensor([0, 1]), tensor([2, 3]), tensor([4])]
+```
+
 *property*device*: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device)*
 
 The device of the tensorclass, or `None` if its leaves may be on different devices.
@@ -70316,7 +70377,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -71938,7 +72000,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -73565,7 +73628,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -120308,14 +120372,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -122100,9 +122165,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -122328,8 +122396,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -177409,14 +177479,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -179201,9 +179272,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -179429,8 +179503,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -224260,7 +224336,8 @@ torch.Size([6])
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -226140,7 +226217,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -230137,7 +230215,8 @@ Close the gripper while keeping the current arm state.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -231938,7 +232017,8 @@ torch.Size([6])
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -234131,7 +234211,8 @@ torch.Size([6])
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -248141,14 +248222,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -249933,9 +250015,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -250161,8 +250246,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -254071,14 +254158,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -255863,9 +255951,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -256091,8 +256182,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -256690,14 +256783,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -258482,9 +258576,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -258710,8 +258807,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -261074,14 +261173,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -262866,9 +262966,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -263094,8 +263197,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -263727,14 +263832,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -265519,9 +265625,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -265747,8 +265856,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -282295,14 +282406,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -284087,9 +284199,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -284315,8 +284430,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -286569,14 +286686,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -288361,9 +288479,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -288589,8 +288710,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -291010,14 +291133,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -292802,9 +292926,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -293030,8 +293157,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -295378,14 +295507,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -297170,9 +297300,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -297398,8 +297531,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -299697,14 +299832,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -301489,9 +301625,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -301717,8 +301856,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -302302,14 +302443,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -304094,9 +304236,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -304322,8 +304467,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -310064,14 +310211,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -311856,9 +312004,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -312084,8 +312235,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -314469,14 +314622,15 @@ extend(*tensordict: list[TensorDictBase] | TensorDictBase*) → None
 
 Appends tensordicts to the lazy stack that the instance holds.
 
-Deprecated since version 0.15: Build a new instance with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or
-[`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Build a new instance
+with [`tensordict.lazy_stack()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.lazy_stack.html#tensordict.lazy_stack) or [`torch.cat()`](https://docs.pytorch.org/docs/stable/generated/torch.cat.html#torch.cat) instead.
 
 *classmethod*fields() → tuple[dataclasses.Field, ...]
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
@@ -316261,9 +316415,12 @@ Raises:
 
 Note
 
-For an archive, the result is `load_memmap(prefix)`: its leaves
-are views into one copy-on-write mapping of the file, so in-place
-writes do not reach the file, and it is not locked. Archives are
+For an archive, the result is `load_memmap(prefix)`, wrapped
+in the class of a [`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict) (and of its
+nested `TypedTensorDict` and `TensorDict` fields, as for a
+directory): its leaves are views into one
+copy-on-write mapping of the file, so in-place writes do not
+reach the file, and it is not locked. Archives are
 written in one pass, so `num_threads` does not speed them up. An
 existing archive is replaced by a new file: a symlink is followed,
 but other hard links keep the old content.
@@ -316489,8 +316646,10 @@ legacy layout: do not use it with keys you do not trust.
 `None` is the same as `True`. Defaults to `True`.
 - **archive** (*bool**,**optional*) - if `True`, `prefix` is a file, and a
 zero-filled archive is created there and loaded back with
-`load_memmap(prefix, mode="r+")`, so that in-place writes into
-the result reach the archive. Nested tensors are not supported.
+`load_memmap(prefix, mode="r+")` (wrapped in the class of a
+[`TypedTensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TypedTensorDict.html#tensordict.TypedTensorDict), as for a directory), so
+that in-place writes into the result reach the archive. Nested
+tensors are not supported.
 Defaults to `None`, which creates an archive if `prefix`
 ends with `".tdz"`.
 
@@ -337806,7 +337965,7 @@ loss.set_keys(
 
 # Computation times
 
-**07:08.578** total execution time for 32 files **from all galleries**:
+**07:07.397** total execution time for 32 files **from all galleries**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
@@ -337816,7 +337975,7 @@ loss.set_keys(
 | [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`reference/generated/tutorials/multiagent_ppo.py`) | 00:30.542 | 0.0 |
 | [Exporting TorchRL modules](tutorials/export.html#sphx-glr-tutorials-export-py) (`reference/generated/tutorials/export.py`) | 00:30.204 | 0.0 |
 | [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](tutorials/multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`reference/generated/tutorials/multiagent_competitive_ddpg.py`) | 00:29.621 | 0.0 |
-| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:29.186 | 0.0 |
+| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:28.005 | 0.0 |
 | [TorchRL objectives: Coding a DDPG loss](tutorials/coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`reference/generated/tutorials/coding_ddpg.py`) | 00:27.185 | 0.0 |
 | [TorchRL envs](tutorials/torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`reference/generated/tutorials/torchrl_envs.py`) | 00:26.818 | 0.0 |
 | [Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`reference/generated/tutorials/coding_ppo.py`) | 00:25.484 | 0.0 |
@@ -345661,7 +345820,7 @@ from heuristic_gait import MicroDuckGaitActor # noqa: E402
 ```
 
 ```
-/__w/_temp/lerobot-gallery-BJZayA/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
+/__w/_temp/lerobot-gallery-r8DZdN/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
  warnings.warn(
 ```
 
@@ -345749,13 +345908,13 @@ Video(filename=str(quick_video_paths[0]), embed=True, width=QUICK_WIDTH)
 ```
 
 ```
-2026-12-11 01:06:36,311 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
-/__w/_temp/lerobot-gallery-BJZayA/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+2026-12-11 06:12:23,489 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
+/__w/_temp/lerobot-gallery-r8DZdN/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
-2026-12-11 01:06:39,624 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
+2026-12-11 06:12:26,608 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 2544.95 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 2518.43 examples/s]
 ```
 
  Your browser does not support the video tag.
@@ -345875,7 +346034,7 @@ first_batch = next(collector_iterator)
 ```
 
 ```
-/__w/_temp/lerobot-gallery-BJZayA/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+/__w/_temp/lerobot-gallery-r8DZdN/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
 ```
 
@@ -345944,7 +346103,7 @@ frames = replay[:]
 ```
 
 ```
-2026-12-11 01:06:45,341 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
+2026-12-11 06:12:32,016 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
 ```
 
 During off-policy training, we would sample batches like this one to update a
@@ -346138,13 +346297,13 @@ assert loaded.num_frames == len(replay)
 
 ```
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 73%|███████▎ | 183/250 [00:00<00:00, 1808.18 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1713.60 examples/s]
+Map: 75%|███████▌ | 188/250 [00:00<00:00, 1856.59 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1803.94 examples/s]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 76%|███████▋ | 191/250 [00:00<00:00, 1889.54 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1822.27 examples/s]
-2026-12-11 01:07:01,908 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-7z3k9ilw/dataset [END]
+Map: 76%|███████▌ | 190/250 [00:00<00:00, 1875.97 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1812.10 examples/s]
+2026-12-11 06:12:48,092 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-aczc2uid/dataset [END]
 ```
 
 ## Loading the data back into TorchRL
@@ -346279,7 +346438,7 @@ sampling from LeRobot datasets in TorchRL.
 - [LeRobot dataset v3](https://huggingface.co/docs/lerobot/lerobot-dataset-v3)
 and [visualization tools](https://huggingface.co/docs/lerobot/using_dataset_tools).
 
-**Total running time of the script:** (0 minutes 29.186 seconds)
+**Total running time of the script:** (0 minutes 28.005 seconds)
 
 [`Download Jupyter notebook: lerobot_export.ipynb`](../_downloads/61d38028156aeff4fa28fed78de648c2/lerobot_export.ipynb)
 
@@ -354920,7 +355079,7 @@ separate from policy observations. For API details, see
 
 # Computation times
 
-**07:08.578** total execution time for 32 files **from tutorials**:
+**07:07.397** total execution time for 32 files **from tutorials**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
@@ -354930,7 +355089,7 @@ separate from policy observations. For API details, see
 | [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`multiagent_ppo.py`) | 00:30.542 | 0.0 |
 | [Exporting TorchRL modules](export.html#sphx-glr-tutorials-export-py) (`export.py`) | 00:30.204 | 0.0 |
 | [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`multiagent_competitive_ddpg.py`) | 00:29.621 | 0.0 |
-| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:29.186 | 0.0 |
+| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:28.005 | 0.0 |
 | [TorchRL objectives: Coding a DDPG loss](coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`coding_ddpg.py`) | 00:27.185 | 0.0 |
 | [TorchRL envs](torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`torchrl_envs.py`) | 00:26.818 | 0.0 |
 | [Reinforcement Learning (PPO) with TorchRL Tutorial](coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`coding_ppo.py`) | 00:25.484 | 0.0 |

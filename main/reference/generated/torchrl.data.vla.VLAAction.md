@@ -55,6 +55,36 @@ Examples
 torch.Size([6])
 ```
 
+*property*chunk*: [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor) | None*
+
+Splits the tensordict into `chunks` pieces along a batch dimension, as [`torch.chunk()`](https://docs.pytorch.org/docs/stable/generated/torch.chunk.html#torch.chunk) does.
+
+Each piece has `ceil(batch_size[dim] / chunks)` elements, except the
+last one, which can be smaller. So there can be fewer than `chunks`
+pieces. The pieces hold views of the original tensors.
+
+Parameters:
+
+- **chunks** (*int*) - the number of pieces.
+- **dim** (*int**,**optional*) - the batch dimension to split. Defaults to
+`0`.
+
+Returns:
+
+A tuple of tensordicts.
+
+Examples
+
+```
+>>> import torch
+>>> from tensordict import TensorDict
+>>> td = TensorDict(x=torch.arange(5), batch_size=[5])
+>>> [t["x"] for t in td.chunk(2)]
+[tensor([0, 1, 2]), tensor([3, 4])]
+>>> [t["x"] for t in td.chunk(4)]
+[tensor([0, 1]), tensor([2, 3]), tensor([4])]
+```
+
 *property*device*: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device)*
 
 The device of the tensorclass, or `None` if its leaves may be on different devices.
@@ -66,7 +96,8 @@ tensorclass to another device.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)

@@ -58,7 +58,8 @@ Close the gripper while keeping the current arm state.
 
 Returns the fields of the tensorclass.
 
-Deprecated since version 0.15: Use `dataclasses.fields(cls)` instead. It returns the same tuple of
+Deprecated since version 0.15: This method will be removed in TensorDict 0.17. Use
+`dataclasses.fields(cls)` instead. It returns the same tuple of
 `dataclasses.Field` objects.
 
 from_any(***, *auto_batch_size: bool = False*, *batch_dims: int | None = None*, *device: [torch.device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | None = None*, *batch_size: [torch.Size](https://docs.pytorch.org/docs/stable/size.html#torch.Size) | None = None*)
