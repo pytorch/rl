@@ -69,7 +69,8 @@ class TestCompile:
                     max_steps=horizons, batch_size=[2], device=device
                 ),
                 TensorDictModule(torch.ones_like, ["observation"], ["action"]),
-                device=device,
+                # Only the environment specifies placement for compiled collection.
+                device=device if options is False else None,
                 frames_per_batch=10,
                 total_frames=40,
                 compile_rollout=options,
@@ -84,13 +85,16 @@ class TestCompile:
             for reference, batch in zip(expected, actual, strict=True):
                 assert_allclose_td(reference, batch)
                 assert batch.names == reference.names
+                assert (
+                    batch["collector", "traj_ids"].device
+                    == batch["next", "done"].device
+                )
             assert actual[0]["next", "observation"][1, -1].item() == 5
             assert actual[1]["observation"][1, 0].item() == 0
             assert actual[1]["collector", "traj_ids"][:, 0].tolist() == [3, 4]
-            assert (
-                compiled.state_dict()["traj_pool"]["traj_id"]
-                == eager.state_dict()["traj_pool"]["traj_id"]
-            )
+            counter = compiled.state_dict()["traj_pool"]["traj_id"]
+            assert counter.device == horizons.device
+            assert counter.item() == eager.state_dict()["traj_pool"]["traj_id"].item()
         finally:
             eager.shutdown()
             compiled.shutdown()

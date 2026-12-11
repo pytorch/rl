@@ -543,11 +543,10 @@ def _make_meta_params(param):
 class _TrajectoryPool:
     def __init__(self, ctx=None, lock: bool = False, *, device=None):
         self.ctx = ctx
-        # Shared counters live in host memory. A compiled direct collector
-        # keeps its private counter alongside the done masks instead.
+        # Multiprocessing workers share a host-memory counter.
         self._traj_id = torch.zeros(
             (),
-            device=device or "cpu",
+            device="cpu" if ctx is not None else device,
             dtype=torch.int if device is None else torch.int64,
         )
         # Only use shared memory when multiprocessing context is provided
@@ -574,7 +573,7 @@ class _TrajectoryPool:
     def state_dict(self) -> dict[str, torch.Tensor]:
         """Return the next trajectory identifier without exposing shared storage."""
         with self.lock:
-            return {"traj_id": self._traj_id.to(device="cpu", copy=True)}
+            return {"traj_id": self._traj_id.clone()}
 
     def load_state_dict(self, state_dict: dict[str, torch.Tensor]) -> None:
         """Restore the next trajectory identifier in-place."""

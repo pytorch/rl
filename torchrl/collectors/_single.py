@@ -529,19 +529,10 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         trust_policy (bool, optional): if ``True``, a non-TensorDictModule policy will be trusted to be
             assumed to be compatible with the collector. This defaults to ``True`` for CudaGraphModules
             and ``False`` otherwise.
-        compile_rollout (bool or dict[str, Any], optional): Compile policy inference,
-            environment stepping, resets and trajectory assembly together in short
-            chunks. Defaults to ``False``. A dictionary (including an empty one)
-            enables compilation and forwards its entries to :func:`torch.compile`,
-            except ``chunk_size`` (positive int, default 4), the maximum number
-            of consecutive steps per environment in a compiled call, and
-            ``warmup`` (int, default 1), the number of initial eager chunks.
-            Warmup transitions are collected normally. Use ``{"fullgraph": True}``
-            to diagnose graph breaks or ``{"mode": "reduce-overhead"}`` to request
-            CUDA graph replay on eligible workloads. Requires a direct collector
-            with fixed environment specs and colocated policy, environment and
-            storage. Incompatible with policy-only compilation, per-step replay
-            writes and a configured ``interruptor``.
+        compile_rollout (bool or dict[str, Any], optional): Compile the direct collector's
+            policy, env step, resets and trajectory assembly. Defaults to ``False``.
+            A dict sets ``chunk_size`` (steps per env, default 4), ``warmup`` (eager chunks,
+            default 1), and keyword arguments to :func:`torch.compile`.
         compile_policy (bool or Dict[str, Any], optional): if ``True``, the policy will be compiled
             using :func:`~torch.compile` default behaviour. If a dictionary of kwargs is passed, it
             will be used to compile the policy.
@@ -920,12 +911,10 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 raise ValueError(
                     "compile_rollout requires colocated policy, environment and storage."
                 )
-            if track_traj_ids:
-                if self._traj_pool_val is not None:
-                    raise ValueError(
-                        "compile_rollout requires a collector-local trajectory ID pool."
-                    )
-                self._traj_pool_val = _TrajectoryPool(device=next(iter(devices), "cpu"))
+            if track_traj_ids and self._traj_pool_val is not None:
+                raise ValueError(
+                    "compile_rollout requires a collector-local trajectory ID pool."
+                )
             compile_kwargs = {} if compile_rollout is True else dict(compile_rollout)
             chunk_size = compile_kwargs.pop("chunk_size", 4)
             if (
@@ -1474,13 +1463,16 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         # The carrier holds rollout state across iterations and calls.
         with torch.no_grad():
             self._carrier = self.env.reset()
-        if self.policy_device != self.env_device or self.env_device is None:
-            self._carrier_has_no_device = True
+        self._carrier_has_no_device = self.env_device is None or (
+            self._compiled_rollout is None and self.policy_device != self.env_device
+        )
+        if self._carrier_has_no_device:
             self._carrier.clear_device_()
-        else:
-            self._carrier_has_no_device = False
 
         if self.track_traj_ids:
+            if self._compiled_rollout is not None:
+                done = self._carrier.get(self.env.done_keys[0])
+                self._traj_pool_val = _TrajectoryPool(device=done.device)
             traj_ids = self._traj_pool.get_traj_and_increment(
                 self.n_env, device=self.storing_device
             ).view(self.env.batch_size)
@@ -1716,10 +1708,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 # _final_rollout which will be collected during rollout
                 self._final_rollout.set(
                     ("collector", "traj_ids"),
-                    torch.zeros(
-                        *self._final_rollout.batch_size,
-                        dtype=torch.int64,
-                        device=self.storing_device,
+                    self._carrier["collector", "traj_ids"].new_zeros(
+                        self._final_rollout.batch_size
                     ),
                 )
             self._final_rollout.refine_names(..., "time")
