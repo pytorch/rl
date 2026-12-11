@@ -350,6 +350,14 @@ commands = {
   logger.mode=offline \
   logger.backend=
 """,
+    "amp": """python sota-implementations/amp/amp.py \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  loss.mini_batch_size=8 \
+  loss.ppo_epochs=1 \
+  logger.mode=offline \
+  logger.backend=
+""",
     "gail": """python sota-implementations/gail/gail.py \
   ppo.collector.total_frames=48 \
   replay_buffer.batch_size=16 \
@@ -513,6 +521,7 @@ commands = {
 }
 
 _OFFLINE_DATASETS = {
+    "amp": "halfcheetah-expert-v2",
     "gail": "halfcheetah-expert-v2",
     "td3_bc": "halfcheetah-medium-v2",
 }
