@@ -2202,6 +2202,18 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
         torch.testing.assert_close(data["next", "reward"].squeeze(-1), -expected)
 
 
+def test_openx_offline_reopen_interrupted_refresh(tmp_path):
+    # On disk just after the old cache was moved aside and before its replacement
+    # was published. There is no source available to an offline reader.
+    previous = tmp_path / ".fixture.incomplete" / "previous"
+    observations = torch.tensor([[7], [8]])
+    TensorDict({"observation": {"state": observations}}, [2]).memmap(previous)
+    dataset = OpenXExperienceReplay(
+        "fixture", root=tmp_path, streaming=False, download=False
+    )
+    torch.testing.assert_close(dataset[:]["observation", "state"], observations)
+
+
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
 def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
     steps = [

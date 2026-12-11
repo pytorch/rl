@@ -4,6 +4,7 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -140,9 +142,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 as in these cases, views of sub-episodes will be returned in both
                 cases.
 
-        download (bool or str, optional): Whether the dataset should be downloaded if
-            not found. Defaults to ``True``. Download can also be passed as "force",
-            in which case the downloaded data will be overwritten.
+        download (bool or str, optional): Download a missing cache with ``True``, or
+            rebuild it with ``"force"``. A rebuild replaces the cache after preprocessing
+            completes. Defaults to ``None``, which downloads when ``streaming=False``
+            and streams when both options are omitted.
         sampler (Sampler, optional): the sampler to be used. If none is provided
             a default RandomSampler() will be used.
         writer (Writer, optional): the writer to be used. If none is provided
@@ -349,12 +352,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 root = _get_root_dir("openx")
                 os.makedirs(root, exist_ok=True)
             self.root = Path(root)
-            if self.download == "force" or (
-                self.download and not self._is_downloaded()
-            ):
-                storage = self._download_and_preproc()
-            else:
-                storage = TensorStorage(TensorDict.load_memmap(self.root / dataset_id))
+            storage = self._open_storage()
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
                     raise ValueError(
@@ -470,11 +468,31 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
     def _is_downloaded(self):
         return os.path.exists(self.data_path_root)
 
-    def _download_and_preproc(self):
+    def _open_storage(self) -> TensorStorage:
         target = self.data_path_root
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(target.with_name(f".{target.name}.lock")):
-            staging = target.with_name(f".{target.name}.incomplete")
+        staging = target.with_name(f".{target.name}.incomplete")
+        if self.download:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.parent.is_dir():
+            raise FileNotFoundError(f"OpenX cache does not exist at {target}")
+
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(FileLock(target.with_name(f".{target.name}.lock")))
+            except OSError as error:
+                if (
+                    error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
+                    or self.download == "force"
+                    or (self.download and not target.exists())
+                ):
+                    raise
+                # A prebuilt cache can live on a read-only mount.
+                before = target.stat()
+                data = TensorDict.load_memmap(target)
+                if not os.path.samestat(before, target.stat()):
+                    raise RuntimeError(f"OpenX cache changed while opening {target}.")
+                return TensorStorage(data)
+
             previous = staging / "previous"
             # Recover a forced rebuild interrupted between the two directory renames.
             if previous.exists() and not target.exists():
@@ -482,7 +500,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             if staging.exists():
                 shutil.rmtree(staging)
             # Another constructor may have finished the download while we waited.
-            if self.download != "force" and self._is_downloaded():
+            if not self.download or (self.download != "force" and target.exists()):
                 return TensorStorage(TensorDict.load_memmap(target))
 
             staging.mkdir()
@@ -554,10 +572,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
                 else:
                     pbar = dataset
-                idx0 = 0
-                idx1 = 0
-                episode = 0
-                for data in pbar:
+                written = 0
+                for episode, data in enumerate(pbar):
                     current_ep = torch.stack(
                         [
                             _make_tensordict_image_conv(step)
@@ -565,15 +581,14 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                         ]
                     ).contiguous()
                     _format_data(current_ep, episode)
-                    episode += 1
-                    idx1 += len(current_ep)
-                    td_data[idx0:idx1] = current_ep
-                    idx0 = idx1
+                    stop = written + len(current_ep)
+                    td_data[written:stop] = current_ep
+                    written = stop
                     if _has_tqdm:
                         pbar.update(current_ep.shape[0])
-                if idx1 != total_frames:
+                if written != total_frames:
                     raise RuntimeError(
-                        f"Expected {total_frames} frames in {self.dataset_id}, but wrote {idx1}."
+                        f"Expected {total_frames} frames in {self.dataset_id}, but wrote {written}."
                     )
             finally:
                 # Release the mappings before the staging directory is moved or removed.
