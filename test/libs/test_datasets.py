@@ -9,11 +9,13 @@ import doctest
 import importlib.util
 import os
 import shutil
+import sys
 import time
 from contextlib import nullcontext
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -2126,6 +2128,37 @@ class TestOpenX:
         assert "state" in sample.keys()
         assert ("next", "state") in sample.keys(True)
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
+
+
+@pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
+def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
+    steps = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [0.0],
+            "reward": 0.0,
+            "is_first": i == 0,
+            "is_last": i == 4,
+            "is_terminal": False,
+        }
+        for i in range(5)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    dataset = OpenXExperienceReplay(
+        "fake_id", streaming=True, shuffle=False, slice_len=slice_len
+    )
+    torch.manual_seed(0)
+    starts = {
+        int(next(iter(dataset))["observation", "state"][0, 0]) for _ in range(100)
+    }
+    assert starts == expected_starts
 
 
 @pytest.mark.skipif(not _has_sklearn, reason="Scikit-learn not found")
