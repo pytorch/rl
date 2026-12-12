@@ -4,6 +4,7 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import json
@@ -11,13 +12,16 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
+from filelock import FileLock
 from tensordict import make_tensordict, NonTensorData, pad, TensorDict
 from tensordict.utils import _is_non_tensor
 
+from torchrl._utils import logger as torchrl_logger
 from torchrl.data.datasets.common import BaseDatasetExperienceReplay
 from torchrl.data.datasets.utils import _get_root_dir
 from torchrl.data.replay_buffers.replay_buffers import TensorDictReplayBuffer
@@ -31,6 +35,7 @@ from torchrl.data.replay_buffers.writers import ImmutableDatasetWriter, Writer
 
 _has_datasets = importlib.util.find_spec("datasets", None) is not None
 _has_tv = importlib.util.find_spec("torchvision", None) is not None
+_OPENX_STAGING_MARKER = ".torchrl-openx"
 
 
 class OpenXExperienceReplay(BaseDatasetExperienceReplay):
@@ -123,7 +128,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         root (Path or str, optional): The OpenX dataset root directory.
             The actual dataset memory-mapped files will be saved under
             `<root>/<dataset_id>`. If none is provided, it defaults to
-            `~/.cache/torchrl/atari`.openx`.
+            ``~/.cache/torchrl/openx``.
         streaming (bool, optional): if ``True``, the data won't be downloaded but
             read from a stream instead.
 
@@ -139,9 +144,16 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 as in these cases, views of sub-episodes will be returned in both
                 cases.
 
-        download (bool or str, optional): Whether the dataset should be downloaded if
-            not found. Defaults to ``True``. Download can also be passed as "force",
-            in which case the downloaded data will be overwritten.
+        download (bool or str, optional): Download a missing cache with ``True``, or
+            rebuild it with ``"force"``. A rebuild retains the previous cache until
+            the replacement has been reopened successfully. Use ``False`` with ``streaming=False`` to open an existing cache
+            offline. Defaults to ``None``, which downloads when ``streaming=False``
+            and streams when both options are omitted.
+        allow_pickle (bool, optional): Whether to load pickled non-tensor fields,
+            such as byte-valued language instructions. Set to ``True`` only for
+            a trusted cache. Defaults to ``None``, which permits fields written
+            by the current download and uses TensorDict's default when opening
+            an existing cache or recovering a backup.
         sampler (Sampler, optional): the sampler to be used. If none is provided
             a default RandomSampler() will be used.
         writer (Writer, optional): the writer to be used. If none is provided
@@ -307,7 +319,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         replacement: bool | None = None,
         streaming: bool | None = None,
         root: str | Path | None = None,
-        download: bool | None = None,
+        download: bool | Literal["force"] | None = None,
+        allow_pickle: bool | None = None,
         sampler: Sampler | None = None,
         writer: Writer | None = None,
         collate_fn: Callable | None = None,
@@ -348,15 +361,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 root = _get_root_dir("openx")
                 os.makedirs(root, exist_ok=True)
             self.root = Path(root)
-            if self.download == "force" or (
-                self.download and not self._is_downloaded()
-            ):
-                if download == "force" and os.path.exists(self.data_path_root):
-                    shutil.rmtree(self.data_path_root)
-
-                storage = self._download_and_preproc()
-            else:
-                storage = TensorStorage(TensorDict.load_memmap(self.root / dataset_id))
+            storage = self._open_storage(allow_pickle=allow_pickle)
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
                     raise ValueError(
@@ -472,7 +477,89 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
     def _is_downloaded(self):
         return os.path.exists(self.data_path_root)
 
-    def _download_and_preproc(self):
+    def _open_storage(self, *, allow_pickle: bool | None) -> TensorStorage:
+        target = self.data_path_root
+        staging = target.with_name(f".{target.name}.incomplete")
+        marker = staging / _OPENX_STAGING_MARKER
+        previous = staging / "previous"
+        prepared = staging / "prepared"
+        publishing = staging / "publishing"
+        if self.download:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.parent.is_dir():
+            raise FileNotFoundError(f"OpenX cache does not exist at {target}")
+
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(FileLock(target.with_name(f".{target.name}.lock")))
+                if _owns_openx_staging(staging):
+                    _recover_openx_staging(staging, target)
+            except OSError as error:
+                if (
+                    error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
+                    or self.download == "force"
+                ):
+                    raise
+                # Lock creation or restoring the backup can fail on a read-only mount.
+                cache = target
+                if _owns_openx_staging(staging):
+                    if previous.is_dir() and (
+                        publishing.exists() or not target.exists()
+                    ):
+                        cache = previous
+                    elif publishing.exists() and not prepared.exists():
+                        raise FileNotFoundError(f"No committed OpenX cache at {target}")
+                if self.download and not cache.exists():
+                    raise
+                before = cache.stat()
+                data = TensorDict.load_memmap(cache, allow_pickle=allow_pickle)
+                if not os.path.samestat(before, cache.stat()):
+                    raise RuntimeError(f"OpenX cache changed while opening {cache}.")
+                if cache == previous:
+                    return _OpenXBackupStorage(
+                        data, previous, target, before, allow_pickle
+                    )
+                return TensorStorage(data)
+
+            if not self.download or (self.download != "force" and target.exists()):
+                return TensorStorage(
+                    TensorDict.load_memmap(target, allow_pickle=allow_pickle)
+                )
+
+            if staging.exists() and (
+                staging.is_symlink() or not staging.is_dir() or any(staging.iterdir())
+            ):
+                raise FileExistsError(
+                    f"Unrecognized OpenX staging directory: {staging}"
+                )
+            staging.mkdir(exist_ok=True)
+            marker.touch(exist_ok=False)
+            try:
+                self._write_memmap(prepared)
+                # A crash before this marker is removed rolls back the swap.
+                publishing.touch()
+                if target.exists():
+                    target.rename(previous)
+                prepared.rename(target)
+                storage = TensorStorage(
+                    TensorDict.load_memmap(
+                        target, allow_pickle=allow_pickle is not False
+                    )
+                )
+                publishing.unlink()
+            except BaseException:
+                _recover_openx_staging(staging, target)
+                raise
+            try:
+                _recover_openx_staging(staging, target)
+            except OSError as error:
+                # The replacement is committed. A later writable open retries cleanup.
+                torchrl_logger.warning(
+                    "Could not clean up OpenX staging %s: %s", staging, error
+                )
+            return storage
+
+    def _write_memmap(self, destination: Path) -> None:
         if not _has_datasets:
             raise ImportError(
                 f"the `datasets` library is required for the dataset {self.dataset_id}."
@@ -520,29 +607,101 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 expand_non_tensor,
                 is_leaf=lambda x: issubclass(x, torch.Tensor) or _is_non_tensor(x),
             )
-            td_data = td_data.memmap_like(self.root / self.dataset_id)
-            if _has_tqdm:
-                pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
-            else:
-                pbar = dataset
-            idx0 = 0
-            idx1 = 0
-            episode = 0
-            for data in pbar:
-                current_ep = torch.stack(
-                    [
-                        _make_tensordict_image_conv(step)
-                        for step in data["data.pickle"]["steps"]
-                    ]
-                ).contiguous()
-                _format_data(current_ep, episode)
-                episode += 1
-                idx1 += len(current_ep)
-                td_data[idx0:idx1] = current_ep
-                idx0 = idx1
+            td_data = td_data.memmap_like(destination)
+            try:
                 if _has_tqdm:
-                    pbar.update(current_ep.shape[0])
-            return TensorStorage(td_data.lock_())
+                    pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
+                else:
+                    pbar = dataset
+                written = 0
+                for episode, data in enumerate(pbar):
+                    current_ep = torch.stack(
+                        [
+                            _make_tensordict_image_conv(step)
+                            for step in data["data.pickle"]["steps"]
+                        ]
+                    ).contiguous()
+                    _format_data(current_ep, episode)
+                    stop = written + len(current_ep)
+                    td_data[written:stop] = current_ep
+                    written = stop
+                    if _has_tqdm:
+                        pbar.update(current_ep.shape[0])
+                if written != total_frames:
+                    raise RuntimeError(
+                        f"Expected {total_frames} frames in {self.dataset_id}, but wrote {written}."
+                    )
+            finally:
+                # Release the mappings before the staging directory is moved or removed.
+                del td_data
+
+
+def _owns_openx_staging(staging: Path) -> bool:
+    marker = staging / _OPENX_STAGING_MARKER
+    return not staging.is_symlink() and not marker.is_symlink() and marker.is_file()
+
+
+def _recover_openx_staging(staging: Path, target: Path) -> None:
+    previous = staging / "previous"
+    prepared = staging / "prepared"
+    publishing = staging / "publishing"
+    if publishing.exists():
+        # An absent prepared directory means the candidate was renamed to target.
+        if not prepared.exists() and target.exists():
+            target.rename(prepared)
+        if previous.exists():
+            previous.rename(target)
+        publishing.unlink()
+    elif previous.exists() and not target.exists():
+        # Recover a swap interrupted by an older writer without a publishing marker.
+        previous.rename(target)
+    # Keep the ownership marker until all cache files are gone, even on interruption.
+    for name in ("prepared", "previous"):
+        child = staging / name
+        if child.exists():
+            shutil.rmtree(child)
+    (staging / _OPENX_STAGING_MARKER).unlink()
+    if not any(staging.iterdir()):
+        staging.rmdir()
+
+
+class _OpenXBackupStorage(TensorStorage):
+    """Reopen a read-only backup by directory identity after writable recovery."""
+
+    def __init__(self, data, previous, target, stat, allow_pickle):
+        super().__init__(data)
+        self._cache_paths = (previous.absolute(), target.absolute())
+        self._cache_stat = stat
+        self._allow_pickle = allow_pickle
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        # Individual memmap filenames become stale when the directory is restored.
+        del state["_storage"]
+        return state
+
+    def __setstate__(self, state):
+        def matches_backup(path):
+            try:
+                return os.path.samestat(state["_cache_stat"], path.stat())
+            except FileNotFoundError:
+                return False
+
+        for path in state["_cache_paths"]:
+            if not matches_backup(path):
+                continue
+            try:
+                data = TensorDict.load_memmap(path, allow_pickle=state["_allow_pickle"])
+            except (OSError, RuntimeError):
+                # Recovery can move the directory between opening two tensors.
+                if matches_backup(path):
+                    raise
+                continue
+            if matches_backup(path):
+                state["_storage"] = data
+                super().__setstate__(state)
+                return
+        raise FileNotFoundError("The original OpenX backup is no longer available.")
 
 
 class _StreamingStorage(Storage):
