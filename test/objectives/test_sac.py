@@ -3226,6 +3226,55 @@ class TestCrossQ(LossModuleTestBase):
                     continue
                 assert loss[key].shape == torch.Size([])
 
+    def test_crossq_target_action_keeps_actor_batch_norm_stats(self):
+        """The target action reads the actor's running batch-norm statistics.
+
+        Computing the critic loss must leave them untouched: only the actor's own
+        update moves them.
+        """
+        torch.manual_seed(self.seed)
+        obs_dim, action_dim = 3, 4
+        action_spec = Bounded(
+            -torch.ones(action_dim), torch.ones(action_dim), (action_dim,)
+        )
+        net = nn.Sequential(
+            nn.Linear(obs_dim, 8),
+            nn.BatchNorm1d(8),
+            nn.ReLU(),
+            nn.Linear(8, 2 * action_dim),
+            NormalParamExtractor(),
+        )
+        actor = ProbabilisticActor(
+            module=TensorDictModule(
+                net, in_keys=["observation"], out_keys=["loc", "scale"]
+            ),
+            in_keys=["loc", "scale"],
+            spec=action_spec,
+            distribution_class=TanhNormal,
+        )
+        loss_fn = CrossQLoss(
+            actor_network=actor,
+            qvalue_network=self._create_mock_qvalue(),
+            loss_function="l2",
+        )
+        loss_fn.make_value_estimator()
+        td = self._create_mock_data_crossq()
+        before = loss_fn.actor_network_params.clone()
+
+        loss_fn.qvalue_loss(td)
+
+        stats = [
+            key
+            for key in before.keys(True, True)
+            if key[-1] in ("running_mean", "running_var", "num_batches_tracked")
+        ]
+        assert len(stats) == 3
+        for key in stats:
+            torch.testing.assert_close(
+                loss_fn.actor_network_params.get(key), before.get(key)
+            )
+        assert loss_fn.actor_network.training
+
     def test_crossq_priority_weights(self):
         torch.manual_seed(self.seed)
         td = self._create_mock_data_crossq(batch=8)
