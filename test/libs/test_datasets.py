@@ -1954,6 +1954,11 @@ class TestAtariDQN:
         assert len(dataset) == 100
 
 
+@pytest.fixture(scope="class")
+def openx_cache_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("openx")
+
+
 @pytest.mark.slow
 class TestOpenX:
     @pytest.mark.parametrize(
@@ -1974,7 +1979,15 @@ class TestOpenX:
         ],
     )
     def test_openx(
-        self, download, shuffle, replacement, padding, batch_size, num_slices, slice_len
+        self,
+        openx_cache_root,
+        download,
+        shuffle,
+        replacement,
+        padding,
+        batch_size,
+        num_slices,
+        slice_len,
     ):
         torch.manual_seed(0)
         np.random.seed(0)
@@ -1995,6 +2008,8 @@ class TestOpenX:
             dataset = OpenXExperienceReplay(
                 "cmu_stretch",
                 download=download,
+                root=openx_cache_root,
+                allow_pickle=True,
                 streaming=streaming,
                 batch_size=batch_size,
                 shuffle=shuffle,
@@ -2068,10 +2083,12 @@ class TestOpenX:
         elif num_slices is not None:
             assert sample.get(("next", "done")).sum() == num_slices
 
-    def test_openx_preproc(self, tmpdir):
+    def test_openx_preproc(self, tmpdir, openx_cache_root):
         dataset = OpenXExperienceReplay(
             "cmu_stretch",
             download=True,
+            root=openx_cache_root,
+            allow_pickle=True,
             streaming=False,
             batch_size=64,
             shuffle=True,
@@ -2133,7 +2150,12 @@ class TestOpenX:
 
 @pytest.mark.parametrize(
     "download,failure",
-    [(True, "exception"), (True, "short_read"), ("force", "exception")],
+    [
+        (True, "exception"),
+        (True, "short_read"),
+        ("force", "exception"),
+        ("force", "pickle"),
+    ],
 )
 def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failure):
     def episode(values):
@@ -2168,7 +2190,11 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
                 return
             yield episodes[1]
 
-    sources = [InterruptedDownload(), episodes]
+    if failure == "pickle":
+        for data in episodes:
+            for step in data["data.pickle"]["steps"]:
+                step["language_instruction"] = b"reach"
+    sources = [episodes if failure == "pickle" else InterruptedDownload(), episodes]
     if download == "force":
         sources.insert(0, [episode([3, 4])])
     sources = iter(sources)
@@ -2179,9 +2205,13 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
     )
     monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
 
-    def open_dataset(download):
+    def open_dataset(download, *, allow_pickle=None):
         return OpenXExperienceReplay(
-            "test", root=tmp_path, streaming=False, download=download
+            "test",
+            root=tmp_path,
+            streaming=False,
+            download=download,
+            allow_pickle=allow_pickle,
         )
 
     if download == "force":
@@ -2189,6 +2219,9 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
     if failure == "exception":
         with pytest.raises(OSError, match="interrupted download"):
             open_dataset(download)
+    elif failure == "pickle":
+        with pytest.raises(RuntimeError, match="Refusing to load pickled"):
+            open_dataset(download, allow_pickle=False)
     else:
         with pytest.raises(RuntimeError, match="Expected 4 frames.*wrote 2"):
             open_dataset(download)
@@ -2198,7 +2231,7 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
         assert old == [3, 4]
     expected = torch.tensor([7, 8, 21, 22])
     for mode in (download, False):
-        data = open_dataset(mode)[:]
+        data = open_dataset(mode, allow_pickle=True)[:]
         torch.testing.assert_close(data["observation", "state"].squeeze(-1), expected)
         torch.testing.assert_close(data["next", "reward"].squeeze(-1), -expected)
 
@@ -2211,10 +2244,18 @@ def test_openx_offline_reopen_interrupted_refresh(
     staging = tmp_path / ".fixture.incomplete"
     previous = staging / "previous"
     observations = torch.tensor([[7], [8]])
-    TensorDict({"observation": {"state": observations}}, [2]).memmap(previous)
-    TensorDict({"observation": {"state": -observations}}, [2]).memmap(
-        staging / "prepared"
-    )
+    instructions = [b"reach", b"grasp"]
+    for path, states, labels in (
+        (previous, observations, instructions),
+        (staging / "prepared", -observations, instructions[::-1]),
+    ):
+        TensorDict(
+            {
+                "observation": {"state": states},
+                "instruction": NonTensorStack.from_list(labels),
+            },
+            [2],
+        ).memmap(path)
     (staging / ".torchrl-openx").touch()
     target = tmp_path / "fixture"
     if published:
@@ -2225,8 +2266,19 @@ def test_openx_offline_reopen_interrupted_refresh(
             raise OSError(errno.EROFS, "read-only filesystem")
 
         monkeypatch.setattr("torchrl.data.datasets.openx.FileLock.acquire", deny_lock)
+    with pytest.raises(RuntimeError, match="Refusing to load pickled"):
+        OpenXExperienceReplay(
+            "fixture",
+            root=tmp_path,
+            streaming=False,
+            download=False,
+            allow_pickle=False,
+        )
     dataset = OpenXExperienceReplay(
-        "fixture", root=tmp_path, streaming=False, download=False
+        "fixture", root=tmp_path, streaming=False, download=False, allow_pickle=True
+    )
+    assert [step["instruction"] for step in dataset[:]] == (
+        instructions[::-1] if published else instructions
     )
     expected = -observations if published else observations
     torch.testing.assert_close(dataset[:]["observation", "state"], expected)

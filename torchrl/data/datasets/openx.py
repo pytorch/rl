@@ -127,7 +127,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         root (Path or str, optional): The OpenX dataset root directory.
             The actual dataset memory-mapped files will be saved under
             `<root>/<dataset_id>`. If none is provided, it defaults to
-            `~/.cache/torchrl/atari`.openx`.
+            ``~/.cache/torchrl/openx``.
         streaming (bool, optional): if ``True``, the data won't be downloaded but
             read from a stream instead.
 
@@ -148,6 +148,11 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             completes. Use ``False`` with ``streaming=False`` to open an existing cache
             offline. Defaults to ``None``, which downloads when ``streaming=False``
             and streams when both options are omitted.
+        allow_pickle (bool, optional): Whether to load pickled non-tensor fields,
+            such as byte-valued language instructions. Set to ``True`` only for
+            a trusted cache. Defaults to ``None``, which permits fields written
+            by the current download and uses TensorDict's default when opening
+            an existing cache or recovering a backup.
         sampler (Sampler, optional): the sampler to be used. If none is provided
             a default RandomSampler() will be used.
         writer (Writer, optional): the writer to be used. If none is provided
@@ -314,6 +319,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         streaming: bool | None = None,
         root: str | Path | None = None,
         download: bool | Literal["force"] | None = None,
+        allow_pickle: bool | None = None,
         sampler: Sampler | None = None,
         writer: Writer | None = None,
         collate_fn: Callable | None = None,
@@ -354,7 +360,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 root = _get_root_dir("openx")
                 os.makedirs(root, exist_ok=True)
             self.root = Path(root)
-            storage = self._open_storage()
+            storage = self._open_storage(allow_pickle=allow_pickle)
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
                     raise ValueError(
@@ -470,7 +476,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
     def _is_downloaded(self):
         return os.path.exists(self.data_path_root)
 
-    def _open_storage(self) -> TensorStorage:
+    def _open_storage(self, *, allow_pickle: bool | None) -> TensorStorage:
         target = self.data_path_root
         staging = target.with_name(f".{target.name}.incomplete")
         marker = staging / _OPENX_STAGING_MARKER
@@ -502,13 +508,15 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 if self.download and not cache.exists():
                     raise
                 before = cache.stat()
-                data = TensorDict.load_memmap(cache)
+                data = TensorDict.load_memmap(cache, allow_pickle=allow_pickle)
                 if not os.path.samestat(before, cache.stat()):
                     raise RuntimeError(f"OpenX cache changed while opening {cache}.")
                 return TensorStorage(data)
 
             if not self.download or (self.download != "force" and target.exists()):
-                return TensorStorage(TensorDict.load_memmap(target))
+                return TensorStorage(
+                    TensorDict.load_memmap(target, allow_pickle=allow_pickle)
+                )
 
             if _owns_openx_staging(staging):
                 _clear_openx_staging(staging)
@@ -522,6 +530,9 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             marker.touch(exist_ok=False)
             try:
                 self._write_memmap(prepared)
+                if allow_pickle is False:
+                    # Check the opt-out before replacing a usable cache.
+                    TensorDict.load_memmap(prepared, allow_pickle=False)
                 if target.exists():
                     target.rename(previous)
                 prepared.rename(target)
@@ -530,8 +541,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     previous.rename(target)
                 _clear_openx_staging(staging)
 
-            # Reopen the files at their published paths, including non-tensor fields.
-            return TensorStorage(TensorDict.load_memmap(target, allow_pickle=True))
+            # Reopen at the published path so non-tensor fields resolve there.
+            return TensorStorage(
+                TensorDict.load_memmap(target, allow_pickle=allow_pickle is not False)
+            )
 
     def _write_memmap(self, destination: Path) -> None:
         if not _has_datasets:
