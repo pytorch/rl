@@ -798,12 +798,16 @@ def test_rollout_kl_scheduler_uses_sequence_kl():
     )
     generated = torch.ones(batch_size, prompt_length + max_new_tokens, dtype=torch.long)
     log_probs = torch.zeros(batch_size, max_new_tokens, 1)
-    # Per-token KLs of 2 and 3 nats: the sequence KLs are 8 and 12, above the target.
     log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
     rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
     rollout.step_scheduler()
-    assert rollout.kl_coef == pytest.approx(0.1 * (1 + 0.2 * batch_size / 100))
+    expected = 0.1 * (1 + 0.2 * 2 * batch_size / 100)
+    assert rollout.kl_coef == pytest.approx(expected)
     assert controller.coef == pytest.approx(rollout.kl_coef)
+    rollout.step_scheduler()
+    assert rollout.kl_coef == pytest.approx(expected)
+    assert controller.coef == pytest.approx(expected)
 
 
 if __name__ == "__main__":

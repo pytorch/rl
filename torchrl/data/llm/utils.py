@@ -119,6 +119,8 @@ class AdaptiveKLController(KLControllerBase):
                 f"accordingly. "
             )
         n_steps = len(kl_values)
+        if n_steps == 0:
+            return self.coef
         kl_value = torch.as_tensor(kl_values, dtype=torch.float64).mean().item()
         proportional_error = np.clip(kl_value / self.target - 1, -0.2, 0.2)  # ϵₜ
         mult = 1 + proportional_error * n_steps / self.horizon
