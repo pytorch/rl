@@ -171,9 +171,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         allow_pickle (bool, optional): whether a dataset that is not streamed
             may be loaded from a cache that holds pickled entries, such as
             instructions stored as bytes. ``True`` trusts the files under
-            ``root``. Pass ``False`` when ``root`` points to a cache that you
-            do not trust: the load then raises instead of unpickling.
-            Defaults to ``True``.
+            ``root``, and ``False`` makes the load raise instead of
+            unpickling. ``None`` keeps the default of
+            :meth:`~tensordict.TensorDict.load_memmap`, which refuses pickled
+            entries from tensordict 0.16 on. Defaults to ``None``.
 
     Examples:
         >>> from torchrl.data.datasets import OpenXExperienceReplay
@@ -322,7 +323,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         transform: torchrl.envs.Transform | None = None,  # noqa-F821
         split_trajs: bool = False,
         strict_length: bool = True,
-        allow_pickle: bool = True,
+        allow_pickle: bool | None = None,
     ):
         if download is None and streaming is None:
             download = False

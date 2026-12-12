@@ -1509,11 +1509,10 @@ def test_preallocate_nontensor_fields_does_not_alias_next_mission():
 )
 @pytest.mark.parametrize("split_trajs", [False, True])
 def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
-    """A prepared Minari dataset whose missions are bytes loads from its cache.
+    """A prepared Minari dataset whose missions are bytes loads with allow_pickle=True.
 
-    The bytes missions are pickled into the memmap, and tensordict warns
-    about loading them by default (and refuses to from 0.16 on), so the
-    loads of TorchRL's own preprocessed data pass ``allow_pickle=True``.
+    The bytes missions are pickled into the memmap. By default tensordict
+    warns about loading them, and refuses to from 0.16 on.
     """
     missions = [b"pick up a blue box", b"pick up a green key", b"open the red door"]
     episode = _minari_like_episode(missions, n_actions=2)
@@ -1534,6 +1533,15 @@ def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
     with open(path / "env_metadata.json", "w") as file:
         json.dump({"observation_space": None, "action_space": None}, file)
 
+    # The default keeps tensordict's: a warning, or a refusal from 0.16 on
+    with pytest.raises((FutureWarning, RuntimeError), match="pickle"):
+        MinariExperienceReplay(
+            "bytes-missions-v0",
+            batch_size=2,
+            root=tmp_path,
+            download=False,
+            split_trajs=split_trajs,
+        )
     # A cache that the user does not trust is refused
     with pytest.raises(RuntimeError, match="allow_pickle=True"):
         MinariExperienceReplay(
@@ -1550,6 +1558,7 @@ def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
         root=tmp_path,
         download=False,
         split_trajs=split_trajs,
+        allow_pickle=True,
     )
     first = dataset[0][0] if split_trajs else dataset[0]
     assert first["observation", "mission"] == b"pick up a blue box"
@@ -1560,11 +1569,10 @@ def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
     "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
 )
 def test_openx_prepared_bytes_instructions_load(tmp_path):
-    """A prepared OpenX dataset whose instructions are bytes loads from its cache.
+    """A prepared OpenX dataset whose instructions are bytes loads with allow_pickle=True.
 
-    Bytes are pickled into the memmap, and tensordict warns about loading
-    them by default (and refuses to from 0.16 on), so the load of TorchRL's
-    own preprocessed data passes ``allow_pickle=True``.
+    Bytes are pickled into the memmap. By default tensordict warns about
+    loading them, and refuses to from 0.16 on.
     """
     data = TensorDict(
         {
@@ -1578,6 +1586,15 @@ def test_openx_prepared_bytes_instructions_load(tmp_path):
     data.memmap(path)
     assert (path / "language_instruction" / "pickle.pkl").exists()
 
+    # The default keeps tensordict's: a warning, or a refusal from 0.16 on
+    with pytest.raises((FutureWarning, RuntimeError), match="pickle"):
+        OpenXExperienceReplay(
+            "bytes-instructions",
+            batch_size=2,
+            root=tmp_path,
+            download=False,
+            streaming=False,
+        )
     # A cache that the user does not trust is refused
     with pytest.raises(RuntimeError, match="allow_pickle=True"):
         OpenXExperienceReplay(
@@ -1594,6 +1611,7 @@ def test_openx_prepared_bytes_instructions_load(tmp_path):
         root=tmp_path,
         download=False,
         streaming=False,
+        allow_pickle=True,
     )
     assert dataset[0]["language_instruction"] == b"pick up the cup"
     assert dataset[1]["language_instruction"] == b"put it down"

@@ -121,9 +121,10 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
             Defaults to ``False``.
         allow_pickle (bool, optional): whether the dataset may be loaded from
             a cache that holds pickled entries, such as text stored as bytes.
-            ``True`` trusts the files under ``root``. Pass ``False`` when
-            ``root`` points to a cache that you do not trust: the load then
-            raises instead of unpickling. Defaults to ``True``.
+            ``True`` trusts the files under ``root``, and ``False`` makes the
+            load raise instead of unpickling. ``None`` keeps the default of
+            :meth:`~tensordict.TensorDict.load_memmap`, which refuses pickled
+            entries from tensordict 0.16 on. Defaults to ``None``.
 
 
     Attributes:
@@ -205,7 +206,7 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
         transform: torchrl.envs.Transform | None = None,  # noqa-F821
         split_trajs: bool = False,
         load_from_local_minari: bool = False,
-        allow_pickle: bool = True,
+        allow_pickle: bool | None = None,
     ):
         self.dataset_id = dataset_id
         if root is None:
