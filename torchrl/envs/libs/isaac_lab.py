@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from torch.utils._pytree import tree_map_only
 from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Bounded, Unbounded
 from torchrl.envs.libs.gym import GymWrapper
@@ -33,6 +34,10 @@ _has_isaaclab_experimental = (
     importlib.util.find_spec("isaaclab_experimental") is not None
 )
 _has_warp = importlib.util.find_spec("warp") is not None
+
+
+def _clone_tensors(info: Any) -> Any:
+    return tree_map_only(torch.Tensor, torch.clone, info)
 
 
 def _isaac_data_to_torch(value: Any) -> torch.Tensor:
@@ -444,10 +449,10 @@ class IsaacLabWrapper(GymWrapper):
 
     def _reset_output_transform(self, reset_data):  # noqa: F811
         observations, info = super()._reset_output_transform(reset_data)
-        return self._add_tiled_camera_pixels(observations), info
+        return self._add_tiled_camera_pixels(observations), _clone_tensors(info)
 
     def _output_transform(self, step_outputs_tuple):  # noqa: F811
-        # IsaacLab will modify the `terminated` and `truncated` tensors
+        # IsaacLab will modify the `terminated`, `truncated` and `extras` tensors
         #  in-place. We clone them here to make sure data doesn't inadvertently get modified.
         # The variable naming follows torchrl's convention here.
         observations, reward, terminated, truncated, info = step_outputs_tuple
@@ -460,7 +465,7 @@ class IsaacLabWrapper(GymWrapper):
             terminated.clone(),
             truncated.clone(),
             done.clone(),
-            info,
+            _clone_tensors(info),
         )
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
@@ -681,6 +686,7 @@ class IsaacLabWrapper(GymWrapper):
     def _build_reset_tensordict(self, obs: Any, info: dict | None) -> TensorDictBase:
         """Rebuild a torchrl-style reset tensordict from Isaac's (obs, info)."""
         obs = self._add_tiled_camera_pixels(obs)
+        info = _clone_tensors(info)
         source = self.read_obs(obs)
         tensordict_out = TensorDict(source=source, batch_size=self.batch_size)
         if self.info_dict_reader and info is not None:
