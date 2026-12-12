@@ -106,8 +106,10 @@ class AdaptiveKLController(KLControllerBase):
         """Update ``self.coef`` adaptively.
 
         Arguments:
-            kl_values (sequence of float): The current KL value between the newest policy and the initial
-                policy.
+            kl_values (sequence of float): KL divergences between the newest policy and the
+                initial policy, one per sampled sequence (summed over its tokens). The
+                coefficient is updated with their mean, and ``len(kl_values)`` is used as
+                the number of samples :math:`n_t` in the update rule.
 
         """
         if kl_values is None:
@@ -117,8 +119,7 @@ class AdaptiveKLController(KLControllerBase):
                 f"accordingly. "
             )
         n_steps = len(kl_values)
-        # renormalize kls
-        kl_value = -torch.as_tensor(kl_values).mean() / self.coef
+        kl_value = torch.as_tensor(kl_values, dtype=torch.float64).mean().item()
         proportional_error = np.clip(kl_value / self.target - 1, -0.2, 0.2)  # ϵₜ
         mult = 1 + proportional_error * n_steps / self.horizon
         self.coef *= mult  # βₜ₊₁
@@ -314,7 +315,8 @@ class RolloutFromModel:
                 "reward_kl": reward_kl,
             },
         }
-        self._kl_queue.append(reward_kl.detach().mean())
+        # The KL controller expects one KL value per sequence, summed over its tokens.
+        self._kl_queue.append(log_ratio.detach().sum(-1))
         return TensorDict(
             td, batch_size=done.shape[:2], device=generated.device
         ).refine_names(..., "time")
@@ -535,8 +537,12 @@ class RolloutFromModel:
         return generated, log_probs_gen, log_ratio
 
     def step_scheduler(self):
-        # recover true kl
-        self.kl_coef = self.kl_scheduler.update(self._kl_queue)
+        kl_values = (
+            torch.cat([kl.reshape(-1) for kl in self._kl_queue]).tolist()
+            if len(self._kl_queue)
+            else []
+        )
+        self.kl_coef = self.kl_scheduler.update(kl_values)
         if isinstance(self._kl_queue, (list, collections.deque)):
             # remove all values
             while len(self._kl_queue):

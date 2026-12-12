@@ -28,7 +28,7 @@ from torchrl.data.llm.dataset import (
 )
 from torchrl.data.llm.prompt import PromptData, PromptTensorDictTokenizer
 from torchrl.data.llm.reward import PairwiseDataset, pre_tokenization_hook
-from torchrl.data.llm.utils import RolloutFromModel
+from torchrl.data.llm.utils import AdaptiveKLController, RolloutFromModel
 from torchrl.modules.models.llm import GPT2RewardModel
 
 from torchrl.testing import get_default_devices
@@ -758,6 +758,52 @@ class TestRollout:
         keys = set(td.keys(True, True))
         assert all(key in keys for key in expected_keys)
         assert td.batch_size == torch.Size([batch_size, max_new_tokens])
+
+
+def test_adaptive_kl_controller_update():
+    # Ziegler et al. (2019), Sec. 2.2: e = clip(KL / target - 1, -0.2, 0.2) and
+    # coef <- coef * (1 + e * n / horizon), with KL averaged over the n sampled sequences.
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    coef = controller.update([6.0, 9.0, 9.0, 8.0])
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100))
+    coef = controller.update([4.8, 6.0])
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100))
+    coef = controller.update([0.0])
+    assert coef == pytest.approx(
+        0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100) * (1 - 0.2 / 100)
+    )
+
+
+@pytest.mark.skipif(not _has_transformers, reason="missing dependencies")
+def test_rollout_kl_scheduler_uses_sequence_kl():
+    batch_size, prompt_length, max_new_tokens = 2, 3, 4
+
+    def reward_model(input_ids, attention_mask):
+        return None, torch.zeros(input_ids.shape[0])
+
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    rollout = RolloutFromModel(
+        model=None,
+        ref_model=None,
+        reward_model=reward_model,
+        kl_coef=0.1,
+        max_new_tokens=max_new_tokens,
+        kl_scheduler=controller,
+    )
+    batch = PromptData(
+        input_ids=torch.ones(batch_size, prompt_length, dtype=torch.long),
+        attention_mask=torch.ones(batch_size, prompt_length, dtype=torch.bool),
+        prompt_rindex=torch.full((batch_size,), prompt_length),
+        batch_size=[batch_size],
+    )
+    generated = torch.ones(batch_size, prompt_length + max_new_tokens, dtype=torch.long)
+    log_probs = torch.zeros(batch_size, max_new_tokens, 1)
+    # Per-token KLs of 2 and 3 nats: the sequence KLs are 8 and 12, above the target.
+    log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.step_scheduler()
+    assert rollout.kl_coef == pytest.approx(0.1 * (1 + 0.2 * batch_size / 100))
+    assert controller.coef == pytest.approx(rollout.kl_coef)
 
 
 if __name__ == "__main__":
