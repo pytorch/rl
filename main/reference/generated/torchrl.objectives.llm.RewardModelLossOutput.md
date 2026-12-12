@@ -1675,9 +1675,9 @@ decompresses them one after the other.
 `pickle` may be loaded. Pickle can run arbitrary code: pass
 `True` only for data you trust, and `False` for other data,
 which raises a `RuntimeError` on pickled data. Defaults to
-`None`, which loads pickled data with a `FutureWarning`.
-Starting with TensorDict 0.16, the default will change to
-`False`. Data saved without pickle loads with any value.
+`None`, which raises as `False` does (until TensorDict
+0.16, it loaded pickled data with a `FutureWarning`). Data
+saved without pickle loads with any value.
 
 Returns:
 
@@ -1760,8 +1760,8 @@ Keyword Arguments:
 
 - **allow_pickle** (*bool**,**optional*) - whether pickled non-tensor fields may
 be loaded. See [`load_memmap()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.load_memmap.html#tensordict.TensorDictBase.load_memmap).
-Defaults to `None`, which loads pickled fields with a
-`FutureWarning`.
+Defaults to `None`, which raises a `RuntimeError` on pickled
+fields, as `False` does.
 - **mode** (*str**,**optional*) - the mode of the memory maps. See
 [`load_memmap()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.load_memmap.html#tensordict.TensorDictBase.load_memmap). Defaults to
 `None`.
