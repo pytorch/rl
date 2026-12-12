@@ -2226,6 +2226,9 @@ def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
     terminated = [False, False, True] * 2 + [False, True, False]
     for data in samples:
         assert data["observation", "state"].squeeze(-1).tolist() == [0, 1, 2] * 3
+        # the kept final step takes its next observation from the dropped copy
+        next_state = data["next", "observation", "state"].squeeze(-1).tolist()
+        assert next_state == [1, 2, 2] + [1, 2, 0] * 2
         assert data["next", "terminated"].squeeze(-1).tolist() == terminated
         if mode != "sample":
             # sampled slices are also marked done (truncated) at their end
