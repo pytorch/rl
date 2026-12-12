@@ -24,8 +24,8 @@ def transitions(observation, next_observation):
     )
 
 
-def make_loss(weight, **kwargs):
-    linear = MLP(in_features=4, out_features=1, depth=0)
+def make_loss(weight, out_features=1, **kwargs):
+    linear = MLP(in_features=4, out_features=out_features, depth=0)
     with torch.no_grad():
         linear[0].weight.copy_(weight)
         linear[0].bias.zero_()
@@ -40,8 +40,11 @@ def make_loss(weight, **kwargs):
 class TestAMP:
     weight = torch.tensor([[1.0, -2.0, 0.5, 3.0]])
 
-    def test_objective(self):
-        loss = make_loss(self.weight, gradient_penalty=4.0, reduction="none")
+    @pytest.mark.parametrize("out_features", [1, torch.Size([])])
+    def test_objective(self, out_features):
+        loss = make_loss(
+            self.weight, out_features, gradient_penalty=4.0, reduction="none"
+        )
         policy = transitions(torch.tensor([[1.0, 0.0]]), torch.tensor([[0.0, 1.0]]))
         policy["expert"] = transitions(
             torch.tensor([[2.0, 1.0]]), torch.tensor([[0.0, 0.0]])

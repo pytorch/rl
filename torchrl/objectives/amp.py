@@ -142,7 +142,9 @@ class AMPLoss(LossModule):
         )
         loss = (expert_score - 1).pow(2) + (policy_score + 1).pow(2)
         return TensorDict(
-            loss_discriminator=self._reduce_loss(loss.squeeze(-1), tensordict),
+            loss_discriminator=self._reduce_loss(
+                loss.reshape(tensordict.shape), tensordict
+            ),
             loss_gradient_penalty=self._reduce_loss(
                 self.gradient_penalty / 2 * penalty, tensordict
             ),
