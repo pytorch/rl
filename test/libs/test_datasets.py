@@ -2161,6 +2161,81 @@ def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_s
     assert starts == expected_starts
 
 
+@pytest.mark.parametrize("mode", ["iterate", "sample", "download"])
+def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
+    # berkeley_autolab_ur5 / taco_play style: the last step repeats the one
+    # before it and both are flagged is_last, with the reward on the first
+    repeated_end = [
+        {
+            "observation": {"state": [float(min(i, 2))]},
+            "action": [float(min(i, 2))],
+            "reward": float(i == 2),
+            "is_first": i == 0,
+            "is_last": i >= 2,
+            "is_terminal": i >= 2,
+        }
+        for i in range(4)
+    ]
+    # cmu_stretch style: the reward is on the only is_last step
+    single_end = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [float(i)],
+            "reward": float(i == 2),
+            "is_first": i == 0,
+            "is_last": i == 2,
+            "is_terminal": i == 2,
+        }
+        for i in range(3)
+    ]
+    # ucsd_pick_and_place style: is_last is set once, before the end
+    early_last = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [float(i)],
+            "reward": 0.0,
+            "is_first": i == 0,
+            "is_last": i == 1,
+            "is_terminal": i == 1,
+        }
+        for i in range(3)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [
+                {"data.pickle": {"steps": steps}}
+                for steps in (repeated_end, single_end, early_last)
+            ]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    if mode == "iterate":
+        dataset = OpenXExperienceReplay("fake_id", streaming=True, shuffle=False)
+        samples = [torch.cat(list(iter(dataset)))]
+    elif mode == "sample":
+        dataset = OpenXExperienceReplay(
+            "fake_id", streaming=True, shuffle=False, batch_size=9, slice_len=3
+        )
+        torch.manual_seed(0)
+        samples = [dataset.sample() for _ in range(20)]
+    else:
+        dataset = OpenXExperienceReplay("fake_id", download=True, root=tmp_path)
+        samples = [dataset[:]]
+    terminated = [False, False, True] * 2 + [False, True, False]
+    for data in samples:
+        assert data["observation", "state"].squeeze(-1).tolist() == [0, 1, 2] * 3
+        # the kept final step takes its next observation from the dropped copy
+        next_state = data["next", "observation", "state"].squeeze(-1).tolist()
+        assert next_state == [1, 2, 2] + [1, 2, 0] * 2
+        assert data["next", "terminated"].squeeze(-1).tolist() == terminated
+        if mode != "sample":
+            # sampled slices are also marked done (truncated) at their end
+            assert data["next", "done"].squeeze(-1).tolist() == terminated
+        assert data["next", "reward"].squeeze(-1).tolist() == [0, 0, 1] * 2 + [0] * 3
+
+
 @pytest.mark.skipif(not _has_sklearn, reason="Scikit-learn not found")
 @pytest.mark.parametrize(
     "dataset",
