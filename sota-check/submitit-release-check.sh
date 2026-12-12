@@ -49,6 +49,8 @@ scripts=(
     run_cql_offline.sh
     run_cql_online.sh
     run_ddpg.sh
+    run_hil_serl.sh
+    run_hil_serl_review.sh
     run_discrete_sac.sh
     run_dqn_atari.sh
     run_dqn_cartpole.sh
