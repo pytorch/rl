@@ -2403,6 +2403,34 @@ class TestPostOptimCompleteLog:
             torch.tensor(1024.0, dtype=torch.float16),
         )
 
+    def test_average_losses_nested_keys(self):
+        class _NestedMetricsStepper(_CountingStepper):
+            def step(self, trainer, sub_batch):
+                self.calls += 1
+                metrics = {"a": torch.tensor(float(self.calls))}
+                # Only the even steps report the nested "b".
+                if self.calls % 2 == 0:
+                    metrics["b"] = torch.tensor(10.0 * self.calls)
+                return TensorDict({"loss": torch.tensor(1.0), "metrics": metrics})
+
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_NestedMetricsStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        trainer.optim_steps(TensorDict(), optim_steps_per_batch=4)
+
+        average_losses = captured["average_losses"]
+        # "a" is reported on steps 1-4, "b" on steps 2 and 4 only.
+        torch.testing.assert_close(average_losses["metrics", "a"], torch.tensor(2.5))
+        torch.testing.assert_close(average_losses["metrics", "b"], torch.tensor(30.0))
+        torch.testing.assert_close(average_losses["loss"], torch.tensor(1.0))
+
     def test_exhausted_sampler_does_not_count_a_step(self):
         # PPO-style schedule: each epoch iterates the buffer until the sampler
         # is exhausted (optim_steps_per_batch=None).

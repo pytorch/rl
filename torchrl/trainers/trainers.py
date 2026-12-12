@@ -2044,9 +2044,10 @@ class Trainer:
             num_epochs = self.num_epochs
         loop_started = False
         # Optimization steps in this call, across all epochs, that reported each
-        # key. A key can be missing from some steps, e.g. a stepper with
+        # leaf key. A key can be missing from some steps, e.g. a stepper with
         # gradient accumulation only reports ``grad_norm`` on the steps that
-        # step the optimizer.
+        # step the optimizer. Leaves are counted one by one, so nested metrics
+        # whose sub-keys differ between steps are averaged too.
         key_counts = {}
 
         for _ in range(num_epochs):
@@ -2097,9 +2098,9 @@ class Trainer:
 
                 if average_losses is None:
                     average_losses: TensorDictBase = losses_detached
-                    key_counts = dict.fromkeys(losses_detached.keys(), 1)
+                    key_counts = dict.fromkeys(losses_detached.keys(True, True), 1)
                 else:
-                    for key, item in losses_detached.items():
+                    for key, item in losses_detached.items(True, True):
                         n = key_counts.get(key, 0) + 1
                         key_counts[key] = n
                         val = average_losses.get(key, None)
