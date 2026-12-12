@@ -2403,6 +2403,34 @@ class TestPostOptimCompleteLog:
             torch.tensor(1024.0, dtype=torch.float16),
         )
 
+    def test_average_losses_nested_keys(self):
+        class _NestedMetricsStepper(_CountingStepper):
+            def step(self, trainer, sub_batch):
+                self.calls += 1
+                metrics = {"a": torch.tensor(float(self.calls))}
+                # Only the even steps report the nested "b".
+                if self.calls % 2 == 0:
+                    metrics["b"] = torch.tensor(10.0 * self.calls)
+                return TensorDict({"loss": torch.tensor(1.0), "metrics": metrics})
+
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_NestedMetricsStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        trainer.optim_steps(TensorDict(), optim_steps_per_batch=4)
+
+        average_losses = captured["average_losses"]
+        # "a" is reported on steps 1-4, "b" on steps 2 and 4 only.
+        torch.testing.assert_close(average_losses["metrics", "a"], torch.tensor(2.5))
+        torch.testing.assert_close(average_losses["metrics", "b"], torch.tensor(30.0))
+        torch.testing.assert_close(average_losses["loss"], torch.tensor(1.0))
+
     def test_exhausted_sampler_does_not_count_a_step(self):
         # PPO-style schedule: each epoch iterates the buffer until the sampler
         # is exhausted (optim_steps_per_batch=None).
@@ -3742,6 +3770,46 @@ class TestGRPOTrainer:
         # 4 micro-steps with accumulation 2 -> 2 optimizer steps -> 1 push.
         assert stepper.optimizer_step_count == 2
         assert sender.update_calls == 1
+
+    @pytest.mark.parametrize(
+        "micro_steps, expected_loss, expected_norm, expected_weight",
+        [(2, 10.0, 10.0, 0.05), (4, 9.753125, 9.875, 0.1)],
+    )
+    def test_gradient_accumulation_within_a_batch(
+        self, micro_steps, expected_loss, expected_norm, expected_weight
+    ):
+        # Every second micro-step steps the optimizer and reports grad_norm; the
+        # others don't report it. Four micro-steps report two different norms
+        # (10 and 9.75), so they also check that each key is averaged over the
+        # steps that reported it.
+        model = nn.Linear(1, 1, bias=False)
+        nn.init.zeros_(model.weight)
+        collector = MockingIterableCollector([_make_grpo_batch()])
+        collector.init_random_frames = 0
+        with pytest.warns(UserWarning, match="experimental"):
+            trainer = GRPOTrainer(
+                collector=collector,
+                total_frames=2,
+                frame_skip=1,
+                optim_steps_per_batch=micro_steps,
+                loss_module=_GRPORegressionLoss(model),
+                optimizer=torch.optim.SGD(model.parameters(), lr=0.05),
+                gradient_accumulation_steps=2,
+                progress_bar=False,
+            )
+        reported = {}
+
+        def capture(optim_steps, average_losses):
+            reported.update(average_losses.to_dict())
+
+        trainer.register_op("post_optim_complete_log", capture)
+
+        trainer.train()
+
+        assert trainer.optimization_stepper.optimizer_step_count == micro_steps // 2
+        assert reported["loss_objective"] == pytest.approx(expected_loss)
+        assert reported["grad_norm"] == pytest.approx(expected_norm)
+        assert model.weight.item() == pytest.approx(expected_weight)
 
     def test_buffer_writing_collector_trains_from_replay_buffer(self):
         # LLM collectors created with a replay_buffer write to it directly and

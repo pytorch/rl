@@ -2043,8 +2043,12 @@ class Trainer:
         if num_epochs is _OPTIM_STEPS_UNSET:
             num_epochs = self.num_epochs
         loop_started = False
-        # Optimization steps run in this call, across all epochs.
-        num_steps = 0
+        # Optimization steps in this call, across all epochs, that reported each
+        # leaf key. A key can be missing from some steps, e.g. a stepper with
+        # gradient accumulation only reports ``grad_norm`` on the steps that
+        # step the optimizer. Leaves are counted one by one, so nested metrics
+        # whose sub-keys differ between steps are averaged too.
+        key_counts = {}
 
         for _ in range(num_epochs):
             # LOGGING POINT 3: Pre-epoch logging (e.g., epoch-specific metrics)
@@ -2068,7 +2072,6 @@ class Trainer:
                 # Count the step only once we know it will run: an exhausted
                 # sampler ends the epoch without an optimization step.
                 self._optim_count += 1
-                num_steps += 1
 
                 if self.optimization_stepper is not None:
                     losses_detached = self.optimization_stepper.step(self, sub_batch)
@@ -2095,15 +2098,18 @@ class Trainer:
 
                 if average_losses is None:
                     average_losses: TensorDictBase = losses_detached
+                    key_counts = dict.fromkeys(losses_detached.keys(True, True), 1)
                 else:
-                    for key, item in losses_detached.items():
-                        val = average_losses.get(key)
-                        # Scale by the Python weight first: val * (num_steps - 1)
-                        # would overflow low-precision (e.g. float16) losses.
-                        average_losses.set(
-                            key,
-                            val * ((num_steps - 1) / num_steps) + item / num_steps,
-                        )
+                    for key, item in losses_detached.items(True, True):
+                        n = key_counts.get(key, 0) + 1
+                        key_counts[key] = n
+                        val = average_losses.get(key, None)
+                        if val is None:
+                            average_losses.set(key, item)
+                        else:
+                            # Scale by the Python weight first: val * (n - 1)
+                            # would overflow low-precision (e.g. float16) losses.
+                            average_losses.set(key, val * ((n - 1) / n) + item / n)
                 del sub_batch, losses_detached
 
             # LOGGING POINT 5: Post-epoch logging (e.g., epoch completion metrics)
