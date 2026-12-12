@@ -751,6 +751,32 @@ def test_hil_serl_recorded_transition(tmp_path):
         replay_env.close()
 
 
+def test_hil_serl_demo_boundaries(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    _, recipe = _recipe_utils("hil_serl")
+    path = tmp_path / "mixed.hdf5"
+    with h5py.File(path, "w") as f:
+        for i, success in enumerate(([0, 1, 0], [0, 0, 0])):
+            demo = f.create_group(f"data/demo_{i}")
+            for key, width in zip(recipe.DEMO_OBS_KEYS, (10, 3, 4, 2)):
+                for group in ("obs", "next_obs"):
+                    demo[f"{group}/{key}"] = torch.zeros(3, width).numpy()
+            demo["actions"] = torch.zeros(3, 7).numpy()
+            demo["rewards"] = success
+
+    oracle = recipe.load_demos(path, 2)["next"]
+    assert oracle["terminated"].flatten().tolist() == [False, True, False, False, False]
+    assert oracle["truncated"].flatten().tolist() == [False, False, False, False, True]
+    assert oracle["done"].flatten().tolist() == [False, True, False, False, True]
+
+    # The simulator still cuts the first demo, even if the reward model misses the lift.
+    classifier = recipe.SuccessClassifier(19, threshold=1.0)
+    missed = recipe.load_demos(path, 2, classifier=classifier)["next"]
+    assert not missed["terminated"].any()
+    torch.testing.assert_close(missed["truncated"], oracle["done"])
+    torch.testing.assert_close(missed["done"], oracle["done"])
+
+
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_fql_evaluation(fql_recipe, device):
     if device == "cuda" and not torch.cuda.is_available():

@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import importlib.util
 import os
+from contextlib import closing, nullcontext
 from typing import Literal
 
 import numpy as np
@@ -317,7 +318,9 @@ class PixelSuccessClassifier(nn.Module):
         return prob, prob > self.threshold.to(observation.device)
 
 
-def classifier_module(classifier: SuccessClassifier) -> TensorDictModule:
+def classifier_module(
+    classifier: SuccessClassifier | PixelSuccessClassifier,
+) -> TensorDictModule:
     """Wraps the classifier so an env can call it without owning it.
 
     Moving the env then leaves the classifier on the device it is trained on.
@@ -338,7 +341,7 @@ def _add_classifier_specs(spec):
 
 def make_env(
     cfg,
-    classifier: SuccessClassifier | None = None,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
     device="cpu",
     terminate_on_success: bool = True,
     *,
@@ -611,7 +614,12 @@ def make_optimizers(cfg, loss):
     return critic, actor, alpha
 
 
-def make_collector(cfg, policy, device, classifier: SuccessClassifier | None = None):
+def make_collector(
+    cfg,
+    policy,
+    device,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
+):
     """A collector in this process, or in its own process with collector.async_collection."""
     kwargs = {
         "frames_per_batch": cfg.collector.frames_per_batch,
@@ -668,26 +676,51 @@ def make_replay_buffer(cfg, device="cpu") -> ReplayBufferEnsemble:
     return replay
 
 
-def demo_length(
-    success: torch.Tensor,
-    next_data: TensorDictBase,
-    classifier: SuccessClassifier | None,
+@torch.no_grad()
+def _prepare_demo(
+    episode: TensorDictBase,
+    trajectory_id: int,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None,
     cut: Literal["simulator", "classifier"],
-) -> int:
-    """Steps up to the first success, as the simulator or the classifier sees it.
-
-    A demo the chosen source never calls a success is kept whole.
-    """
-    if cut == "classifier":
-        if classifier is None:
+) -> TensorDictBase:
+    """Cut one demonstration and mark its final transition before adding it to replay."""
+    success = episode["next", "success"]
+    if classifier is None:
+        if cut == "classifier":
             raise ValueError("demos.cut=classifier needs reward.source=classifier.")
-        with torch.no_grad():
-            _, success = classifier(next_data.get(classifier.in_key))
-        success = success.cpu()
-    elif cut != "simulator":
+        prob, pred = success.float(), success
+    else:
+        prob, pred = classifier(episode["next", classifier.in_key])
+    if cut not in ("simulator", "classifier"):
         raise ValueError(f"Unknown demo cut {cut!r}.")
-    success = success.reshape(-1)
-    return int(success.nonzero()[0]) + 1 if success.any() else success.numel()
+    stops = (pred if cut == "classifier" else success).reshape(-1).nonzero()
+    if stops.numel():
+        end = int(stops[0, 0]) + 1
+        episode, prob, pred = episode[:end], prob[:end], pred[:end]
+
+    # The recording can end while the reward model still predicts failure.
+    # Mark that boundary as a truncation so SAC can bootstrap from its last state.
+    truncated = episode.get(("next", "truncated"), torch.zeros_like(pred)).clone()
+    truncated[-1] |= ~pred[-1]
+    episode["next"].update(
+        {
+            "success_prob": prob,
+            "reward": pred.float(),
+            "terminated": pred.clone(),
+            "truncated": truncated,
+            "done": pred | truncated,
+        }
+    )
+    episode.set("policy_action", episode["action"])
+    episode.set("intervention", torch.ones_like(pred))
+    episode.set(
+        "step_count", torch.arange(len(episode), device=pred.device).unsqueeze(-1)
+    )
+    episode.set(
+        ("collector", "traj_ids"),
+        torch.full((len(episode),), trajectory_id, device=pred.device),
+    )
+    return episode
 
 
 @torch.no_grad()
@@ -721,7 +754,7 @@ def load_demos(
     path: str,
     num_demos: int,
     *,
-    classifier: SuccessClassifier | None = None,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
     cut: Literal["simulator", "classifier"] = "simulator",
     camera: str | None = None,
     image_size: int = 84,
@@ -730,18 +763,22 @@ def load_demos(
     """Loads robomimic Lift demos, each cut at its first success.
 
     ``cut`` picks who decides the first success, the simulator or the
-    classifier; rewards and episode ends come from the classifier when one is
-    given. With ``camera`` set, each demo is rendered in ``render_env`` and
-    stores ``("next", "pixels")``. Demo trajectory ids are negative so they
-    never clash with collected ones.
+    classifier. A successful prediction terminates a transition. A demo that
+    ends without a rewarded success is truncated. With a camera, ``render_env``
+    supplies ``("next", "pixels")``. Demo trajectory IDs are negative to keep
+    them distinct from online trajectories.
     """
     if not _has_h5py:
         raise ImportError("Loading robomimic demos needs h5py.")
     import h5py
 
     episodes = []
-    scene_camera = SceneCamera(camera, image_size) if camera is not None else None
-    with h5py.File(path, "r") as f:
+    renderer = (
+        closing(SceneCamera(camera, image_size))
+        if camera is not None
+        else nullcontext()
+    )
+    with renderer as scene_camera, h5py.File(path, "r") as f:
         data = f["data"]
         for k, name in enumerate(_demo_names(data)[:num_demos]):
             demo = data[name]
@@ -758,35 +795,27 @@ def load_demos(
                     f"{name} needs seven Lift action components, got {action.shape[-1]}."
                 )
             success = torch.as_tensor(demo["rewards"][()]).bool().unsqueeze(-1)
-            next_data = TensorDict(observation=next_obs, batch_size=[len(next_obs)])
-            if camera is not None:
-                next_data.set("pixels", render_demo(render_env, demo, scene_camera))
-            T = demo_length(success, next_data, classifier, cut)
             episode = TensorDict(
                 {
-                    "observation": obs[:T],
-                    "action": action[:T],
-                    "policy_action": action[:T],
-                    "intervention": torch.ones(T, 1, dtype=torch.bool),
-                    "step_count": torch.arange(T).unsqueeze(-1),
-                    ("collector", "traj_ids"): torch.full((T,), -(k + 1)),
-                    ("next", "observation"): next_obs[:T],
-                    ("next", "success"): success[:T],
+                    "observation": obs,
+                    "action": action,
+                    ("next", "observation"): next_obs,
+                    ("next", "success"): success,
                 },
-                [T],
+                batch_size=[len(action)],
             )
-            if camera is not None:
-                episode.set(("next", "pixels"), next_data.get("pixels")[:T])
-            episodes.append(episode)
-    if scene_camera is not None:
-        scene_camera.close()
-    demos = torch.cat(episodes)
-    return relabel(demos, classifier)
+            if scene_camera is not None:
+                episode["next", "pixels"] = render_demo(render_env, demo, scene_camera)
+            episodes.append(_prepare_demo(episode, -(k + 1), classifier, cut))
+    return torch.cat(episodes)
 
 
 @torch.no_grad()
 def collect_scripted_demos(
-    cfg, num_demos: int, *, classifier: SuccessClassifier | None = None
+    cfg,
+    num_demos: int,
+    *,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
 ):
     """Records demos with the scripted controller, in the same format as load_demos.
 
@@ -801,35 +830,27 @@ def collect_scripted_demos(
         out_keys=["action"],
     )
     episodes = []
-    for k in range(num_demos):
-        rollout = env.rollout(cfg.env.max_steps, policy, break_when_any_done=True)
-        T = demo_length(
-            rollout["next", "success"], rollout["next"], classifier, cfg.demos.cut
-        )
-        rollout = rollout[:T]
-        episodes.append(
-            TensorDict(
-                {
-                    "observation": rollout["observation"],
-                    "action": rollout["action"],
-                    "policy_action": rollout["action"],
-                    "intervention": torch.ones(T, 1, dtype=torch.bool),
-                    "step_count": torch.arange(T).unsqueeze(-1),
-                    ("collector", "traj_ids"): torch.full((T,), -(k + 1)),
-                    ("next", "observation"): rollout["next", "observation"],
-                    ("next", "success"): rollout["next", "success"],
-                    ("next", "truncated"): rollout["next", "truncated"],
-                },
-                [T],
+    try:
+        for k in range(num_demos):
+            rollout = env.rollout(cfg.env.max_steps, policy, break_when_any_done=True)
+            episode = rollout.select(
+                "observation",
+                "action",
+                ("next", "observation"),
+                ("next", "success"),
+                ("next", "truncated"),
+                ("next", "pixels"),
+                strict=False,
             )
-        )
-        if cfg.env.camera is not None:
-            episodes[-1].set(("next", "pixels"), rollout["next", "pixels"])
-    env.close()
-    return relabel(torch.cat(episodes), classifier)
+            episodes.append(_prepare_demo(episode, -(k + 1), classifier, cfg.demos.cut))
+    finally:
+        env.close()
+    return torch.cat(episodes)
 
 
-def make_demos(cfg, classifier: SuccessClassifier | None = None):
+def make_demos(
+    cfg, classifier: SuccessClassifier | PixelSuccessClassifier | None = None
+):
     """Loads robomimic demos if a path is set, and records scripted demos otherwise."""
     if cfg.demos.path is None:
         return collect_scripted_demos(cfg, cfg.demos.num_demos, classifier=classifier)
@@ -851,29 +872,12 @@ def make_demos(cfg, classifier: SuccessClassifier | None = None):
 
 
 @torch.no_grad()
-def relabel(data: TensorDictBase, classifier: SuccessClassifier | None):
-    """Sets the reward and episode-end flags from the chosen success source."""
-    if classifier is None:
-        pred = data.get(("next", "success"))
-        prob = pred.float()
-    else:
-        prob, pred = classifier(data.get(("next", classifier.in_key)))
-    data.set(("next", "success_prob"), prob)
-    data.set(("next", "reward"), pred.float())
-    data.set(("next", "terminated"), pred.clone())
-    truncated = data.get(("next", "truncated"), torch.zeros_like(pred))
-    data.set(("next", "truncated"), truncated)
-    data.set(("next", "done"), pred | truncated)
-    return data
-
-
-@torch.no_grad()
 def evaluate(
     env,
     actor,
     episodes: int,
     max_steps: int,
-    classifier: SuccessClassifier | None = None,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
 ) -> TensorDictBase:
     """Runs deterministic episodes and averages their true success, predicted success and length.
 
