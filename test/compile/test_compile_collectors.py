@@ -14,7 +14,7 @@ import torch
 
 from packaging import version
 from tensordict import assert_allclose_td, TensorDict
-from tensordict.nn import TensorDictModule
+from tensordict.nn import TensorDictModule, TensorDictModuleBase
 from torch import nn
 from torchrl.collectors import Collector, MultiAsyncCollector, MultiSyncCollector
 from torchrl.data import LazyTensorStorage, ReplayBuffer
@@ -161,10 +161,30 @@ class TestCompile:
         finally:
             collector.shutdown()
 
+    def test_eager_collector_counter_uses_host_device(self):
+        env = CountingEnv(device="cpu")
+        with torch.device("meta"):
+            collector = Collector(env, device="cpu", frames_per_batch=2, total_frames=2)
+        try:
+            batch = next(iter(collector))
+            assert batch["collector", "traj_ids"].tolist() == [0, 0]
+        finally:
+            collector.shutdown()
+
     def test_compile_rollout_deviceless_env_storage(self):
+        class Policy(TensorDictModuleBase):
+            in_keys = ["observation"]
+            out_keys = ["action"]
+
+            def forward(self, td):
+                assert td.device == torch.device("cpu")
+                return td.set("action", torch.ones_like(td["observation"]))
+
         collector = Collector(
             _MaskedResetCountingEnv(device=None),
-            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            Policy(),
+            policy_device="cpu",
+            trust_policy=True,
             storing_device="cpu",
             use_buffers=False,
             frames_per_batch=2,

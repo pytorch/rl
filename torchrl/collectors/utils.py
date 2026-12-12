@@ -546,7 +546,7 @@ class _TrajectoryPool:
         # Multiprocessing workers share a host-memory counter.
         self._traj_id = torch.zeros(
             (),
-            device="cpu" if ctx is not None else device,
+            device="cpu" if ctx is not None or device is None else device,
             dtype=torch.int if device is None else torch.int64,
         )
         # Only use shared memory when multiprocessing context is provided

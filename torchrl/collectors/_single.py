@@ -2168,7 +2168,13 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             if random_actions:
                 self.env.rand_action(carrier)
             else:
-                policy_output = self._wrapped_policy(carrier)
+                policy_input = carrier
+                if (
+                    self.policy_device is not None
+                    and carrier.device != self.policy_device
+                ):
+                    policy_input = carrier.to(self.policy_device)
+                policy_output = self._wrapped_policy(policy_input)
                 if policy_output is not carrier:
                     carrier.update(
                         policy_output, keys_to_update=self._policy_output_keys
