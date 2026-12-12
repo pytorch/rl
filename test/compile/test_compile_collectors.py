@@ -46,6 +46,11 @@ pytestmark = [
     sys.version_info >= (3, 14), reason="torch.compile is not supported on Python 3.14+"
 )
 class TestCompile:
+    @pytest.fixture(autouse=True)
+    def reset_compiler(self):
+        # Different policies and envs specialize the same collector code objects.
+        torch.compiler.reset()
+
     @pytest.mark.parametrize(
         "device,compile_options",
         [
@@ -262,6 +267,58 @@ class TestCompile:
         try:
             actions = torch.cat([batch["action"] for batch in collector])
             assert (actions[1:] != actions[:-1]).all()
+        finally:
+            collector.shutdown()
+
+    @pytest.mark.parametrize("chunk_size", [1, 2])
+    def test_compile_rollout_variable_policy_output(self, chunk_size):
+        def act(obs):
+            candidates = torch.arange(3, device=obs.device)
+            return torch.ones_like(obs), candidates[candidates <= obs]
+
+        collector = Collector(
+            _MaskedResetCountingEnv(device="cpu", max_steps=20),
+            TensorDictModule(act, ["observation"], ["action", "candidates"]),
+            use_buffers=False,
+            frames_per_batch=3,
+            total_frames=3,
+            compile_rollout={"backend": "eager", "warmup": 0, "chunk_size": chunk_size},
+        )
+        try:
+            batch = next(iter(collector))
+            assert [step["candidates"].tolist() for step in batch] == [
+                [0],
+                [0, 1],
+                [0, 1, 2],
+            ]
+        finally:
+            collector.shutdown()
+
+    def test_compile_rollout_shared_replay_warmup(self):
+        replay = ReplayBuffer()
+
+        class Env(_MaskedResetCountingEnv):
+            def rand_action(self, td):
+                return td.set("action", torch.zeros_like(td["observation"]))
+
+            @torch.compiler.disable
+            def _step(self, td):
+                # Another producer fills the buffer during the first random step.
+                if not replay.write_count:
+                    replay.extend(TensorDict({"value": torch.arange(4)}, [4]))
+                return super()._step(td)
+
+        collector = Collector(
+            Env(device="cpu"),
+            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            replay_buffer=replay,
+            init_random_frames=4,
+            frames_per_batch=4,
+            total_frames=4,
+            compile_rollout={"backend": "eager", "warmup": 0, "chunk_size": 4},
+        )
+        try:
+            assert collector.rollout()["action"].flatten().tolist() == [0, 1, 1, 1]
         finally:
             collector.shutdown()
 

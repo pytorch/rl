@@ -2197,16 +2197,27 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             # Clone each leaf so Inductor can fuse the copies into the stack.
             transitions.append(carrier.apply(torch.clone) if t + 1 < steps else carrier)
             carrier = successor
-        return torch.stack(transitions, dim=carrier.ndim), carrier, next_id
+        if self._use_buffers:
+            chunk = torch.stack(transitions, dim=carrier.ndim)
+        else:
+            # An unbuffered policy can emit different keys or shapes at each step.
+            # Let TensorDict choose the batch representation after graph replay.
+            chunk = transitions
+        return chunk, carrier, next_id
 
     def _collect_compiled(self):
-        chunks = []
-        random_actions = self._should_use_random_frames()
+        transitions = []
         cursor = self._traj_pool.next_id if self.track_traj_ids else None
         with set_exploration_type(self.exploration_type):
             chunk_size = self._rollout_chunk_size
-            for start in range(0, self.frames_per_batch, chunk_size):
-                steps = min(chunk_size, self.frames_per_batch - start)
+            start = 0
+            while start < self.frames_per_batch:
+                random_actions = self._should_use_random_frames()
+                # Other producers can finish replay warm-up during an environment step.
+                if random_actions and self.replay_buffer is not None:
+                    steps = 1
+                else:
+                    steps = min(chunk_size, self.frames_per_batch - start)
                 with self._weight_update_lock:
                     cudagraph_mark_step_begin()
                     chunk, carrier, next_id = self._compiled_rollout(
@@ -2220,12 +2231,13 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                     # Indexed assignment also updates non-tensor leaves on the parent.
                     self._final_rollout[..., start : start + steps] = chunk
                 else:
-                    chunks.append(chunk.clone())
-                self._record_stepped_frames(chunk.numel())
+                    transitions.extend(step.clone() for step in chunk)
+                self._record_stepped_frames(steps * self.n_env)
+                start += steps
         if self._use_buffers:
             result = self._final_rollout
         else:
-            result = torch.cat(chunks, dim=-1)
+            result = TensorDict.maybe_dense_stack(transitions, dim=-1)
             if self.storing_device is not None and result.device is None:
                 result = result.to(self.storing_device)
         return self._maybe_set_truncated(result.refine_names(..., "time"))

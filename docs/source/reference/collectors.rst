@@ -199,6 +199,10 @@ device. Policy-only compilation, per-step replay writes and a configured
 
 ``chunk_size`` counts steps per environment. The last chunk can be shorter.
 Larger chunks reduce dispatch overhead and can increase compilation time.
+When a replay buffer is attached, random-action warm-up uses one-step chunks
+so another writer can trigger the switch to the policy on the next step.
+With ``use_buffers=False``, the collector assembles the time dimension after
+the compiled steps, preserving policy outputs with varying keys or shapes.
 ``warmup`` counts eager chunks, whose transitions are included in the batch.
 Other dictionary entries go to :func:`torch.compile`. On CUDA,
 ``{"mode": "reduce-overhead"}`` requests graph replay for eligible workloads.
