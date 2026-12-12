@@ -47,6 +47,7 @@ from torchrl.modules.inference_server import (
     InferenceServerConfig,
 )
 from torchrl.testing.mocking_classes import (
+    _MaskedResetCountingEnv,
     ContinuousActionVecMockEnv,
     MockBatchedLockedEnv,
 )
@@ -742,6 +743,95 @@ def test_parallel_env_compact_obs(benchmark, payload_size):
             iterations=2,
             rounds=10,
         )
+    finally:
+        collector.shutdown()
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="requires MPS"
+            ),
+        ),
+        pytest.param(
+            "cuda:0",
+            marks=[
+                pytest.mark.gpu,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="requires CUDA"
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "variant,chunk_size",
+    [("eager", None), ("separate", None)]
+    + [
+        (variant, size)
+        for variant in ("rollout", "rollout-cudagraph")
+        for size in (1, 2, 4, 8)
+    ],
+)
+def test_compile_rollout(benchmark, device, variant, chunk_size):
+    if variant == "rollout-cudagraph" and device != "cuda:0":
+        pytest.skip("CUDA graph replay requires CUDA")
+    torch.compiler.reset()
+    lanes, horizon = 256, 16
+    limits = torch.arange(lanes, device=device).remainder(7).add(2).unsqueeze(-1)
+    env = _MaskedResetCountingEnv(max_steps=limits, batch_size=[lanes], device=device)
+    policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
+    compiler_options = {}
+    if device == "mps":
+        # The eight-step graph otherwise exceeds the M1 Metal kernel buffer limit.
+        compiler_options["max_fusion_unique_io_buffers"] = 24
+    elif device == "cuda:0":
+        compiler_options["triton.cudagraphs"] = variant == "rollout-cudagraph"
+    if variant != "eager":
+        benchmark.extra_info["compiler_options"] = compiler_options
+    if variant == "separate":
+        env.compile(fullgraph=True, options=compiler_options)
+    options = False
+    if variant.startswith("rollout"):
+        options = {
+            "fullgraph": True,
+            "chunk_size": chunk_size,
+            "options": compiler_options,
+        }
+    collector = Collector(
+        env,
+        policy,
+        device=device,
+        frames_per_batch=lanes * horizon,
+        total_frames=-1,
+        compile_policy=(
+            {"options": compiler_options} if variant == "separate" else False
+        ),
+        compile_rollout=options,
+        trust_policy=True,
+        auto_register_policy_transforms=False,
+    )
+    iterator = iter(collector)
+
+    def collect():
+        next(iterator)
+        if device != "cpu":
+            torch.accelerator.synchronize(device)
+
+    try:
+        if device != "cpu":
+            torch.accelerator.synchronize(device)
+        start = time.perf_counter()
+        collect()
+        benchmark.extra_info["first_batch_seconds"] = time.perf_counter() - start
+        for _ in range(4):
+            collect()
+        benchmark.extra_info["transitions_per_batch"] = lanes * horizon
+        benchmark.pedantic(collect, iterations=3, rounds=8)
     finally:
         collector.shutdown()
 

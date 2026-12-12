@@ -180,6 +180,33 @@ Key Features
 - **Profiler-ready**: Set ``TORCHRL_PROFILING=1`` to emit named ranges on the
   collector, env, and policy hot paths — see :ref:`ref_profiling`
 
+.. _compiled_rollout_collection:
+
+Compiling a rollout
+-------------------
+
+Pass ``compile_rollout=True`` to a direct :class:`Collector` to compile policy
+inference, environment stepping, masked resets and trajectory assembly together.
+Use fixed environment specs and keep the policy, environment and storage on one
+device. Policy-only compilation, per-step replay writes and a configured
+``interruptor`` are incompatible with this option.
+
+.. code-block:: python
+
+    collector = Collector(env, policy, device=device, frames_per_batch=1024,
+                          compile_rollout={"chunk_size": 4, "warmup": 1})
+    batch = next(iter(collector))
+
+``chunk_size`` counts steps per environment. The last chunk can be shorter.
+Larger chunks reduce dispatch overhead and can increase compilation time.
+When a replay buffer is attached, random-action warm-up uses one-step chunks
+so another writer can trigger the switch to the policy on the next step.
+With ``use_buffers=False``, the collector assembles the time dimension after
+the compiled steps, preserving policy outputs with varying keys or shapes.
+``warmup`` counts eager chunks, whose transitions are included in the batch.
+Other dictionary entries go to :func:`torch.compile`. On CUDA,
+``{"mode": "reduce-overhead"}`` requests graph replay for eligible workloads.
+
 Collection hooks
 ----------------
 
