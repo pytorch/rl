@@ -1053,8 +1053,9 @@ class TestOfflineToOnlineTrainer:
         "offline_cls, enable_logging",
         [(ReplayBuffer, False), (TensorDictReplayBuffer, True)],
     )
+    @pytest.mark.parametrize("offline_schema", ["env", "dataset"])
     def test_train_grows_online_and_anneals(
-        self, tmp_path, offline_cls, enable_logging
+        self, tmp_path, offline_cls, enable_logging, offline_schema
     ):
         import warnings
 
@@ -1062,6 +1063,7 @@ class TestOfflineToOnlineTrainer:
         from torch import nn
 
         from torchrl.collectors import Collector
+        from torchrl.envs import SelectTransform
         from torchrl.envs.libs.gym import GymEnv
         from torchrl.modules import MLP, ProbabilisticActor, TanhNormal, ValueOperator
         from torchrl.objectives import SACLoss, SoftUpdate
@@ -1110,10 +1112,29 @@ class TestOfflineToOnlineTrainer:
             init_random_frames=0,
         )
 
-        # Seed an offline dataset from the same env so its keys match the online
-        # transitions (no Minari/D4RL required).
+        # Seed an offline dataset from the same env (no Minari/D4RL required).
+        # "env" stores the online transition keys only. "dataset" also stores
+        # fields the online rollouts lack, as Minari/D4RL do, and selects the
+        # transition fields SAC reads, as the example does.
+        data = env.rollout(50).reshape(-1).exclude("collector")
         offline = offline_cls(storage=LazyTensorStorage(200))
-        offline.extend(env.rollout(50).reshape(-1).exclude("collector"))
+        if offline_schema == "dataset":
+            data["episode"] = torch.zeros(data.shape, dtype=torch.long)
+            data["info", "qpos"] = torch.randn(*data.shape, 3)
+        offline.extend(data)
+        if offline_schema == "dataset":
+            offline.append_transform(
+                SelectTransform(
+                    "observation",
+                    "action",
+                    ("next", "observation"),
+                    ("next", "reward"),
+                    ("next", "done"),
+                    ("next", "terminated"),
+                    keep_rewards=False,
+                    keep_dones=False,
+                )
+            )
 
         rb = OfflineToOnlineReplayBuffer(
             offline_dataset=offline,
