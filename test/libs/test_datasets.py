@@ -9,6 +9,7 @@ import doctest
 import errno
 import importlib.util
 import os
+import pickle
 import shutil
 import sys
 import time
@@ -2155,6 +2156,7 @@ class TestOpenX:
         (True, "short_read"),
         ("force", "exception"),
         ("force", "pickle"),
+        ("force", "reopen"),
     ],
 )
 def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failure):
@@ -2194,7 +2196,10 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
         for data in episodes:
             for step in data["data.pickle"]["steps"]:
                 step["language_instruction"] = b"reach"
-    sources = [episodes if failure == "pickle" else InterruptedDownload(), episodes]
+    sources = [
+        InterruptedDownload() if failure in ("short_read", "exception") else episodes,
+        episodes,
+    ]
     if download == "force":
         sources.insert(0, [episode([3, 4])])
     sources = iter(sources)
@@ -2219,6 +2224,20 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
     if failure == "exception":
         with pytest.raises(OSError, match="interrupted download"):
             open_dataset(download)
+    elif failure == "reopen":
+        load_memmap = TensorDict.load_memmap
+
+        def fail_at_published_path(path, **kwargs):
+            if path == tmp_path / "test":
+                raise OSError("cannot reopen replacement")
+            return load_memmap(path, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                TensorDict, "load_memmap", staticmethod(fail_at_published_path)
+            )
+            with pytest.raises(OSError, match="cannot reopen replacement"):
+                open_dataset(download)
     elif failure == "pickle":
         with pytest.raises(RuntimeError, match="Refusing to load pickled"):
             open_dataset(download, allow_pickle=False)
@@ -2237,9 +2256,9 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
 
 
 @pytest.mark.parametrize("readonly", [False, True])
-@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize("phase", ["backup", "unverified", "published"])
 def test_openx_offline_reopen_interrupted_refresh(
-    tmp_path, monkeypatch, readonly, published
+    tmp_path, monkeypatch, readonly, phase
 ):
     staging = tmp_path / ".fixture.incomplete"
     previous = staging / "previous"
@@ -2258,34 +2277,46 @@ def test_openx_offline_reopen_interrupted_refresh(
         ).memmap(path)
     (staging / ".torchrl-openx").touch()
     target = tmp_path / "fixture"
-    if published:
+    if phase != "backup":
         (staging / "prepared").rename(target)
-    if readonly:
+    if phase == "unverified":
+        (staging / "publishing").touch()
+    with monkeypatch.context() as patch:
+        if readonly:
 
-        def deny_lock(*args, **kwargs):
-            raise OSError(errno.EROFS, "read-only filesystem")
+            def deny_lock(*args, **kwargs):
+                raise OSError(errno.EROFS, "read-only filesystem")
 
-        monkeypatch.setattr("torchrl.data.datasets.openx.FileLock.acquire", deny_lock)
-    with pytest.raises(RuntimeError, match="Refusing to load pickled"):
-        OpenXExperienceReplay(
-            "fixture",
-            root=tmp_path,
-            streaming=False,
-            download=False,
-            allow_pickle=False,
+            patch.setattr("torchrl.data.datasets.openx.FileLock.acquire", deny_lock)
+        with pytest.raises(RuntimeError, match="Refusing to load pickled"):
+            OpenXExperienceReplay(
+                "fixture",
+                root=tmp_path,
+                streaming=False,
+                download=False,
+                allow_pickle=False,
+            )
+        dataset = OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=False, allow_pickle=True
         )
-    dataset = OpenXExperienceReplay(
-        "fixture", root=tmp_path, streaming=False, download=False, allow_pickle=True
-    )
     assert [step["instruction"] for step in dataset[:]] == (
-        instructions[::-1] if published else instructions
+        instructions[::-1] if phase == "published" else instructions
     )
-    expected = -observations if published else observations
+    expected = -observations if phase == "published" else observations
     torch.testing.assert_close(dataset[:]["observation", "state"], expected)
     if readonly:
-        assert previous.is_dir() and target.exists() == published
-    else:
-        assert target.is_dir() and not staging.exists()
+        assert previous.is_dir() and target.exists() == (phase != "backup")
+        saved = pickle.dumps(dataset)
+        # A writable reader repairs the directory before a worker receives the buffer.
+        OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=False, allow_pickle=True
+        )
+        worker_data = pickle.loads(saved)[:]
+        torch.testing.assert_close(worker_data["observation", "state"], expected)
+        assert [row["instruction"] for row in worker_data] == [
+            row["instruction"] for row in dataset[:]
+        ]
+    assert target.is_dir() and not staging.exists()
 
 
 def test_openx_preserves_unowned_staging_directory(tmp_path):
