@@ -1,30 +1,18 @@
-# Flaky Test Report - 2026-12-11
+# Flaky Test Report - 2026-12-12
 
 ## Summary
 
-- **Flaky tests**: 5
-- **Newly flaky** (last 7 days): 2
+- **Flaky tests**: 0
+- **Newly flaky** (last 7 days): 0
 - **Resolved**: 0
-- **Total tests analyzed**: 33210
-- **CI runs analyzed**: 60
+- **Total tests analyzed**: 0
+- **CI runs analyzed**: 0
 
 ---
 
-## Flaky Tests
+## No Flaky Tests Detected! 🎉
 
-| Test | Failure Rate | Failures | Flaky Score | Last Failed |
-|------|--------------|----------|-------------|-------------|
-| `...ripts/test_examples.py::test_example[satellite-sac-async]` 🆕 | 30.4% (7/23) | 7 | 0.61 | 2026-12-11 |
-| `...les/scripts/test_examples.py::test_example[satellite-sac]` 🆕 | 30.4% (7/23) | 7 | 0.61 | 2026-12-11 |
-| `...t_fractions_change_during_prefetch_keeps_labels[ensemble]` | 21.2% (35/165) | 35 | 0.42 | 2026-12-10 |
-| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` | 15.2% (25/165) | 25 | 0.30 | 2026-12-11 |
-| `...test_sampler_ensemble_config[strategy1-expected_members1]` | 5.3% (10/187) | 10 | 0.11 | 2026-12-10 |
-
-
-### Newly Flaky Tests
-
-- `.github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac-async]`
-- `.github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac]`
+All tests are passing consistently.
 
 ---
 
@@ -37,4 +25,4 @@
 
 ---
 
-*Generated at 2026-12-11T06:20:55.398587+00:00*
+*Generated at 2026-12-12T06:14:40.059293+00:00*
