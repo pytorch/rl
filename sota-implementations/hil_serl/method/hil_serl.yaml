@@ -1,6 +1,8 @@
 # @package _global_
 reward:
   source: classifier
+demos:
+  cut: classifier
 feedback:
   query_rule: none
 reward_model:

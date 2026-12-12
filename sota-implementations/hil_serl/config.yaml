@@ -1,13 +1,12 @@
 defaults:
   - _self_
-  - method: oracle
+  - method: hil_serl
 
 env:
   task: Lift
   robot: Panda
   control_freq: 20
   max_steps: 100
-  position_only: true
   hard_reset: true
   camera: null
   image_size: 84
@@ -19,8 +18,8 @@ demos:
   cut: simulator
 
 reward:
-  source: oracle
-  classifier_path: null
+  source: classifier
+  classifier_path: classifier.pt
 
 intervention:
   enabled: true
@@ -63,7 +62,7 @@ compile:
   mode: reduce-overhead
 
 logger:
-  backend: wandb
+  backend: csv
   project: hil-serl-learner
   group: null
   run_id: null
@@ -73,7 +72,6 @@ logger:
   eval_every: 5_000
   eval_episodes: 10
   final_eval_episodes: 30
-  onnx_latency: false
   oracle_diagnostics: true
   progress_bar: false
 
@@ -89,9 +87,6 @@ classifier:
   negatives: 1000
   near_miss_share: 0.3
   episode_steps: 100
-  collect_env:
-    position_only: false
-    hard_reset: true
   controller_noise: 0.3
   random_noise: 2.0
   train_episodes: 40

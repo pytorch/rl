@@ -44,16 +44,16 @@ for round in 0 1 2 3 4 5; do
     logger.project="$project_name" \
     logger.group="$group_name" \
     hydra.run.dir=$out/round_$round || { exit_status=1; break; }
-  summary=$(python -c "import json; p = json.load(open('$out/round_$round/protocol.json')); print(int(p['ready']), p['total_questions'], p['total_false_positives'], p['total_human_seconds'])") || { exit_status=1; break; }
-  read ready questions false_positives seconds <<< "$summary"
-  [ "$ready" -eq 1 ] && break
+  summary=$(python -c "import json; p = json.load(open('$out/round_$round/protocol.json')); print(int(p['reviewed_without_false_positives']), p['total_questions'], p['total_false_positives'], p['total_human_seconds'])") || { exit_status=1; break; }
+  read clean questions false_positives seconds <<< "$summary"
+  [ "$clean" -eq 1 ] && break
   if [ ! -d $out/negatives_$round ]; then
     echo "round $round reviewed no false successes, so the next classifier would be the same"
     break
   fi
   negatives="${negatives:+$negatives,}$out/negatives_$round"
 done
-echo "classifier ready=${ready:-0} after round $round: $questions questions, $false_positives false positives"
+echo "round reviewed without false positives=${clean:-0} after round $round: $questions questions, $false_positives false positives"
 
 # Capture the exit status of the Python commands
 # Write the exit status to a file

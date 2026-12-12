@@ -12,7 +12,10 @@ project_name="torchrl-example-check-$current_commit"
 group_name="hil_serl"
 export PYTHONPATH=$(dirname $(dirname $PWD))
 export MUJOCO_GL=disabled OMP_NUM_THREADS=1
-python $PYTHONPATH/sota-implementations/hil_serl/hil_serl.py \
+recipe="$PYTHONPATH/sota-implementations/hil_serl"
+classifier="classifier_${SLURM_JOB_ID}.pt"
+python "$recipe/train_reward_classifier.py" classifier.out="$classifier" && \
+python "$recipe/hil_serl.py" reward.classifier_path="$classifier" \
   demos.path="${HIL_SERL_DEMOS:-null}" \
   logger.backend=wandb \
   logger.project="$project_name" \

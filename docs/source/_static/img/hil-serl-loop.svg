@@ -22,7 +22,6 @@
   <g stroke="#b45309" stroke-width="1.5" fill="#fef3c7">
     <rect x="190" y="40" width="140" height="54" rx="8"/>
     <rect x="530" y="190" width="140" height="54" rx="8"/>
-    <rect x="190" y="190" width="310" height="54" rx="8"/>
   </g>
 
   <g text-anchor="middle" fill="#0f172a">
@@ -35,8 +34,6 @@
     <text x="790" y="72">Online buffer</text>
     <text x="790" y="222">Demo buffer</text>
     <text x="600" y="222">Demonstrations</text>
-    <text x="345" y="213">Person checks the successes</text>
-    <text x="345" y="232">the classifier claims</text>
     <text x="430" y="362">SAC update</text>
   </g>
 
@@ -52,15 +49,12 @@
   </g>
   <g stroke="#b45309" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#arrow-human)">
     <path d="M790 94 V188"/>
-    <path d="M500 205 H515 V130 H600 V96"/>
   </g>
 
   <g font-size="13" fill="#475569">
     <text x="694" y="58" text-anchor="middle">reward</text>
     <text x="800" y="146">corrected steps</text>
     <text x="800" y="163">are stored twice</text>
-    <text x="506" y="140" text-anchor="end">false successes</text>
-    <text x="506" y="157" text-anchor="end">fix the reward</text>
     <text x="646" y="338" text-anchor="middle">half of each batch</text>
     <text x="706" y="390" text-anchor="middle">half of each batch</text>
     <text x="225" y="349" text-anchor="middle">new weights</text>

@@ -4,22 +4,13 @@
 # LICENSE file in the root directory of this source tree.
 """Trains the HIL-SERL success classifier on labelled Lift states.
 
-The training set keeps the paper's ratio of about 200 successes to 1000
-failures, with states just before a success counted as failures.
-classifier.source=synthetic labels scripted and random rollouts with the
-simulator, and classifier.source=human uses recorded demos.
-classifier.input=pixels trains on camera images. classifier.extra_negatives
-adds the false successes saved by hil_serl.py method=hil_serl_review, which is
-how HIL-SERL fixes a classifier. See docs/source/reference/hil_serl.rst.
+By default, train on simulator-labelled states from noisy scripted rollouts.
+See experiments.md for pixel inputs and refitting with reviewed examples.
 
 Usage::
 
-    python train_reward_classifier.py demos.path=/path/to/lift_ph.hdf5 \\
-        classifier.out=classifier.pt
-    python hil_serl.py method=hil_serl_review \\
-        reward.classifier_path=classifier.pt feedback.answers_out=fp_0
-    python train_reward_classifier.py classifier.out=classifier_1.pt \\
-        "classifier.extra_negatives=[fp_0]"
+    python train_reward_classifier.py
+    python hil_serl.py
 """
 from __future__ import annotations
 
@@ -27,7 +18,7 @@ import json
 
 import hydra
 import torch
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 from tensordict import TensorDict
 from tensordict.nn import TensorDictModule
 from torch import nn
@@ -47,9 +38,9 @@ from utils import (
 class NoisyController(nn.Module):
     """The scripted controller with added noise. A noise level of 2 is close to random."""
 
-    def __init__(self, noise_std: float, full_pose: bool):
+    def __init__(self, noise_std: float):
         super().__init__()
-        self.controller = ScriptedLiftController(full_pose=full_pose)
+        self.controller = ScriptedLiftController()
         self.noise_std = noise_std
 
     def forward(self, observation):
@@ -73,10 +64,9 @@ def collect(cfg, episodes: int, noise_std: float, steps: int, seed: int) -> Tens
     transforms = [DoubleToFloat(), StepCounter(max_steps=steps)]
     if pixels:
         transforms.insert(1, RenderCamera(cfg.env.camera, cfg.env.image_size))
-    env = TransformedEnv(make_base_env(cfg), Compose(*transforms))
-    env.set_seed(seed)
+    env = TransformedEnv(make_base_env(cfg, seed=seed), Compose(*transforms))
     policy = TensorDictModule(
-        NoisyController(noise_std, full_pose=not cfg.env.position_only),
+        NoisyController(noise_std),
         in_keys=["observation"],
         out_keys=["action"],
     )
@@ -190,7 +180,6 @@ def main(cfg: DictConfig):
     torch.manual_seed(ccfg.seed)
     generator = torch.Generator().manual_seed(ccfg.seed)
     steps = ccfg.episode_steps
-    collect_cfg = OmegaConf.merge(cfg, {"env": ccfg.collect_env})
     train_seed, held_out_seed = torch.randint(
         2**31, (2,), generator=torch.Generator().manual_seed(ccfg.seed)
     ).tolist()
@@ -198,9 +187,9 @@ def main(cfg: DictConfig):
     def dataset(episodes, seed):
         return torch.cat(
             [
-                collect(collect_cfg, episodes, ccfg.controller_noise, steps, seed),
+                collect(cfg, episodes, ccfg.controller_noise, steps, seed),
                 collect(
-                    collect_cfg,
+                    cfg,
                     max(episodes // 4, 1),
                     ccfg.random_noise,
                     steps,
@@ -239,7 +228,11 @@ def main(cfg: DictConfig):
         extra["steps_to_success"] = torch.zeros(len(extra), dtype=torch.long)
         train = torch.cat([train, extra])
 
-    device = get_available_device()
+    device = (
+        torch.device(cfg.network.device)
+        if cfg.network.device
+        else get_available_device()
+    )
     if ccfg.input == "pixels":
         classifier = PixelSuccessClassifier(cfg.env.camera, cfg.env.image_size)
     else:

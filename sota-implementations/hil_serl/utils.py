@@ -80,7 +80,7 @@ def _gym_success_wrapper():
     return LiftSuccessInfo
 
 
-def make_base_env(cfg, device="cpu"):
+def make_base_env(cfg, device="cpu", *, seed: int | None = None):
     """Robosuite Lift with the four observation groups the robomimic demos store.
 
     Importing robosuite sets MUJOCO_GL to egl; the original value is restored
@@ -104,6 +104,7 @@ def make_base_env(cfg, device="cpu"):
     suite_env = robosuite.make(
         cfg.env.task,
         robots=cfg.env.robot,
+        seed=cfg.env.seed if seed is None else seed,
         has_renderer=False,
         has_offscreen_renderer=False,
         use_camera_obs=False,
@@ -121,34 +122,7 @@ def make_base_env(cfg, device="cpu"):
             ["success"], spec={"success": Binary(n=1, shape=(1,), dtype=torch.bool)}
         )
     )
-    if cfg.env.position_only:
-        env = TransformedEnv(env, PositionGripperActions())
     return env
-
-
-class PositionGripperActions(Transform):
-    """Gives the policy a 4-D action, a position change and a gripper command, with rotation held at zero."""
-
-    def __init__(self):
-        super().__init__(in_keys_inv=["action"], out_keys_inv=["action"])
-
-    def _inv_apply_transform(self, action: torch.Tensor) -> torch.Tensor:
-        return torch.cat(
-            [action[..., :3], action.new_zeros(*action.shape[:-1], 3), action[..., 3:]],
-            -1,
-        )
-
-    def transform_input_spec(self, input_spec):
-        input_spec = input_spec.clone()
-        spec = input_spec["full_action_spec", "action"]
-        input_spec["full_action_spec", "action"] = Bounded(
-            -1.0,
-            1.0,
-            shape=(*spec.shape[:-1], 4),
-            dtype=spec.dtype,
-            device=spec.device,
-        )
-        return input_spec
 
 
 class EpisodeSuccess(Transform):
@@ -367,6 +341,8 @@ def make_env(
     classifier: SuccessClassifier | None = None,
     device="cpu",
     terminate_on_success: bool = True,
+    *,
+    seed: int | None = None,
 ):
     """Lift with a success reward from the classifier when given, and from the simulator otherwise.
 
@@ -400,16 +376,15 @@ def make_env(
     if terminate_on_success:
         transforms.append(TerminateTransform(lambda next_td: next_td.get(success_key)))
     transforms += [StepCounter(max_steps=cfg.env.max_steps), RewardSum()]
-    env = TransformedEnv(make_base_env(cfg, device=device), Compose(*transforms))
-    env.set_seed(cfg.env.seed)
-    return env
+    return TransformedEnv(
+        make_base_env(cfg, device=device, seed=seed), Compose(*transforms)
+    )
 
 
 class ScriptedLiftController(nn.Module):
     """A hand-written Lift controller: move above the cube, go down, close, lift.
 
-    Returns a position change and a gripper command, or the full 7-D action
-    when full_pose is True.
+    Returns the seven robosuite action components with zero rotation.
     """
 
     def __init__(
@@ -422,7 +397,6 @@ class ScriptedLiftController(nn.Module):
         in_hand: float = 0.03,
         min_width: float = 0.01,
         grasp_depth: float = 0.01,
-        full_pose: bool = False,
     ):
         super().__init__()
         self.gain = gain
@@ -433,7 +407,6 @@ class ScriptedLiftController(nn.Module):
         self.in_hand = in_hand
         self.min_width = min_width
         self.grasp_depth = grasp_depth
-        self.full_pose = full_pose
 
     def forward(self, observation):
         cube = observation[..., CUBE_POS]
@@ -461,9 +434,7 @@ class ScriptedLiftController(nn.Module):
         )
         move = ((target - eef) * self.gain).clamp(-1.0, 1.0)
         grip = torch.where(grasping | holding, 1.0, -1.0)
-        if self.full_pose:
-            return torch.cat([move, torch.zeros_like(move), grip], -1)
-        return torch.cat([move, grip], -1)
+        return torch.cat([move, torch.zeros_like(move), grip], -1)
 
 
 class StallIntervener(nn.Module):
@@ -542,7 +513,7 @@ def make_intervener(cfg) -> TensorDictModule:
     icfg = cfg.intervention
     return TensorDictModule(
         StallIntervener(
-            ScriptedLiftController(full_pose=not cfg.env.position_only),
+            ScriptedLiftController(),
             stall_steps=icfg.stall_steps,
             stall_speed=icfg.stall_speed,
             workspace_radius=icfg.workspace_radius,
@@ -751,7 +722,6 @@ def load_demos(
     num_demos: int,
     *,
     classifier: SuccessClassifier | None = None,
-    position_only: bool = False,
     cut: Literal["simulator", "classifier"] = "simulator",
     camera: str | None = None,
     image_size: int = 84,
@@ -783,8 +753,10 @@ def load_demos(
                 -1,
             ).float()
             action = torch.as_tensor(demo["actions"][()]).float()
-            if position_only:
-                action = action[..., [0, 1, 2, 6]]
+            if action.shape[-1] != 7:
+                raise ValueError(
+                    f"{name} needs seven Lift action components, got {action.shape[-1]}."
+                )
             success = torch.as_tensor(demo["rewards"][()]).bool().unsqueeze(-1)
             next_data = TensorDict(observation=next_obs, batch_size=[len(next_obs)])
             if camera is not None:
@@ -820,9 +792,11 @@ def collect_scripted_demos(
 
     Used when no robomimic file is given, for example in CI.
     """
-    env = make_env(cfg, terminate_on_success=cfg.demos.cut != "classifier")
+    env = make_env(
+        cfg, terminate_on_success=cfg.demos.cut != "classifier", seed=cfg.env.seed + 2
+    )
     policy = TensorDictModule(
-        ScriptedLiftController(full_pose=not cfg.env.position_only),
+        ScriptedLiftController(),
         in_keys=["observation"],
         out_keys=["action"],
     )
@@ -866,7 +840,6 @@ def make_demos(cfg, classifier: SuccessClassifier | None = None):
             cfg.demos.path,
             cfg.demos.num_demos,
             classifier=classifier,
-            position_only=cfg.env.position_only,
             cut=cfg.demos.cut,
             camera=cfg.env.camera,
             image_size=cfg.env.image_size,

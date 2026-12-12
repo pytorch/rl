@@ -95,7 +95,7 @@ uv pip install \
   "imageio==2.26.0" \
   dm_control \
   "mujoco<3.3.6" \
-  robosuite \
+  "robosuite>=1.5.2" \
   h5py \
   mlflow \
   av \
