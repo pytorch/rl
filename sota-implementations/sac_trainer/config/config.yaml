@@ -117,7 +117,7 @@ collector:
   frames_per_batch: 1000
   num_workers: 4
   init_random_frames: 2500
-  track_policy_version: true
+  track_policy_version: false
   _partial_: true
 
 # Replay buffer configuration

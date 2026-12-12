@@ -859,7 +859,10 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
     ):
         replay_buffer._transform[1].module.value_network = critic_network
 
-    if not isinstance(collector, BaseCollector):
+    # a collector built here is shut down if the trainer cannot be built, so
+    # its worker processes do not outlive the error
+    owns_collector = not isinstance(collector, BaseCollector)
+    if owns_collector:
         # then it's a partial config
         if not async_collection:
             collector = collector()
@@ -903,49 +906,54 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
     if not isinstance(gae, (GAE, TensorDictModuleBase)) and gae is not None:
         gae = gae()
 
-    trainer = trainer_cls(
-        collector=collector,
-        total_frames=total_frames,
-        frame_skip=frame_skip,
-        optim_steps_per_batch=optim_steps_per_batch,
-        loss_module=loss_module,
-        optimizer=optimizer,
-        lr_scheduler=lr_scheduler,
-        target_net_updater=target_net_updater,
-        logger=logger,
-        clip_grad_norm=clip_grad_norm,
-        clip_norm=clip_norm,
-        progress_bar=progress_bar,
-        seed=seed,
-        save_trainer_interval=save_trainer_interval,
-        log_interval=log_interval,
-        save_trainer_file=save_trainer_file,
-        checkpoint=checkpoint,
-        checkpoint_rotation=checkpoint_rotation,
-        checkpoint_metadata=checkpoint_metadata,
-        replay_buffer=replay_buffer,
-        batch_size=batch_size,
-        gamma=gamma,
-        lmbda=lmbda,
-        enable_logging=enable_logging,
-        log_rewards=log_rewards,
-        log_actions=log_actions,
-        log_observations=log_observations,
-        num_epochs=num_epochs,
-        async_collection=async_collection,
-        add_gae=add_gae,
-        gae=gae,
-        weight_update_map=weight_update_map,
-        log_timings=log_timings,
-        auto_log_optim_steps=auto_log_optim_steps,
-        done_key=done_key,
-        terminated_key=terminated_key,
-        reward_key=reward_key,
-        episode_reward_key=episode_reward_key,
-        action_key=action_key,
-        observation_key=observation_key,
-        telemetry=telemetry,
-    )
+    try:
+        trainer = trainer_cls(
+            collector=collector,
+            total_frames=total_frames,
+            frame_skip=frame_skip,
+            optim_steps_per_batch=optim_steps_per_batch,
+            loss_module=loss_module,
+            optimizer=optimizer,
+            lr_scheduler=lr_scheduler,
+            target_net_updater=target_net_updater,
+            logger=logger,
+            clip_grad_norm=clip_grad_norm,
+            clip_norm=clip_norm,
+            progress_bar=progress_bar,
+            seed=seed,
+            save_trainer_interval=save_trainer_interval,
+            log_interval=log_interval,
+            save_trainer_file=save_trainer_file,
+            checkpoint=checkpoint,
+            checkpoint_rotation=checkpoint_rotation,
+            checkpoint_metadata=checkpoint_metadata,
+            replay_buffer=replay_buffer,
+            batch_size=batch_size,
+            gamma=gamma,
+            lmbda=lmbda,
+            enable_logging=enable_logging,
+            log_rewards=log_rewards,
+            log_actions=log_actions,
+            log_observations=log_observations,
+            num_epochs=num_epochs,
+            async_collection=async_collection,
+            add_gae=add_gae,
+            gae=gae,
+            weight_update_map=weight_update_map,
+            log_timings=log_timings,
+            auto_log_optim_steps=auto_log_optim_steps,
+            done_key=done_key,
+            terminated_key=terminated_key,
+            reward_key=reward_key,
+            episode_reward_key=episode_reward_key,
+            action_key=action_key,
+            observation_key=observation_key,
+            telemetry=telemetry,
+        )
+    except Exception:
+        if owns_collector:
+            collector.shutdown()
+        raise
     _register_trainer_hooks(trainer, hooks)
     return trainer
 
