@@ -1534,6 +1534,16 @@ def test_minari_prepared_bytes_missions_load(tmp_path, split_trajs):
     with open(path / "env_metadata.json", "w") as file:
         json.dump({"observation_space": None, "action_space": None}, file)
 
+    # A cache that the user does not trust is refused
+    with pytest.raises(RuntimeError, match="allow_pickle=True"):
+        MinariExperienceReplay(
+            "bytes-missions-v0",
+            batch_size=2,
+            root=tmp_path,
+            download=False,
+            split_trajs=split_trajs,
+            allow_pickle=False,
+        )
     dataset = MinariExperienceReplay(
         "bytes-missions-v0",
         batch_size=2,
@@ -1568,6 +1578,16 @@ def test_openx_prepared_bytes_instructions_load(tmp_path):
     data.memmap(path)
     assert (path / "language_instruction" / "pickle.pkl").exists()
 
+    # A cache that the user does not trust is refused
+    with pytest.raises(RuntimeError, match="allow_pickle=True"):
+        OpenXExperienceReplay(
+            "bytes-instructions",
+            batch_size=2,
+            root=tmp_path,
+            download=False,
+            streaming=False,
+            allow_pickle=False,
+        )
     dataset = OpenXExperienceReplay(
         "bytes-instructions",
         batch_size=2,

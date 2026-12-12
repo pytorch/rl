@@ -168,6 +168,12 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             Be mindful that this can result in effective `batch_size`  shorter
             than the one asked for! Trajectories can be split using
             :func:`torchrl.collectors.split_trajectories`. Defaults to ``True``.
+        allow_pickle (bool, optional): whether a dataset that is not streamed
+            may be loaded from a cache that holds pickled entries, such as
+            instructions stored as bytes. ``True`` trusts the files under
+            ``root``. Pass ``False`` when ``root`` points to a cache that you
+            do not trust: the load then raises instead of unpickling.
+            Defaults to ``True``.
 
     Examples:
         >>> from torchrl.data.datasets import OpenXExperienceReplay
@@ -316,6 +322,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         transform: torchrl.envs.Transform | None = None,  # noqa-F821
         split_trajs: bool = False,
         strict_length: bool = True,
+        allow_pickle: bool = True,
     ):
         if download is None and streaming is None:
             download = False
@@ -333,6 +340,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         self.slice_len = slice_len
         self.pad = pad
         self.strict_length = strict_length
+        self.allow_pickle = allow_pickle
         if (self.num_slices is not None) and (self.slice_len is not None):
             raise ValueError("num_slices or slice_len can be not None, but not both.")
         if split_trajs:
@@ -357,7 +365,9 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 storage = self._download_and_preproc()
             else:
                 storage = TensorStorage(
-                    TensorDict.load_memmap(self.root / dataset_id, allow_pickle=True)
+                    TensorDict.load_memmap(
+                        self.root / dataset_id, allow_pickle=self.allow_pickle
+                    )
                 )
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
