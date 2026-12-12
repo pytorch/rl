@@ -751,11 +751,14 @@ class _StreamingSampler(Sampler):
 
 
 def _episode_len(steps):
-    # Some OpenX datasets (e.g. berkeley_autolab_ur5, taco_play) repeat the
-    # final step and flag both copies with is_last: when an episode ends with
-    # consecutive is_last steps, only the first of them is kept. Callers drop
-    # the copies after _format_data, so the kept step's ("next", "observation")
-    # comes from the copy rather than from padding.
+    """Return the episode length without its repeated final steps.
+
+    Some OpenX datasets (e.g., berkeley_autolab_ur5, taco_play) repeat the
+    final step and mark both copies with is_last. When an episode ends with
+    consecutive is_last steps, only the first of them is kept. Callers
+    truncate after _format_data so the kept step's next observation comes
+    from the copy instead of padding.
+    """
     end = len(steps)
     while end > 1 and steps[end - 1]["is_last"] and steps[end - 2]["is_last"]:
         end -= 1
