@@ -612,7 +612,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                         td = td.expand(2, *td.shape)
                         _format_data(td, 0)
                         td = td[0]
-                total_frames += len(data["data.pickle"]["steps"])
+                total_frames += _episode_len(data["data.pickle"]["steps"])
             td_data = td.expand(total_frames)
 
             def expand_non_tensor(x):
@@ -632,13 +632,12 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     pbar = dataset
                 written = 0
                 for episode, data in enumerate(pbar):
+                    steps = data["data.pickle"]["steps"]
                     current_ep = torch.stack(
-                        [
-                            _make_tensordict_image_conv(step)
-                            for step in data["data.pickle"]["steps"]
-                        ]
+                        [_make_tensordict_image_conv(step) for step in steps]
                     ).contiguous()
                     _format_data(current_ep, episode)
+                    current_ep = current_ep[: _episode_len(steps)]
                     stop = written + len(current_ep)
                     td_data[written:stop] = current_ep
                     written = stop
@@ -796,10 +795,12 @@ class _StreamingStorage(Storage):
         for data in self.dataset:
             if self.base_path:
                 data = data[self.base_path]
+            steps = data["steps"]
             data = torch.stack(
-                [_make_tensordict_image_conv(step) for step in data["steps"]]
+                [_make_tensordict_image_conv(step) for step in steps]
             ).contiguous()
             _format_data(data, episode)
+            data = data[: _episode_len(steps)]
             if self.slice_len is not None:
                 yield _slice_data(data, slice_len=self.slice_len, pad_value=self.pad)
             else:
@@ -843,10 +844,12 @@ class _StreamingStorage(Storage):
 
             if self.base_path:
                 data = data[self.base_path]
+            steps = data["steps"]
             data = torch.stack(
-                [_make_tensordict_image_conv(step) for step in data["steps"]]
+                [_make_tensordict_image_conv(step) for step in steps]
             ).contiguous()
             _format_data(data, episode)
+            data = data[: _episode_len(steps)]
             data = _slice_data(data, slice_len=slice_len, pad_value=self.pad)
             data_list.append(data)
             total += data.numel()
@@ -942,6 +945,21 @@ class _StreamingSampler(Sampler):
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         ...
+
+
+def _episode_len(steps):
+    """Return the episode length without its repeated final steps.
+
+    Some OpenX datasets (e.g., berkeley_autolab_ur5, taco_play) repeat the
+    final step and mark both copies with is_last. When an episode ends with
+    consecutive is_last steps, only the first of them is kept. Callers
+    truncate after _format_data so the kept step's next observation comes
+    from the copy instead of padding.
+    """
+    end = len(steps)
+    while end > 1 and steps[end - 1]["is_last"] and steps[end - 2]["is_last"]:
+        end -= 1
+    return end
 
 
 OPENX_KEY_MAP = {
