@@ -23,7 +23,8 @@ Forced refresh raises `FileExistsError` if the dataset directory is a symlink.
 - **shuffle** (*bool**,**optional*) - Shuffle trajectories. Defaults to `True`.
 - **num_slices** (*int**,**optional*) - Slices per batch. Defaults to `None`.
 - **slice_len** (*int**,**optional*) - Steps per slice. Mutually exclusive with `num_slices`.
-For batched streaming, set either to a divisor of the batch size. Defaults to `None`.
+For batched streaming, one of the two is required and must divide the batch
+size, otherwise a `ValueError` is raised. Defaults to `None`.
 - **replacement** (*bool**,**optional*) - Sample slices with replacement. Defaults to
 `None` (enabled for cached slices, disabled for streams).
 - **pad** (*bool**or*[*float*](torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float)*,**optional*) - Short streamed slices use zero for either boolean,
