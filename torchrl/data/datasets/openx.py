@@ -4,20 +4,23 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import json
 import os
 import shutil
-import tempfile
-from collections.abc import Callable
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from tensordict import make_tensordict, NonTensorData, pad, TensorDict
 from tensordict.utils import _is_non_tensor
 
+from torchrl._utils import logger as torchrl_logger
 from torchrl.data.datasets.common import BaseDatasetExperienceReplay
 from torchrl.data.datasets.utils import _get_root_dir
 from torchrl.data.replay_buffers.replay_buffers import TensorDictReplayBuffer
@@ -29,209 +32,57 @@ from torchrl.data.replay_buffers.samplers import (
 from torchrl.data.replay_buffers.storages import _collate_id, Storage, TensorStorage
 from torchrl.data.replay_buffers.writers import ImmutableDatasetWriter, Writer
 
+if os.name == "nt":
+    import portalocker
+else:
+    import fcntl
+
 _has_datasets = importlib.util.find_spec("datasets", None) is not None
 _has_tv = importlib.util.find_spec("torchvision", None) is not None
+_OPENX_STAGING_MARKER = ".torchrl-openx"
 
 
 class OpenXExperienceReplay(BaseDatasetExperienceReplay):
-    """Open X-Embodiment datasets experience replay.
-
-    The Open X-Embodiment Dataset contains 1M+ real robot trajectories
-    spanning 22 robot embodiments, collected through a collaboration between
-    21 institutions, demonstrating 527 skills (160266 tasks).
-
-    Website: https://robotics-transformer-x.github.io/
-
-    GitHub: https://github.com/google-deepmind/open_x_embodiment
-
-    Paper: https://arxiv.org/abs/2310.08864
-
-    The data format follows the :ref:`TED convention <TED-format>`.
-
-    .. note::
-        Non-tensor data will be written in the tensordict data using the
-        :class:`~tensordict.tensorclass.NonTensorData` primitive.
-        For instance, the `language_instruction` field in the data will
-        be stored in `data.get_non_tensor("language_instruction")` (or equivalently
-        `data.get("language_instruction").data`). See the documentation of this
-        class for more information on how to interact with non-tensor data
-        stored in a :class:`~tensordict.TensorDict`.
+    """Stream or cache robot trajectories in :ref:`TED format <TED-format>`.
 
     Args:
-        dataset_id (str): The dataset to be downloaded.
-            Must be part of ``OpenXExperienceReplay.available_datasets``.
-        batch_size (int): Batch-size used during sampling.
-            Can be overridden by `data.sample(batch_size)` if necessary.
-            See ``num_slices`` and ``slice_len`` keyword arguments for a refined
-            sampling strategy.
-            If the ``batch_size`` is ``None`` (default), iterating over the
-            dataset will deliver trajectories one at a time *whereas* calling
-            :meth:`sample` will *still* require a batch-size to be provided.
+        dataset_id (str): Name from ``available_datasets``.
+        batch_size (int, optional): Transitions per batch. With ``None`` (default),
+            pass a size to ``sample()`` or iterate over trajectories.
 
     Keyword Args:
-        shuffle (bool, optional): if ``True``, trajectories are delivered in a
-            random order when the dataset is iterated over.
-            If ``False``, the dataset is iterated over in the pre-defined order.
-
-            .. warning::
-              shuffle=False will also impact the sampling. We advice users to
-              create a copy of the dataset where the ``shuffle`` attribute of the
-              sampler is set to ``False`` if they wish to enjoy the two different
-              behaviors (shuffled and not) within the same code base.
-
-        num_slices (int, optional): the number of slices in a batch. This
-            corresponds to the number of trajectories present in a batch.
-            Once collected, the batch is presented as a concatenation of
-            sub-trajectories that can be recovered through `batch.reshape(num_slices, -1)`.
-            The `batch_size` must be divisible by `num_slices` if provided.
-            This argument is exclusive with ``slice_len``.
-            If the ``num_slices`` argument equates the ``batch_size``, each sample
-            will belong to a different trajectory.
-            If neither ``slice_len`` nor ``num_slice`` are provided:
-            whenever a trajectory has a length shorter than the
-            batch-size, a contiguous slice of it of length `batch_size` will be
-            sampled. If the trajectory length is insufficient, an exception will
-            be raised unless `pad` is not `None`.
-        slice_len (int, optional): the length of slices in a batch. This
-            corresponds to the length of trajectories present in a batch.
-            Once collected, the batch is presented as a concatenation of
-            sub-trajectories that can be recovered through `batch.reshape(-1, slice_len)`.
-            The `batch_size` must be divisible by `slice_len` if provided.
-            This argument is exclusive with ``num_slice``.
-            If the ``slice_len`` argument equates ``1``, each sample
-            will belong to a different trajectory.
-            If neither ``slice_len`` nor ``num_slice`` are provided:
-            whenever a trajectory has a length shorter than the
-            batch-size, a contiguous slice of it of length `batch_size` will be
-            sampled. If the trajectory length is insufficient, an exception will
-            be raised unless `pad` is not `None`.
-
-            .. note::
-              The ``slice_len`` (but not ``num_slices``) can be used when
-              iterating over a dataset without passing a batch-size in the,
-              constructor. In these cases, a random sub-sequence of the
-              trajectory will be chosen.
-
-        replacement (bool, optional): if ``False``, sampling will be done
-            without replacement. Defaults to ``True`` for downloaded datasets,
-            ``False`` for streamed datasets.
-        pad (bool, :obj:`float` or None): if ``True``, trajectories of insufficient length
-            given the `slice_len` or `num_slices` arguments will be padded with
-            0s. If another value is provided, it will be used for padding. If
-            ``False`` or ``None`` (default) any encounter with a trajectory of
-            insufficient length will raise an exception.
-        root (Path or str, optional): The OpenX dataset root directory.
-            The actual dataset memory-mapped files will be saved under
-            `<root>/<dataset_id>`. If none is provided, it defaults to
-            `~/.cache/torchrl/atari`.openx`.
-        streaming (bool, optional): if ``True``, the data won't be downloaded but
-            read from a stream instead.
-
-            .. note:: The formatting of the data **will change** when `download=True`
-                compared to `streaming=True`. If the data is downloaded and
-                the sampler is left untouched (ie, `num_slices=None`, `slice_len=None`
-                and `sampler=None`, transitions will be sampled randomly from
-                the dataset. This isn't possible at a reasonable cost with
-                `streaming=True`: in this case, trajectories will be sampled
-                one at a time and delivered as such (with cropping to comply with
-                the batch-size etc). The behavior of the two modalities is
-                much more similar when `num_slices` and `slice_len` are specified,
-                as in these cases, views of sub-episodes will be returned in both
-                cases.
-
-        download (bool or str, optional): Whether the dataset should be downloaded if
-            not found. Defaults to ``True``. Download can also be passed as "force",
-            in which case the downloaded data will be overwritten.
-        sampler (Sampler, optional): the sampler to be used. If none is provided
-            a default RandomSampler() will be used.
-        writer (Writer, optional): the writer to be used. If none is provided
-            a default :class:`~torchrl.data.replay_buffers.writers.ImmutableDatasetWriter` will be used.
-        collate_fn (callable, optional): merges a list of samples to form a
-            mini-batch of Tensor(s)/outputs.  Used when using batched
-            loading from a map-style dataset.
-        pin_memory (bool): whether pin_memory() should be called on the rb
-            samples.
-        prefetch (int, optional): number of next batches to be prefetched
-            using multithreading.
-        transform (Transform, optional): Transform to be executed when sample() is called.
-            To chain transforms use the :class:`~torchrl.envs.transforms.transforms.Compose` class.
-        split_trajs (bool, optional): if ``True``, the trajectories will be split
-            along the first dimension and padded to have a matching shape.
-            To split the trajectories, the ``"done"`` signal will be used, which
-            is recovered via ``done = truncated | terminated``. In other words,
-            it is assumed that any ``truncated`` or ``terminated`` signal is
-            equivalent to the end of a trajectory.
-            Defaults to ``False``.
-        strict_length (bool, optional): if ``False``, trajectories of length
-            shorter than `slice_len` (or `batch_size // num_slices`) will be
-            allowed to appear in the batch.
-            Be mindful that this can result in effective `batch_size`  shorter
-            than the one asked for! Trajectories can be split using
-            :func:`torchrl.collectors.split_trajectories`. Defaults to ``True``.
+        streaming (bool, optional): Stream instead of opening a memmap. Defaults to
+            ``None``, which streams unless a download is requested.
+        download (bool or str, optional): In cached mode, ``True`` builds on a miss,
+            ``False`` opens offline, and ``"force"`` rebuilds. Defaults to ``None`` (build on miss).
+            Forced refresh raises ``FileExistsError`` if the dataset directory is a symlink.
+        root (str or Path, optional): Cache parent. Defaults to ``~/.cache/torchrl/openx``.
+        allow_pickle (bool, optional): Permit pickled fields in a trusted cache.
+            ``None`` (default) trusts a fresh download and uses TensorDict's default on reopen.
+        shuffle (bool, optional): Shuffle trajectories. Defaults to ``True``.
+        num_slices (int, optional): Slices per batch. Defaults to ``None``.
+        slice_len (int, optional): Steps per slice. Mutually exclusive with ``num_slices``.
+            For batched streaming, set either to a divisor of the batch size. Defaults to ``None``.
+        replacement (bool, optional): Sample slices with replacement. Defaults to
+            ``None`` (enabled for cached slices, disabled for streams).
+        pad (bool or float, optional): Short streamed slices use zero for either boolean,
+            or the given numeric value. ``None`` (default) raises on short slices.
+        strict_length (bool, optional): Require full-length cached slices. Defaults to ``True``.
+        sampler (Sampler, optional): Custom sampler. ``None`` (default) selects one for the mode.
+        writer (Writer, optional): Replay writer. ``None`` (default) selects an immutable writer.
+        collate_fn (Callable, optional): Batch collation. ``None`` (default) uses the identity.
+        pin_memory (bool, optional): Pin sampled batches. Defaults to ``False``.
+        prefetch (int, optional): Batches to prefetch. Defaults to ``None`` (disabled).
+        transform (Transform, optional): Batch transform. Defaults to ``None``.
+        split_trajs (bool, optional): Reserved. Only ``False`` (default) is supported.
 
     Examples:
         >>> from torchrl.data.datasets import OpenXExperienceReplay
-        >>> import tempfile
-        >>> # Download the data, and sample 128 elements in each batch out of two trajectories
-        >>> num_slices = 2
-        >>> with tempfile.TemporaryDirectory() as root:
-        ...     dataset = OpenXExperienceReplay("cmu_stretch", batch_size=128,
-        ...         num_slices=num_slices, download=True, streaming=False,
-        ...         root=root,
-        ...         )
-        ...     for batch in dataset:
-        ...         print(batch.reshape(num_slices, -1))
-        ...         break
-        TensorDict(
-            fields={
-                action: Tensor(shape=torch.Size([2, 64, 8]), device=cpu, dtype=torch.float64, is_shared=False),
-                discount: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.float32, is_shared=False),
-                done: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
-                episode: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.int32, is_shared=False),
-                index: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.int64, is_shared=False),
-                is_init: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.bool, is_shared=False),
-                language_embedding: Tensor(shape=torch.Size([2, 64, 512]), device=cpu, dtype=torch.float64, is_shared=False),
-                language_instruction: NonTensorData(
-                    data='lift open green garbage can lid',
-                    batch_size=torch.Size([2, 64]),
-                    device=cpu,
-                    is_shared=False),
-                next: TensorDict(
-                    fields={
-                        done: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
-                        observation: TensorDict(
-                            fields={
-                                image: Tensor(shape=torch.Size([2, 64, 3, 128, 128]), device=cpu, dtype=torch.uint8, is_shared=False),
-                                state: Tensor(shape=torch.Size([2, 64, 4]), device=cpu, dtype=torch.float64, is_shared=False)},
-                            batch_size=torch.Size([2, 64]),
-                            device=cpu,
-                            is_shared=False),
-                        reward: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.float32, is_shared=False),
-                        terminated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
-                        truncated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False)},
-                    batch_size=torch.Size([2, 64]),
-                    device=cpu,
-                    is_shared=False),
-                observation: TensorDict(
-                    fields={
-                        image: Tensor(shape=torch.Size([2, 64, 3, 128, 128]), device=cpu, dtype=torch.uint8, is_shared=False),
-                        state: Tensor(shape=torch.Size([2, 64, 4]), device=cpu, dtype=torch.float64, is_shared=False)},
-                    batch_size=torch.Size([2, 64]),
-                    device=cpu,
-                    is_shared=False),
-                terminated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
-                truncated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False)},
-            batch_size=torch.Size([2, 64]),
-            device=cpu,
-            is_shared=False)
-        >>> # Read data from a stream. Deliver entire trajectories when iterating
-        >>> dataset = OpenXExperienceReplay("cmu_stretch",
-        ...     num_slices=num_slices, download=False, streaming=True)
-        >>> for data in dataset: # data does not have a consistent shape
-        ...     break
-        >>> # Define batch-size dynamically
-        >>> data = dataset.sample(128)  # delivers 2 sub-trajectories of length 64
+        >>> replay = OpenXExperienceReplay("cmu_stretch", download=True, num_slices=2)  # doctest: +SKIP
+        >>> replay.sample(128).reshape(2, 64)["observation", "image"].shape  # doctest: +SKIP
+        torch.Size([2, 64, 3, 128, 128])
 
+    Reference: `Open X-Embodiment Collaboration (2023) <https://arxiv.org/abs/2310.08864>`_.
     """
 
     available_datasets = [
@@ -307,7 +158,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         replacement: bool | None = None,
         streaming: bool | None = None,
         root: str | Path | None = None,
-        download: bool | None = None,
+        download: bool | Literal["force"] | None = None,
+        allow_pickle: bool | None = None,
         sampler: Sampler | None = None,
         writer: Writer | None = None,
         collate_fn: Callable | None = None,
@@ -348,15 +200,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 root = _get_root_dir("openx")
                 os.makedirs(root, exist_ok=True)
             self.root = Path(root)
-            if self.download == "force" or (
-                self.download and not self._is_downloaded()
-            ):
-                if download == "force" and os.path.exists(self.data_path_root):
-                    shutil.rmtree(self.data_path_root)
-
-                storage = self._download_and_preproc()
-            else:
-                storage = TensorStorage(TensorDict.load_memmap(self.root / dataset_id))
+            storage = self._open_storage(allow_pickle=allow_pickle)
             if num_slices is not None or slice_len is not None:
                 if sampler is not None:
                     raise ValueError(
@@ -472,76 +316,302 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
     def _is_downloaded(self):
         return os.path.exists(self.data_path_root)
 
-    def _download_and_preproc(self):
+    def _open_storage(self, *, allow_pickle: bool | None) -> TensorStorage:
+        target = self.data_path_root
+        staging = target.with_name(f".{target.name}.incomplete")
+        marker = staging / _OPENX_STAGING_MARKER
+        previous = staging / "previous"
+        prepared = staging / "prepared"
+        publishing = staging / "publishing"
+        if self.download:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.parent.is_dir():
+            raise FileNotFoundError(f"OpenX cache does not exist at {target}")
+
+        lock_path = target.with_name(f".{target.name}.lock")
+        with ExitStack() as stack:
+            try:
+                needs_writer = self.download == "force"
+                if not needs_writer:
+                    stack.enter_context(_openx_cache_lock(lock_path, shared=True))
+                    needs_writer = _owns_openx_staging(staging) or (
+                        self.download and not target.exists()
+                    )
+                if needs_writer:
+                    # Release the shared lock before waiting for exclusive access.
+                    # Another writer can finish the build or recovery in between.
+                    stack.close()
+                    stack.enter_context(_openx_cache_lock(lock_path, shared=False))
+                    if _owns_openx_staging(staging):
+                        _recover_openx_staging(staging, target)
+            except OSError as error:
+                if (
+                    error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
+                    or self.download == "force"
+                ):
+                    raise
+                # Lock creation or restoring the backup can fail on a read-only mount.
+                stack.close()
+                stack.enter_context(_openx_readonly_guard(lock_path))
+                cache = target
+                if _owns_openx_staging(staging):
+                    if previous.is_dir() and (
+                        publishing.exists() or not target.exists()
+                    ):
+                        cache = previous
+                    elif publishing.exists() and not prepared.exists():
+                        raise FileNotFoundError(f"No committed OpenX cache at {target}")
+                if self.download and not cache.exists():
+                    raise
+                before = cache.stat()
+                data = TensorDict.load_memmap(cache, allow_pickle=allow_pickle)
+                if not os.path.samestat(before, cache.stat()):
+                    raise RuntimeError(f"OpenX cache changed while opening {cache}.")
+                if cache == previous:
+                    return _OpenXBackupStorage(
+                        data, previous, target, before, allow_pickle
+                    )
+                return TensorStorage(data)
+
+            # Only recheck the target if we released the shared lock to become
+            # a writer. A competing download may have published it meanwhile.
+            if (
+                not needs_writer
+                or not self.download
+                or (self.download != "force" and target.exists())
+            ):
+                return TensorStorage(
+                    TensorDict.load_memmap(target, allow_pickle=allow_pickle)
+                )
+
+            if target.is_symlink():
+                raise FileExistsError(f"Cannot replace symlinked OpenX cache: {target}")
+            if staging.exists() and (
+                staging.is_symlink() or not staging.is_dir() or any(staging.iterdir())
+            ):
+                raise FileExistsError(
+                    f"Unrecognized OpenX staging directory: {staging}"
+                )
+            staging.mkdir(exist_ok=True)
+            marker.touch(exist_ok=False)
+            try:
+                source = staging / "source"
+                source.mkdir()
+                self._write_memmap(prepared, source)
+                # A crash before this marker is removed rolls back the swap.
+                publishing.touch()
+                if target.exists():
+                    target.rename(previous)
+                prepared.rename(target)
+                storage = TensorStorage(
+                    TensorDict.load_memmap(
+                        target, allow_pickle=allow_pickle is not False
+                    )
+                )
+                publishing.unlink()
+            except BaseException:
+                _recover_openx_staging(staging, target)
+                raise
+            try:
+                _recover_openx_staging(staging, target)
+            except OSError as error:
+                # The replacement is committed. A later writable open retries cleanup.
+                torchrl_logger.warning(
+                    f"Could not clean up OpenX staging {staging}: {error}"
+                )
+            return storage
+
+    def _write_memmap(self, destination: Path, cache_dir: Path) -> None:
         if not _has_datasets:
             raise ImportError(
                 f"the `datasets` library is required for the dataset {self.dataset_id}."
             )
         import datasets
 
-        with tempfile.TemporaryDirectory() as cache_dir:
-            dataset = datasets.load_dataset(
-                "jxu124/OpenX-Embodiment",
-                self.dataset_id,
-                streaming=False,
-                split="train",
-                cache_dir=cache_dir,
-                trust_remote_code=True,
-            )
-            # iterate over the dataset a first time to count elements
-            total_frames = 0
+        dataset = datasets.load_dataset(
+            "jxu124/OpenX-Embodiment",
+            self.dataset_id,
+            streaming=False,
+            split="train",
+            cache_dir=str(cache_dir),
+            trust_remote_code=True,
+        )
+        # iterate over the dataset a first time to count elements
+        total_frames = 0
 
-            try:
-                import tqdm
+        try:
+            import tqdm
 
-                _has_tqdm = True
-                pbar = tqdm.tqdm(dataset, desc="counting")
-            except ImportError:
-                _has_tqdm = False
-                pbar = dataset
+            _has_tqdm = True
+            pbar = tqdm.tqdm(dataset, desc="counting")
+        except ImportError:
+            _has_tqdm = False
+            pbar = dataset
 
-            for data in pbar:
-                if total_frames == 0:
-                    for step in data["data.pickle"]["steps"]:
-                        td = _make_tensordict_image_conv(step).zero_()
-                        # format td: requires td to have a non-null batch_size
-                        td = td.expand(2, *td.shape)
-                        _format_data(td, 0)
-                        td = td[0]
-                total_frames += _episode_len(data["data.pickle"]["steps"])
-            td_data = td.expand(total_frames)
+        for data in pbar:
+            if total_frames == 0:
+                for step in data["data.pickle"]["steps"]:
+                    td = _make_tensordict_image_conv(step).zero_()
+                    # format td: requires td to have a non-null batch_size
+                    td = td.expand(2, *td.shape)
+                    _format_data(td, 0)
+                    td = td[0]
+            total_frames += _episode_len(data["data.pickle"]["steps"])
+        td_data = td.expand(total_frames)
 
-            def expand_non_tensor(x):
-                if isinstance(x, NonTensorData):
-                    return x.maybe_to_stack()
-                return x
+        def expand_non_tensor(x):
+            if isinstance(x, NonTensorData):
+                return x.maybe_to_stack()
+            return x
 
-            td_data = td_data._apply_nest(
-                expand_non_tensor,
-                is_leaf=lambda x: issubclass(x, torch.Tensor) or _is_non_tensor(x),
-            )
-            td_data = td_data.memmap_like(self.root / self.dataset_id)
+        td_data = td_data._apply_nest(
+            expand_non_tensor,
+            is_leaf=lambda x: issubclass(x, torch.Tensor) or _is_non_tensor(x),
+        )
+        td_data = td_data.memmap_like(destination)
+        try:
             if _has_tqdm:
                 pbar = tqdm.tqdm(dataset, desc="preproc", total=total_frames)
             else:
                 pbar = dataset
-            idx0 = 0
-            idx1 = 0
-            episode = 0
-            for data in pbar:
+            written = 0
+            for episode, data in enumerate(pbar):
                 steps = data["data.pickle"]["steps"]
                 current_ep = torch.stack(
                     [_make_tensordict_image_conv(step) for step in steps]
                 ).contiguous()
                 _format_data(current_ep, episode)
                 current_ep = current_ep[: _episode_len(steps)]
-                episode += 1
-                idx1 += len(current_ep)
-                td_data[idx0:idx1] = current_ep
-                idx0 = idx1
+                stop = written + len(current_ep)
+                td_data[written:stop] = current_ep
+                written = stop
                 if _has_tqdm:
                     pbar.update(current_ep.shape[0])
-            return TensorStorage(td_data.lock_())
+            if written != total_frames:
+                raise RuntimeError(
+                    f"Expected {total_frames} frames in {self.dataset_id}, but wrote {written}."
+                )
+        finally:
+            # Release the mappings before the staging directory is moved or removed.
+            del td_data
+
+
+@contextmanager
+def _openx_cache_lock(path: Path, *, shared: bool) -> Iterator[None]:
+    # Keep one stable lock file across publications. Shared access also works
+    # on a read-only mount when the writer has already created the lock file.
+    mode = "rb" if shared and path.exists() else "a+b"
+    if os.name == "nt":
+        flags = portalocker.LOCK_SH if shared else portalocker.LOCK_EX
+        with portalocker.Lock(
+            path,
+            mode=mode,
+            flags=flags | portalocker.LOCK_NB,
+            timeout=float("inf"),
+            check_interval=0.05,
+        ):
+            yield
+    else:
+        with path.open(mode) as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+            yield
+
+
+@contextmanager
+def _openx_readonly_guard(lock_path: Path) -> Iterator[None]:
+    try:
+        lock_path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        with _openx_cache_lock(lock_path, shared=True):
+            yield
+        return
+
+    # Legacy caches can lack a lock file. Every writer creates it before
+    # touching staging and leaves it in place, even after a rollback.
+    yield
+    try:
+        lock_path.lstat()
+    except FileNotFoundError:
+        return
+    raise RuntimeError(f"OpenX cache lock appeared while reading: {lock_path}")
+
+
+def _owns_openx_staging(staging: Path) -> bool:
+    try:
+        return stat.S_ISDIR(staging.lstat().st_mode) and stat.S_ISREG(
+            (staging / _OPENX_STAGING_MARKER).lstat().st_mode
+        )
+    except FileNotFoundError:
+        return False
+
+
+def _recover_openx_staging(staging: Path, target: Path) -> None:
+    previous = staging / "previous"
+    prepared = staging / "prepared"
+    publishing = staging / "publishing"
+    if publishing.exists():
+        # An absent prepared directory means the candidate was renamed to target.
+        if not prepared.exists() and target.exists():
+            target.rename(prepared)
+        if previous.exists():
+            previous.rename(target)
+        publishing.unlink()
+    elif previous.exists() and not target.exists():
+        # Recover a swap interrupted by an older writer without a publishing marker.
+        previous.rename(target)
+    # Keep the ownership marker until all cache files are gone, even on interruption.
+    for name in ("prepared", "previous", "source"):
+        child = staging / name
+        if child.exists():
+            shutil.rmtree(child)
+    (staging / _OPENX_STAGING_MARKER).unlink()
+    if not any(staging.iterdir()):
+        staging.rmdir()
+
+
+class _OpenXBackupStorage(TensorStorage):
+    """Reopen a read-only backup by directory identity after writable recovery."""
+
+    def __init__(self, data, previous, target, stat, allow_pickle):
+        super().__init__(data)
+        self._cache_paths = (previous.absolute(), target.absolute())
+        self._cache_stat = stat
+        self._allow_pickle = allow_pickle
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        # Individual memmap filenames become stale when the directory is restored.
+        del state["_storage"]
+        return state
+
+    def __setstate__(self, state):
+        def matches_backup(path):
+            try:
+                return os.path.samestat(state["_cache_stat"], path.stat())
+            except FileNotFoundError:
+                return False
+
+        target = state["_cache_paths"][1]
+        with _openx_readonly_guard(target.with_name(f".{target.name}.lock")):
+            for path in state["_cache_paths"]:
+                if not matches_backup(path):
+                    continue
+                try:
+                    data = TensorDict.load_memmap(
+                        path, allow_pickle=state["_allow_pickle"]
+                    )
+                except (OSError, RuntimeError):
+                    # Recovery can move the directory between opening two tensors.
+                    if matches_backup(path):
+                        raise
+                    continue
+                if matches_backup(path):
+                    state["_storage"] = data
+                    super().__setstate__(state)
+                    return
+        raise FileNotFoundError("The original OpenX backup is no longer available.")
 
 
 class _StreamingStorage(Storage):
