@@ -29,7 +29,11 @@ from torchrl.data.llm.dataset import (
 )
 from torchrl.data.llm.prompt import PromptData, PromptTensorDictTokenizer
 from torchrl.data.llm.reward import PairwiseDataset, pre_tokenization_hook
-from torchrl.data.llm.utils import AdaptiveKLController, RolloutFromModel
+from torchrl.data.llm.utils import (
+    AdaptiveKLController,
+    KLControllerBase,
+    RolloutFromModel,
+)
 from torchrl.modules.models.llm import GPT2RewardModel
 
 from torchrl.testing import get_default_devices
@@ -825,6 +829,49 @@ def test_rollout_kl_scheduler_uses_sequence_kl():
     rollout.step_scheduler()
     assert rollout.kl_coef == pytest.approx(expected)
     assert controller.coef == pytest.approx(expected)
+
+
+@pytest.mark.skipif(not _has_transformers, reason="missing dependencies")
+def test_rollout_custom_kl_scheduler_gets_scaled_penalties():
+    batch_size, prompt_length, max_new_tokens = 2, 3, 4
+
+    def reward_model(input_ids, attention_mask):
+        return None, torch.zeros(input_ids.shape[0])
+
+    class RecordingKLController(KLControllerBase):
+        def __init__(self):
+            self.calls = []
+
+        def update(self, kl_values):
+            self.calls.append([float(v) for v in kl_values])
+            return 0.1
+
+    controller = RecordingKLController()
+    rollout = RolloutFromModel(
+        model=None,
+        ref_model=None,
+        reward_model=reward_model,
+        kl_coef=0.1,
+        max_new_tokens=max_new_tokens,
+        kl_scheduler=controller,
+    )
+    batch = PromptData(
+        input_ids=torch.ones(batch_size, prompt_length, dtype=torch.long),
+        attention_mask=torch.ones(batch_size, prompt_length, dtype=torch.bool),
+        prompt_rindex=torch.full((batch_size,), prompt_length),
+        batch_size=[batch_size],
+    )
+    generated = torch.ones(batch_size, prompt_length + max_new_tokens, dtype=torch.long)
+    log_probs = torch.zeros(batch_size, max_new_tokens, 1)
+    log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.step_scheduler()
+    # one mean-scaled penalty per batch, as before this change
+    assert len(controller.calls) == 1
+    assert controller.calls[0] == pytest.approx([-0.25, -0.25])
+    rollout.step_scheduler()
+    assert controller.calls[1] == []
 
 
 if __name__ == "__main__":

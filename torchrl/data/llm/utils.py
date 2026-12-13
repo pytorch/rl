@@ -120,7 +120,7 @@ class AdaptiveKLController(KLControllerBase):
                 - ``None`` (default, deprecated): legacy behavior. ``kl_values`` are
                   KL penalty terms scaled by ``-self.coef``, and the KL is recovered as
                   ``-mean(kl_values) / self.coef``. A ``FutureWarning`` is emitted; the
-                  default will change to ``"sequence_kl"`` in a future release.
+                  default will change to ``"sequence_kl"`` in v0.17.
 
         """
         if kl_values is None:
@@ -131,12 +131,12 @@ class AdaptiveKLController(KLControllerBase):
             )
         if input_type is None:
             warnings.warn(
-                f"Calling {type(self).__name__}.update without input_type uses the legacy "
-                "behavior, which reads kl_values as KL penalty terms scaled by -coef. "
-                "The default will change to input_type='sequence_kl' (one KL value per "
-                "sampled sequence, summed over its tokens) in a future release. Pass "
-                "input_type='sequence_kl' to use the new behavior and silence this warning.",
+                "Without input_type, AdaptiveKLController.update() treats kl_values as "
+                "scaled KL penalties. Starting in v0.17, it will treat each value as "
+                "the total unscaled KL for one sequence. To use that behavior now, "
+                "pass those sequence totals with input_type='sequence_kl'.",
                 category=FutureWarning,
+                stacklevel=2,
             )
         elif input_type != "sequence_kl":
             raise ValueError(
@@ -257,11 +257,13 @@ class RolloutFromModel:
         self.kl_scheduler = kl_scheduler
         if num_steps is not None:
             self._kl_queue = collections.deque(maxlen=num_steps)
+            self._sequence_kl_queue = collections.deque(maxlen=num_steps)
         else:
             # we create a list. Value appended to it will be detached scalars so very cheap to store,
             # even if the update is not called.
             # The scheduler update will take care of erasing these values.
             self._kl_queue = []
+            self._sequence_kl_queue = []
 
     @torch.no_grad()
     def rollout_from_data(self, batch):
@@ -345,8 +347,10 @@ class RolloutFromModel:
                 "reward_kl": reward_kl,
             },
         }
-        # The KL controller expects one KL value per sequence, summed over its tokens.
-        self._kl_queue.append(log_ratio.detach().sum(-1))
+        # Schedulers receive one mean-scaled KL penalty per batch, as before.
+        self._kl_queue.append(reward_kl.detach().mean())
+        # AdaptiveKLController uses the unscaled KL of each sequence, summed over its tokens.
+        self._sequence_kl_queue.append(log_ratio.detach().sum(-1))
         return TensorDict(
             td, batch_size=done.shape[:2], device=generated.device
         ).refine_names(..., "time")
@@ -567,16 +571,19 @@ class RolloutFromModel:
         return generated, log_probs_gen, log_ratio
 
     def step_scheduler(self):
-        kl_values = (
-            torch.cat([kl.reshape(-1) for kl in self._kl_queue]).tolist()
-            if len(self._kl_queue)
-            else []
-        )
         if isinstance(self.kl_scheduler, AdaptiveKLController):
-            self.kl_coef = self.kl_scheduler.update(kl_values, input_type="sequence_kl")
+            sequence_kl = (
+                torch.cat([kl.reshape(-1) for kl in self._sequence_kl_queue]).tolist()
+                if len(self._sequence_kl_queue)
+                else []
+            )
+            self.kl_coef = self.kl_scheduler.update(
+                sequence_kl, input_type="sequence_kl"
+            )
         else:
-            self.kl_coef = self.kl_scheduler.update(kl_values)
-        if isinstance(self._kl_queue, (list, collections.deque)):
-            # remove all values
-            while len(self._kl_queue):
-                self._kl_queue.remove(self._kl_queue[0])
+            self.kl_coef = self.kl_scheduler.update(self._kl_queue)
+        for queue in (self._kl_queue, self._sequence_kl_queue):
+            if isinstance(queue, (list, collections.deque)):
+                # remove all values
+                while len(queue):
+                    queue.remove(queue[0])
