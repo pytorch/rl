@@ -40,6 +40,7 @@ else:
 _has_datasets = importlib.util.find_spec("datasets", None) is not None
 _has_tv = importlib.util.find_spec("torchvision", None) is not None
 _OPENX_STAGING_MARKER = ".torchrl-openx"
+_MISSING_SLICES = "A batch size with streaming=True requires num_slices or slice_len."
 
 
 class OpenXExperienceReplay(BaseDatasetExperienceReplay):
@@ -238,7 +239,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     "download and streaming cannot be set to ``True`` concomitantly."
                 )
             if batch_size is not None and num_slices is None and slice_len is None:
-                raise ValueError(_StreamingStorage.MISSING_SLICES)
+                raise ValueError(_MISSING_SLICES)
             storage = _StreamingStorage(
                 dataset_id=dataset_id,
                 shuffle=self.shuffle,
@@ -619,9 +620,6 @@ class _OpenXBackupStorage(TensorStorage):
 
 class _StreamingStorage(Storage):
     SLICE_MISMATCH = "The batch_size {} must be divisible by num_slices {} or slice_len {} if provided."
-    MISSING_SLICES = (
-        "A batch size with streaming=True requires num_slices or slice_len."
-    )
 
     def __init__(
         self,
@@ -705,7 +703,7 @@ class _StreamingStorage(Storage):
             num_slices = self.num_slices
             slice_len = batch_size // num_slices
         elif self.slice_len is None:
-            raise ValueError(self.MISSING_SLICES)
+            raise ValueError(_MISSING_SLICES)
         else:
             if batch_size % self.slice_len != 0:
                 raise ValueError(
