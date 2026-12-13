@@ -43,75 +43,45 @@ _OPENX_STAGING_MARKER = ".torchrl-openx"
 
 
 class OpenXExperienceReplay(BaseDatasetExperienceReplay):
-    """Replay robot trajectories from the Open X-Embodiment datasets.
-
-    By default, iteration streams one trajectory at a time. Use ``download=True``
-    to cache a dataset and sample random transitions. Both modes support
-    contiguous trajectory slices and return TensorDicts in the
-    :ref:`TED format <TED-format>`. Read non-tensor fields such as language
-    instructions with ``batch.get_non_tensor("language_instruction")``.
-
-    See the `project website <https://robotics-transformer-x.github.io/>`_,
-    `dataset repository <https://github.com/google-deepmind/open_x_embodiment>`_,
-    and `Open X-Embodiment Collaboration (2023) <https://arxiv.org/abs/2310.08864>`_.
+    """Stream or cache robot trajectories in :ref:`TED format <TED-format>`.
 
     Args:
-        dataset_id (str): Dataset name from ``OpenXExperienceReplay.available_datasets``.
-        batch_size (int, optional): Default number of transitions per batch.
-            If ``None`` (default), pass the size to ``sample()`` or iterate over
-            trajectories.
+        dataset_id (str): Name from ``available_datasets``.
+        batch_size (int, optional): Transitions per batch. With ``None`` (default),
+            pass a size to ``sample()`` or iterate over trajectories.
 
     Keyword Args:
-        shuffle (bool, optional): Shuffle trajectories when streaming or sampling
-            cached slices without replacement. Defaults to ``True``.
-        num_slices (int, optional): Number of contiguous slices per batch.
-            Each has length ``batch_size // num_slices`` when full. Defaults to ``None``.
-        slice_len (int, optional): Transitions per slice. Choose at most one of
-            ``slice_len`` and ``num_slices``. The batch size must be divisible by
-            the chosen value. Set either one for batched streaming. Defaults to ``None``.
-        replacement (bool, optional): Sample cached slices with replacement.
-            Defaults to ``None``, which enables replacement for cached slices.
-            Streaming supports only sampling without replacement.
-        pad (bool or float, optional): Padding value for short streamed slices.
-            Either boolean pads with zeros. The default, ``None``, raises an error
-            on a short streamed slice.
-        root (str or Path, optional): Parent of the ``<dataset_id>`` cache directory.
-            Defaults to ``~/.cache/torchrl/openx``.
-        streaming (bool, optional): Stream trajectories if ``True``, or use a
-            memory-mapped cache if ``False``. The default, ``None``, selects streaming
-            unless a download is requested.
-        download (bool or str, optional): In cached mode, ``True`` downloads a
-            missing dataset, ``False`` opens it offline, and ``"force"`` rebuilds
-            it. The default, ``None``, downloads only in cached mode.
-        allow_pickle (bool, optional): Allow pickled fields when opening a trusted
-            cache. The default, ``None``, permits fields written by the current
-            download and uses TensorDict's default for existing caches.
-        sampler (Sampler, optional): Custom replay sampler. The default, ``None``,
-            selects a sampler for the mode and slice settings. Cached slice
-            sampling requires the built-in sampler.
-        writer (Writer, optional): Replay writer. Defaults to an immutable
-            dataset writer when ``None``.
-        collate_fn (Callable, optional): Function applied to a batch from storage.
-            Defaults to the identity function when ``None``.
-        pin_memory (bool, optional): Pin sampled batches in memory. Defaults to ``False``.
-        prefetch (int, optional): Number of batches to prefetch in background
-            threads. Defaults to ``None`` (disabled).
-        transform (Transform, optional): Transform applied to sampled batches.
-            Defaults to ``None``.
+        streaming (bool, optional): Stream instead of opening a memmap. Defaults to
+            ``None``, which streams unless a download is requested.
+        download (bool or str, optional): In cached mode, ``True`` builds on a miss,
+            ``False`` opens offline, and ``"force"`` rebuilds. Defaults to ``None`` (build on miss).
+        root (str or Path, optional): Cache parent. Defaults to ``~/.cache/torchrl/openx``.
+        allow_pickle (bool, optional): Permit pickled fields in a trusted cache.
+            ``None`` (default) trusts a fresh download and uses TensorDict's default on reopen.
+        shuffle (bool, optional): Shuffle trajectories. Defaults to ``True``.
+        num_slices (int, optional): Slices per batch. Defaults to ``None``.
+        slice_len (int, optional): Steps per slice. Mutually exclusive with ``num_slices``.
+            For batched streaming, set either to a divisor of the batch size. Defaults to ``None``.
+        replacement (bool, optional): Sample slices with replacement. Defaults to
+            ``None`` (enabled for cached slices, disabled for streams).
+        pad (bool or float, optional): Short streamed slices use zero for either boolean,
+            or the given numeric value. ``None`` (default) raises on short slices.
+        strict_length (bool, optional): Require full-length cached slices. Defaults to ``True``.
+        sampler (Sampler, optional): Custom sampler. ``None`` (default) selects one for the mode.
+        writer (Writer, optional): Replay writer. ``None`` (default) selects an immutable writer.
+        collate_fn (Callable, optional): Batch collation. ``None`` (default) uses the identity.
+        pin_memory (bool, optional): Pin sampled batches. Defaults to ``False``.
+        prefetch (int, optional): Batches to prefetch. Defaults to ``None`` (disabled).
+        transform (Transform, optional): Batch transform. Defaults to ``None``.
         split_trajs (bool, optional): Reserved. Only ``False`` (default) is supported.
-        strict_length (bool, optional): Require full-length cached slices.
-            If ``False``, short trajectories can yield smaller batches. Defaults to ``True``.
 
     Examples:
         >>> from torchrl.data.datasets import OpenXExperienceReplay
-        >>> stream = OpenXExperienceReplay("cmu_stretch")  # doctest: +SKIP
-        >>> episode = next(iter(stream))  # doctest: +SKIP
-        >>> # Sample two 64-step slices from the downloaded dataset.
-        >>> replay = OpenXExperienceReplay(  # doctest: +SKIP
-        ...     "cmu_stretch", download=True, num_slices=2
-        ... )
+        >>> replay = OpenXExperienceReplay("cmu_stretch", download=True, num_slices=2)  # doctest: +SKIP
         >>> replay.sample(128).reshape(2, 64)["observation", "image"].shape  # doctest: +SKIP
         torch.Size([2, 64, 3, 128, 128])
+
+    Reference: `Open X-Embodiment Collaboration (2023) <https://arxiv.org/abs/2310.08864>`_.
     """
 
     available_datasets = [
