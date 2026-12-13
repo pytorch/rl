@@ -36,10 +36,6 @@ _has_isaaclab_experimental = (
 _has_warp = importlib.util.find_spec("warp") is not None
 
 
-def _clone_tensors(info: Any) -> Any:
-    return tree_map_only(torch.Tensor, torch.clone, info)
-
-
 def _isaac_data_to_torch(value: Any) -> torch.Tensor:
     """Converts an Isaac Lab data buffer (2.x torch.Tensor, 3.x warp ProxyArray or warp array) to a torch.Tensor."""
     if isinstance(value, torch.Tensor):
@@ -449,7 +445,9 @@ class IsaacLabWrapper(GymWrapper):
 
     def _reset_output_transform(self, reset_data):  # noqa: F811
         observations, info = super()._reset_output_transform(reset_data)
-        return self._add_tiled_camera_pixels(observations), _clone_tensors(info)
+        return self._add_tiled_camera_pixels(observations), tree_map_only(
+            torch.Tensor, torch.clone, info
+        )
 
     def _output_transform(self, step_outputs_tuple):  # noqa: F811
         # IsaacLab will modify the `terminated`, `truncated` and `extras` tensors
@@ -465,7 +463,7 @@ class IsaacLabWrapper(GymWrapper):
             terminated.clone(),
             truncated.clone(),
             done.clone(),
-            _clone_tensors(info),
+            tree_map_only(torch.Tensor, torch.clone, info),
         )
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
@@ -686,7 +684,6 @@ class IsaacLabWrapper(GymWrapper):
     def _build_reset_tensordict(self, obs: Any, info: dict | None) -> TensorDictBase:
         """Rebuild a torchrl-style reset tensordict from Isaac's (obs, info)."""
         obs = self._add_tiled_camera_pixels(obs)
-        info = _clone_tensors(info)
         source = self.read_obs(obs)
         tensordict_out = TensorDict(source=source, batch_size=self.batch_size)
         if self.info_dict_reader and info is not None:
