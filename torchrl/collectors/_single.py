@@ -2198,7 +2198,9 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             transitions.append(carrier.apply(torch.clone) if t + 1 < steps else carrier)
             carrier = successor
         if self._use_buffers:
-            chunk = torch.stack(transitions, dim=carrier.ndim)
+            # Stack time first so MPS Inductor preserves stacked observation
+            # features, then restore the collector's trailing time dimension.
+            chunk = torch.stack(transitions, dim=0).movedim(0, carrier.ndim)
         else:
             # An unbuffered policy can emit different keys or shapes at each step.
             # Let TensorDict choose the batch representation after graph replay.

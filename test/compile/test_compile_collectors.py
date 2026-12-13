@@ -17,8 +17,8 @@ from tensordict import assert_allclose_td, TensorDict
 from tensordict.nn import TensorDictModule, TensorDictModuleBase
 from torch import nn
 from torchrl.collectors import Collector, MultiAsyncCollector, MultiSyncCollector
-from torchrl.data import LazyTensorStorage, ReplayBuffer
-from torchrl.envs import StepCounter, TransformedEnv
+from torchrl.data import LazyTensorStorage, ReplayBuffer, Unbounded
+from torchrl.envs import EnvBase, PendulumEnv, StepCounter, TransformedEnv
 from torchrl.objectives.value import GAE
 from torchrl.testing.mocking_classes import (
     _MaskedResetCountingEnv,
@@ -107,6 +107,85 @@ class TestCompile:
         finally:
             eager.shutdown()
             compiled.shutdown()
+
+    @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+    def test_compile_rollout_stacked_next_observation(self):
+        class FeatureEnv(EnvBase):
+            def __init__(self):
+                super().__init__(batch_size=[256], device="mps")
+                base = PendulumEnv(seed=0, device=self.device)
+                self.state_spec = base.full_state_spec.expand(256).clone()
+                self.observation_spec = base.full_observation_spec.expand(256).clone()
+                self.observation_spec["features"] = Unbounded(
+                    (256, 2), device=self.device
+                )
+                self.register_buffer(
+                    "elapsed", torch.zeros(256, dtype=torch.long, device=self.device)
+                )
+                self.register_buffer(
+                    "limit", 3 + torch.arange(256, device=self.device) % 6
+                )
+                self.action_spec = base.full_action_spec.expand(256).clone()
+                self.reward_spec = base.full_reward_spec.expand(256).clone()
+
+            def _set_seed(self, seed):
+                return seed
+
+            def _reset(self, td=None):
+                td = PendulumEnv.gen_params(
+                    batch_size=self.batch_size, device=self.device
+                )
+                td["th"] = torch.linspace(0.1, 2.5, 256, device=self.device)
+                td["thdot"] = torch.zeros_like(td["th"])
+                td["features"] = torch.stack((td["th"], td["thdot"]), dim=-1)
+                return td
+
+            def _step(self, td):
+                nxt = PendulumEnv._step(td)
+                self.elapsed.add_(1)
+                nxt["done"] = nxt["terminated"] = (
+                    self.elapsed == self.limit
+                ).unsqueeze(-1)
+                nxt["features"] = torch.stack((nxt["th"], nxt["thdot"]), dim=-1)
+                return nxt
+
+            def maybe_reset(self, td):
+                done = td["done"].squeeze(-1)
+                self.elapsed.masked_fill_(done, 0)
+                td["th"] = torch.where(done, 0.5, td["th"])
+                td["thdot"] = torch.where(done, 0.0, td["thdot"])
+                td["features"] = torch.stack((td["th"], td["thdot"]), dim=-1)
+                for key in self.done_keys:
+                    td[key] = torch.zeros_like(td[key])
+                return td
+
+        def action(angle):
+            return angle.unsqueeze(-1)
+
+        collector = Collector(
+            FeatureEnv(),
+            TensorDictModule(action, ["th"], ["action"]),
+            auto_register_policy_transforms=False,
+            frames_per_batch=256 * 17,
+            total_frames=256 * 34,
+            device="mps",
+            compile_rollout={
+                "chunk_size": 4,
+                "fullgraph": True,
+                "options": {"max_fusion_unique_io_buffers": 24},
+            },
+        )
+        try:
+            for batch in collector:
+                # Compute the physical successor independently of the compiled collector.
+                batch = batch.cpu()
+                nxt = PendulumEnv._step(batch)
+                expected = torch.stack((nxt["th"], nxt["thdot"]), dim=-1)
+                torch.testing.assert_close(
+                    batch["next", "features"], expected, atol=1e-5, rtol=1e-5
+                )
+        finally:
+            collector.shutdown()
 
     @pytest.mark.parametrize("chunk_size, eager_steps", [(2, 2), (8, 5)])
     def test_compile_rollout_chunk_size(self, chunk_size, eager_steps):
