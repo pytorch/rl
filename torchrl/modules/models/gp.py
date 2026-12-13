@@ -137,11 +137,14 @@ class GPWorldModel(nn.Module):
         # σ²_{ε_a}  – noise variance for each output dimension a (Sec. 2.1); shape [D]
         self.register_buffer("sigma_sq_eps", torch.zeros(self.obs_dim))
 
+        # m_a  – constant prior mean of GP_a in target units; shape [D]
+        self.register_buffer("prior_mean", torch.zeros(self.obs_dim))
+
         # (K_a + σ²_{ε_a} I)^{-1}  – cached inverse Gram matrices (Eq. 7); shape [D, n, n].
         # Registered as buffers so they survive .to(device) and state_dict round-trips.
         self.register_buffer("_cached_inv_K_noisy", None)
 
-        # β_a = (K_a + σ²_{ε_a} I)^{-1} y_a  – GP weight vectors (Eq. 7); shape [D, n].
+        # β_a = (K_a + σ²_{ε_a} I)^{-1} (y_a - m_a)  – GP weight vectors (Eq. 7); shape [D, n].
         # Registered as a buffer so it survives .to(device) and state_dict round-trips.
         self.register_buffer("_cached_beta", None)
 
@@ -225,10 +228,13 @@ class GPWorldModel(nn.Module):
     def _extract_and_cache_parameters(self, Delta_train: torch.Tensor) -> None:
         # Extract learned hyper-parameters from each GP_a and pre-compute the
         # quantities that are fixed after fitting:
-        #   ℓ_a,  α²_a,  σ²_{ε_a}               (Eq. 6 / Sec. 2.1)
-        #   (K_a + σ²_{ε_a} I)^{-1}              (Eq. 7)
-        #   β_a = (K_a + σ²_{ε_a} I)^{-1} y_a   (Eq. 7)
-        ell_list, alpha_sq_list, sigma_sq_eps_list = [], [], []
+        #   ℓ_a,  α²_a,  σ²_{ε_a},  m_a                (Eq. 6 / Sec. 2.1)
+        #   (K_a + σ²_{ε_a} I)^{-1}                     (Eq. 7)
+        #   β_a = (K_a + σ²_{ε_a} I)^{-1} (y_a - m_a)  (Eq. 7)
+        # botorch fits GP_a on standardized targets (y_a - μ_a) / s_a with a
+        # constant mean c_a, so α²_a and σ²_{ε_a} are scaled by s²_a and the
+        # prior mean is m_a = μ_a + s_a c_a in target units.
+        ell_list, alpha_sq_list, sigma_sq_eps_list, prior_mean_list = [], [], [], []
         inv_K_noisy_list, beta_list = [], []
 
         n = self.X_tilde_train.shape[0]  # number of training points
@@ -241,36 +247,48 @@ class GPWorldModel(nn.Module):
             # GPyTorch's .lengthscale returns ℓ directly (not ℓ²).
             ell_a = gp_a.covar_module.base_kernel.lengthscale.squeeze().detach()
 
-            # α²_a  – signal variance for GP_a (Eq. 6)
-            alpha_sq_a = gp_a.covar_module.outputscale.detach()
+            # α²_a / s²_a  – signal variance for GP_a, standardized (Eq. 6)
+            alpha_sq_std_a = gp_a.covar_module.outputscale.detach()
 
-            # σ²_{ε_a}  – noise variance for GP_a (Sec. 2.1)
-            sigma_sq_eps_a = gp_a.likelihood.noise.squeeze().detach()
+            # σ²_{ε_a} / s²_a  – noise variance for GP_a, standardized (Sec. 2.1)
+            sigma_sq_eps_std_a = gp_a.likelihood.noise.squeeze().detach()
+
+            # s_a, μ_a  – target std and mean used by botorch's Standardize
+            s_a = gp_a.outcome_transform.stdvs.squeeze().detach()
+            mu_a = gp_a.outcome_transform.means.squeeze().detach()
+            s_sq_a = s_a**2
+
+            # m_a = μ_a + s_a c_a  – prior mean of GP_a in target units
+            prior_mean_a = mu_a + s_a * gp_a.mean_module.constant.squeeze().detach()
 
             ell_list.append(ell_a)
-            alpha_sq_list.append(alpha_sq_a)
-            sigma_sq_eps_list.append(sigma_sq_eps_a)
+            alpha_sq_list.append(alpha_sq_std_a * s_sq_a)
+            sigma_sq_eps_list.append(sigma_sq_eps_std_a * s_sq_a)
+            prior_mean_list.append(prior_mean_a)
 
-            # K_{a,ij} = α²_a exp(-½ (x̃_i-x̃_j)^T Λ_a^{-1} (x̃_i-x̃_j))  (Eq. 6)
+            # K_{a,ij} = α²_a exp(-½ (x̃_i-x̃_j)^T Λ_a^{-1} (x̃_i-x̃_j))  (Eq. 6),
+            # built in standardized units, i.e. K_a / s²_a.
             # Dividing X̃ by ℓ_a gives Λ_a^{-1/2}-scaled inputs for cdist.
             X_tilde_scaled = self.X_tilde_train / ell_a
             sq_dist = torch.cdist(X_tilde_scaled, X_tilde_scaled, p=2) ** 2
-            K_a = alpha_sq_a * torch.exp(-0.5 * sq_dist)
+            K_a_std = alpha_sq_std_a * torch.exp(-0.5 * sq_dist)
 
-            # K_{a,noisy} = K_a + σ²_{ε_a} I  (denominator in Eq. 7)
-            K_a_noisy = K_a + (sigma_sq_eps_a + 1e-6) * torch.eye(n, device=self.device)
+            # (K_a + σ²_{ε_a} I) / s²_a  (denominator in Eq. 7)
+            K_a_noisy_std = K_a_std + (sigma_sq_eps_std_a + 1e-6) * torch.eye(
+                n, device=self.device
+            )
 
-            L_a = torch.linalg.cholesky(K_a_noisy)
+            L_a = torch.linalg.cholesky(K_a_noisy_std)
             eye_n = torch.eye(n, dtype=L_a.dtype, device=L_a.device)
 
             # (K_a + σ²_{ε_a} I)^{-1}  (Eq. 7)
-            inv_K_a_noisy = torch.cholesky_solve(eye_n, L_a)
+            inv_K_a_noisy = torch.cholesky_solve(eye_n, L_a) / s_sq_a
 
             # y_a = [Δ_{1,a}, ..., Δ_{n,a}]^T  – targets for GP_a (Sec. 2.1)
             y_a = Delta_train[:, a].unsqueeze(-1)
 
-            # β_a = (K_a + σ²_{ε_a} I)^{-1} y_a  (Eq. 7)
-            beta_a = torch.cholesky_solve(y_a, L_a).squeeze(-1)
+            # β_a = (K_a + σ²_{ε_a} I)^{-1} (y_a - m_a)  (Eq. 7)
+            beta_a = torch.cholesky_solve(y_a - prior_mean_a, L_a).squeeze(-1) / s_sq_a
 
             inv_K_noisy_list.append(inv_K_a_noisy)
             beta_list.append(beta_a)
@@ -278,6 +296,7 @@ class GPWorldModel(nn.Module):
         self.ell = torch.stack(ell_list)  # [D, D+F]
         self.alpha_sq = torch.stack(alpha_sq_list).unsqueeze(-1)  # [D, 1]
         self.sigma_sq_eps = torch.stack(sigma_sq_eps_list)  # [D]
+        self.prior_mean = torch.stack(prior_mean_list)  # [D]
         self._cached_inv_K_noisy = torch.stack(inv_K_noisy_list)  # [D, n, n]
         self._cached_beta = torch.stack(beta_list)  # [D, n]
 
@@ -289,7 +308,8 @@ class GPWorldModel(nn.Module):
             ``inv_K_noisy`` has shape ``(D, n, n)`` and contains
             ``(K_a + σ²_{ε_a} I)^{-1}`` for each output dimension (Eq. 7),
             and ``beta`` has shape ``(D, n)`` and contains
-            ``β_a = (K_a + σ²_{ε_a} I)^{-1} y_a`` (Eq. 7).
+            ``β_a = (K_a + σ²_{ε_a} I)^{-1} (y_a - m_a)`` (Eq. 7), where
+            ``m_a`` is the constant prior mean of GP_a.
         """
         return self._cached_inv_K_noisy, self._cached_beta
 
@@ -566,8 +586,9 @@ class GPWorldModel(nn.Module):
         Sigma_x_rows = Sigma_tilde[:, :D, :]  # [B, D, D+F]
         cov_x_Delta = Sigma_x_rows @ cov_xtilde_Delta  # [B, D, D]
 
-        # μ_t = μ_{t-1} + μ_Δ  (Eq. 10)
-        mu_t = mu_x + mu_Delta
+        # μ_t = μ_{t-1} + μ_Δ  (Eq. 10); the constant prior mean m_a is added
+        # here only, as it does not change any covariance above.
+        mu_t = mu_x + mu_Delta + self.prior_mean
 
         # Σ_t = Σ_{t-1} + Σ_Δ + cov[x_{t-1},Δ_t] + cov[Δ_t,x_{t-1}]  (Eq. 11)
         Sigma_t = Sigma_x + Sigma_Delta + cov_x_Delta + cov_x_Delta.transpose(-2, -1)
