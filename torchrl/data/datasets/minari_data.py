@@ -119,6 +119,12 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
             access should be avoided. If the dataset is not found in the expected
             cache directory, a ``FileNotFoundError`` will be raised.
             Defaults to ``False``.
+        allow_pickle (bool, optional): whether the dataset may be loaded from
+            a cache that holds pickled entries, such as text stored as bytes.
+            ``True`` trusts the files under ``root``, and ``False`` makes the
+            load raise instead of unpickling. ``None`` keeps the default of
+            :meth:`~tensordict.TensorDict.load_memmap`, which refuses pickled
+            entries from tensordict 0.16 on. Defaults to ``None``.
 
 
     Attributes:
@@ -200,6 +206,7 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
         transform: torchrl.envs.Transform | None = None,  # noqa-F821
         split_trajs: bool = False,
         load_from_local_minari: bool = False,
+        allow_pickle: bool | None = None,
     ):
         self.dataset_id = dataset_id
         if root is None:
@@ -209,6 +216,7 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
         self.split_trajs = split_trajs
         self.download = download
         self.load_from_local_minari = load_from_local_minari
+        self.allow_pickle = allow_pickle
 
         if (
             self.download == "force"
@@ -499,13 +507,15 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
         from torchrl.collectors.utils import split_trajectories
 
         self._load_and_proc_metadata()
-        td_data = TensorDict.load_memmap(self.data_path_root)
+        td_data = TensorDict.load_memmap(
+            self.data_path_root, allow_pickle=self.allow_pickle
+        )
         td_data = split_trajectories(td_data).memmap_(self.data_path)
         return td_data
 
     def _load(self):
         self._load_and_proc_metadata()
-        return TensorDict.load_memmap(self.data_path)
+        return TensorDict.load_memmap(self.data_path, allow_pickle=self.allow_pickle)
 
     def _load_and_proc_metadata(self):
         with open(self.metadata_path) as file:
