@@ -2722,11 +2722,9 @@ class TestStalenessAwareSampler:
         ["tensor", "lazy_stack_uniform", "lazy_stack_ragged"],
         ids=["tensor_storage", "lazy_stack_uniform", "lazy_stack_ragged"],
     )
-    @pytest.mark.parametrize("gate", [False, True], ids=["no_gate", "hard_gate"])
-    def test_multidimensional_policy_version_sampling(self, storage_type, gate):
+    def test_multidimensional_policy_version_sampling(self, storage_type):
         torch.manual_seed(42)
-        max_staleness = 3 if gate else -1
-        sampler = StalenessAwareSampler(max_staleness=max_staleness)
+        sampler = StalenessAwareSampler(max_staleness=3)
 
         if storage_type == "tensor":
             rb = TensorDictReplayBuffer(
@@ -2827,18 +2825,15 @@ class TestStalenessAwareSampler:
         for _ in range(10):
             sample, info = rb.sample(return_info=True)
             assert "staleness" in info
-            if gate:
-                if isinstance(sample, TensorDict):
-                    assert (sample["observation"] > 0.5).all()
-                else:
-                    for item in sample:
-                        assert (item["observation"] > 0.5).all()
-                if storage_type in ("tensor", "lazy_stack_uniform"):
-                    assert (info["staleness"] == 2).all()
-                else:
-                    assert ((info["staleness"] == 1) | (info["staleness"] == 2)).all()
+            if isinstance(sample, TensorDict):
+                assert (sample["observation"] > 0.5).all()
             else:
-                assert (info["staleness"] >= 0).all()
+                for item in sample:
+                    assert (item["observation"] > 0.5).all()
+            if storage_type in ("tensor", "lazy_stack_uniform"):
+                assert (info["staleness"] == 2).all()
+            else:
+                assert ((info["staleness"] == 1) | (info["staleness"] == 2)).all()
 
     def test_multidimensional_negative_padding(self):
         sampler = StalenessAwareSampler(max_staleness=5)

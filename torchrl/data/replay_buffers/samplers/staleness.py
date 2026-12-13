@@ -130,47 +130,10 @@ class StalenessAwareSampler(Sampler):
     def max_staleness(self, v: int):
         self._max_staleness = v
 
-    def _reduce_versions(
-        self, versions: torch.Tensor | list | tuple, n: int
-    ) -> torch.Tensor:
-        if getattr(versions, "is_nested", False):
-            reduced = []
-            for t in versions.unbind(0):
-                if t.numel() == 0:
-                    reduced.append(torch.zeros((), dtype=torch.int64, device=t.device))
-                elif (t >= 0).any():
-                    fill_val = (
-                        torch.iinfo(t.dtype).max
-                        if not t.is_floating_point()
-                        else float("inf")
-                    )
-                    reduced.append(torch.where(t >= 0, t, fill_val).min())
-                else:
-                    reduced.append(t.min())
-            return torch.stack(reduced)
-        if isinstance(versions, (list, tuple)):
-            reduced = []
-            for t in versions:
-                if isinstance(t, torch.Tensor):
-                    if t.numel() == 0:
-                        reduced.append(
-                            torch.zeros((), dtype=torch.int64, device=t.device)
-                        )
-                    elif (t >= 0).any():
-                        fill_val = (
-                            torch.iinfo(t.dtype).max
-                            if not t.is_floating_point()
-                            else float("inf")
-                        )
-                        reduced.append(torch.where(t >= 0, t, fill_val).min())
-                    else:
-                        reduced.append(t.min())
-                else:
-                    reduced.append(torch.as_tensor(t))
-            return torch.stack(reduced)
+    def _reduce_versions(self, versions: torch.Tensor, n: int) -> torch.Tensor:
         if versions.dim() > 1:
             versions = versions.reshape(n, -1)
-            has_nonneg = (versions >= 0).any(dim=-1, keepdim=True)
+            has_nonneg = (versions >= 0).any(dim=-1)
             fill_val = (
                 torch.iinfo(versions.dtype).max
                 if not versions.is_floating_point()
@@ -178,7 +141,7 @@ class StalenessAwareSampler(Sampler):
             )
             masked = torch.where(versions >= 0, versions, fill_val)
             return torch.where(
-                has_nonneg.squeeze(-1),
+                has_nonneg,
                 masked.min(dim=-1).values,
                 versions.min(dim=-1).values,
             )
@@ -203,9 +166,14 @@ class StalenessAwareSampler(Sampler):
         # performance, prefer TensorStorage where versions are read directly.
         all_data = storage[:n]
         try:
-            versions = all_data.get(self._version_key, as_nested_tensor=True)
-        except Exception:
             versions = all_data.get(self._version_key, None)
+        except RuntimeError:
+            versions = all_data.get(
+                self._version_key,
+                default=None,
+                as_padded_tensor=True,
+                padding_value=-1,
+            )
         if versions is not None:
             return self._reduce_versions(versions, n)
         return None
