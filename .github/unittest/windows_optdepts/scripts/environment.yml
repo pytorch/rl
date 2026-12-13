@@ -17,3 +17,4 @@ dependencies:
     - scipy
     - psutil
     - coverage
+    - portalocker[win32]>=4.2

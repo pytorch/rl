@@ -8,13 +8,14 @@ import builtins
 import doctest
 import errno
 import importlib.util
+import multiprocessing
 import os
 import pickle
 import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
@@ -70,7 +71,7 @@ from torchrl.data.datasets.minari_data import (
     MinariExperienceReplay,
 )
 from torchrl.data.datasets.openml import OpenMLExperienceReplay
-from torchrl.data.datasets.openx import OpenXExperienceReplay
+from torchrl.data.datasets.openx import _openx_cache_lock, OpenXExperienceReplay
 from torchrl.data.datasets.roboset import RobosetExperienceReplay
 from torchrl.data.datasets.vd4rl import VD4RLExperienceReplay
 from torchrl.data.utils import CloudpickleWrapper
@@ -2151,6 +2152,24 @@ class TestOpenX:
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
 
 
+def _openx_episode(values):
+    return {
+        "data.pickle": {
+            "steps": [
+                {
+                    "observation": {"state": [value]},
+                    "action": [0],
+                    "reward": -value,
+                    "is_first": i == 0,
+                    "is_last": i == len(values) - 1,
+                    "is_terminal": i == len(values) - 1,
+                }
+                for i, value in enumerate(values)
+            ]
+        }
+    }
+
+
 @pytest.mark.parametrize(
     "download,failure",
     [
@@ -2162,24 +2181,7 @@ class TestOpenX:
     ],
 )
 def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failure):
-    def episode(values):
-        return {
-            "data.pickle": {
-                "steps": [
-                    {
-                        "observation": {"state": [value]},
-                        "action": [0],
-                        "reward": -value,
-                        "is_first": i == 0,
-                        "is_last": i == len(values) - 1,
-                        "is_terminal": i == len(values) - 1,
-                    }
-                    for i, value in enumerate(values)
-                ]
-            }
-        }
-
-    episodes = [episode([7, 8]), episode([21, 22])]
+    episodes = [_openx_episode([7, 8]), _openx_episode([21, 22])]
 
     class InterruptedDownload:
         def __init__(self):
@@ -2203,7 +2205,7 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
         episodes,
     ]
     if download == "force":
-        sources.insert(0, [episode([3, 4])])
+        sources.insert(0, [_openx_episode([3, 4])])
     sources = iter(sources)
     monkeypatch.setitem(
         sys.modules,
@@ -2286,10 +2288,17 @@ def test_openx_offline_reopen_interrupted_refresh(
     with monkeypatch.context() as patch:
         if readonly:
 
-            def deny_lock(*args, **kwargs):
+            if phase == "unverified":
+                (tmp_path / ".fixture.lock").touch()
+
+            def readonly_lock(path, *, shared):
+                if shared and path.is_file():
+                    return _openx_cache_lock(path, shared=True)
                 raise OSError(errno.EROFS, "read-only filesystem")
 
-            patch.setattr("torchrl.data.datasets.openx._openx_cache_lock", deny_lock)
+            patch.setattr(
+                "torchrl.data.datasets.openx._openx_cache_lock", readonly_lock
+            )
         with pytest.raises(RuntimeError, match="Refusing to load pickled"):
             OpenXExperienceReplay(
                 "fixture",
@@ -2321,6 +2330,77 @@ def test_openx_offline_reopen_interrupted_refresh(
     assert target.is_dir() and not staging.exists()
 
 
+def test_openx_readonly_open_during_rolled_back_refresh(tmp_path, monkeypatch):
+    target = tmp_path / "fixture"
+    previous = tmp_path / "previous"
+    prepared = tmp_path / "prepared"
+    TensorDict({"state": torch.tensor([1])}, [1]).memmap(target)
+    TensorDict({"state": torch.tensor([2])}, [1]).memmap(prepared)
+    load_memmap = TensorDict.load_memmap
+
+    def deny_lock(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "cannot create the cache lock")
+
+    def read_during_refresh(path, **kwargs):
+        # The writer publishes and rolls back while the lockless reader is
+        # opening the memmap. Both of the reader's directory stats see target.
+        with _openx_cache_lock(tmp_path / ".fixture.lock", shared=False):
+            target.rename(previous)
+            prepared.rename(target)
+            try:
+                return load_memmap(path, **kwargs)
+            finally:
+                target.rename(prepared)
+                previous.rename(target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("torchrl.data.datasets.openx._openx_cache_lock", deny_lock)
+        patch.setattr(TensorDict, "load_memmap", staticmethod(read_during_refresh))
+        with pytest.raises(RuntimeError, match="lock appeared"):
+            OpenXExperienceReplay(
+                "fixture", root=tmp_path, streaming=False, download=False
+            )
+    replay = OpenXExperienceReplay(
+        "fixture", root=tmp_path, streaming=False, download=False
+    )
+    assert replay[:]["state"].tolist() == [1]
+
+
+def _openx_exit_during_download(root):
+    def download(*args, cache_dir, **kwargs):
+        shard = Path(cache_dir) / "interrupted-shard"
+        shard.write_bytes(b"partial download")
+        (root / "shard-path").write_text(str(shard))
+        os._exit(23)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+        patch.setitem(sys.modules, "datasets", SimpleNamespace(load_dataset=download))
+        OpenXExperienceReplay("fixture", root=root, download="force")
+
+
+def test_openx_recovers_interrupted_source_download(tmp_path):
+    TensorDict({"state": torch.tensor([7])}, [1]).memmap(tmp_path / "fixture")
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_openx_exit_during_download, args=(tmp_path,)
+    )
+    worker.start()
+    try:
+        worker.join(timeout=60)
+        assert worker.exitcode == 23
+    finally:
+        if worker.is_alive():
+            worker.kill()
+        worker.join()
+    shard = Path((tmp_path / "shard-path").read_text())
+    assert shard.is_file()
+    replay = OpenXExperienceReplay(
+        "fixture", root=tmp_path, streaming=False, download=False
+    )
+    assert replay[:]["state"].tolist() == [7]
+    assert not shard.parent.exists()
+
+
 def test_openx_concurrent_readers_and_refresh(tmp_path, monkeypatch):
     target = tmp_path / "fixture"
     TensorDict({"observation": {"state": torch.tensor([7, 8])}}, [2]).memmap(target)
@@ -2334,33 +2414,27 @@ def test_openx_concurrent_readers_and_refresh(tmp_path, monkeypatch):
         return load_memmap(path, **kwargs)
 
     monkeypatch.setattr(TensorDict, "load_memmap", staticmethod(read))
-    steps = [
-        {
-            "observation": {"state": i},
-            "action": i,
-            "reward": i,
-            "is_first": i == 1,
-            "is_last": i == 2,
-            "is_terminal": i == 2,
-        }
-        for i in (1, 2)
-    ]
     monkeypatch.setitem(
         sys.modules,
         "datasets",
-        SimpleNamespace(
-            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
-        ),
+        SimpleNamespace(load_dataset=lambda *args, **kwargs: [_openx_episode([1, 2])]),
     )
     monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
 
-    def observations(download=False):
-        if download == "force":
+    @contextmanager
+    def observe_lock(path, *, shared):
+        if not shared:
             writer_started.set()
+        with _openx_cache_lock(path, shared=shared):
+            yield
+
+    monkeypatch.setattr("torchrl.data.datasets.openx._openx_cache_lock", observe_lock)
+
+    def observations(download=False):
         replay = OpenXExperienceReplay(
             "fixture", root=tmp_path, streaming=False, download=download
         )
-        return replay[:]["observation", "state"].tolist()
+        return replay[:]["observation", "state"].flatten().tolist()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(observations)
@@ -2376,6 +2450,46 @@ def test_openx_concurrent_readers_and_refresh(tmp_path, monkeypatch):
         assert first.result(timeout=5) == [7, 8]
         assert writer.result(timeout=5) == [1, 2]
     assert observations() == [1, 2]
+
+
+def _openx_download_on_cache_miss(root, both_missed):
+    @contextmanager
+    def synchronize_misses(path, *, shared):
+        with _openx_cache_lock(path, shared=shared):
+            yield
+            if shared:
+                # Both callers have observed the miss before either can publish.
+                both_missed.wait()
+
+    def download(*args, **kwargs):
+        (root / "download-started").touch(exist_ok=False)
+        return [_openx_episode([7, 8])]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "torchrl.data.datasets.openx._openx_cache_lock", synchronize_misses
+        )
+        patch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+        patch.setitem(sys.modules, "datasets", SimpleNamespace(load_dataset=download))
+        data = OpenXExperienceReplay("fixture", root=root, download=True)[:]
+        assert data["observation", "state"].flatten().tolist() == [7, 8]
+
+
+def test_openx_concurrent_cache_miss_downloads_once(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    both_missed = ctx.Barrier(2, timeout=60)
+    other = ctx.Process(
+        target=_openx_download_on_cache_miss, args=(tmp_path, both_missed)
+    )
+    other.start()
+    try:
+        _openx_download_on_cache_miss(tmp_path, both_missed)
+        other.join(timeout=60)
+        assert other.exitcode == 0
+    finally:
+        if other.is_alive():
+            other.kill()
+        other.join()
 
 
 def test_openx_preserves_unowned_staging_directory(tmp_path):

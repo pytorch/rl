@@ -35,7 +35,7 @@ echo $(python --version)
 echo $(conda info -e)
 
 echo "=== Installing test dependencies ==="
-python -m pip install hypothesis future cloudpickle psutil pytest pytest-cov pytest-mock pytest-instafail pytest-rerunfailures expecttest pyyaml scipy coverage
+conda env update --name ci --file "$this_dir/environment.yml"
 
 # =================================== Install =================================================
 
@@ -123,7 +123,7 @@ echo "=== Setting up CUDA environment ==="
 source "$this_dir/set_cuda_envs.sh"
 
 printf "* Installing hoptorch\n"
-python -m pip install "hoptorch>=0.1.1" "portalocker[win32]>=3.2"
+python -m pip install "hoptorch>=0.1.1"
 
 printf "* Installing torchrl\n"
 python -m pip install -e . --no-build-isolation --no-deps

@@ -90,14 +90,15 @@ def sample(rb):
 
 
 @pytest.mark.parametrize("readers", [1, 4])
-def test_openx_cached_readers(benchmark, tmp_path, readers):
+@pytest.mark.parametrize("download", [False, True], ids=["offline", "reuse-cache"])
+def test_openx_cached_readers(benchmark, tmp_path, readers, download):
     TensorDict({"observation": torch.arange(512)}, [512]).memmap(tmp_path / "fixture")
     barrier = Barrier(readers)
 
     def open_cache():
         barrier.wait()
         return OpenXExperienceReplay(
-            "fixture", root=tmp_path, streaming=False, download=False
+            "fixture", root=tmp_path, streaming=False, download=download
         )
 
     with ThreadPoolExecutor(max_workers=readers) as workers:
