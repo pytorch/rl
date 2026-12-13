@@ -68,7 +68,7 @@ from heuristic_gait import MicroDuckGaitActor # noqa: E402
 ```
 
 ```
-/__w/_temp/lerobot-gallery-BGgGdv/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
+/__w/_temp/lerobot-gallery-QNtsR4/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
  warnings.warn(
 ```
 
@@ -156,13 +156,14 @@ Video(filename=str(quick_video_paths[0]), embed=True, width=QUICK_WIDTH)
 ```
 
 ```
-2026-12-13 19:19:54,040 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
-/__w/_temp/lerobot-gallery-BGgGdv/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+2026-12-13 20:47:52,299 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
+/__w/_temp/lerobot-gallery-QNtsR4/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
-2026-12-13 19:19:57,219 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
+2026-12-13 20:47:55,773 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 2508.05 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 2480.96 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 2440.87 examples/s]
 ```
 
  Your browser does not support the video tag.
@@ -282,7 +283,7 @@ first_batch = next(collector_iterator)
 ```
 
 ```
-/__w/_temp/lerobot-gallery-BGgGdv/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+/__w/_temp/lerobot-gallery-QNtsR4/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
 ```
 
@@ -351,7 +352,7 @@ frames = replay[:]
 ```
 
 ```
-2026-12-13 19:20:02,814 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
+2026-12-13 20:48:01,372 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
 ```
 
 During off-policy training, we would sample batches like this one to update a
@@ -545,13 +546,13 @@ assert loaded.num_frames == len(replay)
 
 ```
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 73%|███████▎ | 182/250 [00:00<00:00, 1798.10 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1733.49 examples/s]
+Map: 72%|███████▏ | 180/250 [00:00<00:00, 1776.16 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1715.60 examples/s]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 74%|███████▎ | 184/250 [00:00<00:00, 1812.03 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1748.23 examples/s]
-2026-12-13 19:20:19,200 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-snrzb07n/dataset [END]
+Map: 73%|███████▎ | 182/250 [00:00<00:00, 1795.45 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1734.05 examples/s]
+2026-12-13 20:48:17,432 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-4m8st3d0/dataset [END]
 ```
 
 ## Loading the data back into TorchRL
@@ -686,7 +687,7 @@ sampling from LeRobot datasets in TorchRL.
 - [LeRobot dataset v3](https://huggingface.co/docs/lerobot/lerobot-dataset-v3)
 and [visualization tools](https://huggingface.co/docs/lerobot/using_dataset_tools).
 
-**Total running time of the script:** (0 minutes 28.708 seconds)
+**Total running time of the script:** (0 minutes 28.761 seconds)
 
 [`Download Jupyter notebook: lerobot_export.ipynb`](../_downloads/61d38028156aeff4fa28fed78de648c2/lerobot_export.ipynb)
 
