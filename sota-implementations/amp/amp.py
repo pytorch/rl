@@ -11,17 +11,15 @@ import tqdm
 from omegaconf import DictConfig
 from tensordict.nn import AddStateIndependentNormalScale, TensorDictModule
 from torchrl._utils import get_available_device, timeit
-from torchrl.collectors import Collector
+from torchrl.collectors import Collector, Evaluator
 from torchrl.data import LazyTensorStorage, TensorDictReplayBuffer
 from torchrl.data.datasets.d4rl import D4RLExperienceReplay
 from torchrl.data.replay_buffers.samplers import SamplerWithoutReplacement
 from torchrl.envs import (
     Compose,
     DoubleToFloat,
-    ExplorationType,
     ObservationNorm,
     RewardSum,
-    set_exploration_type,
     set_gym_backend,
     TransformedEnv,
 )
@@ -100,25 +98,24 @@ def main(cfg: DictConfig):
     torch.manual_seed(cfg.env.seed)
     device = torch.device(cfg.device) if cfg.device else get_available_device()
 
-    expert_buffer = D4RLExperienceReplay(
+    expert = D4RLExperienceReplay(
         cfg.replay_buffer.dataset,
         split_trajs=False,
         batch_size=cfg.loss.mini_batch_size,
         direct_download=True,
+    )[:]
+    expert = expert[~expert["next", "done"].squeeze(-1)]
+    expert = expert.select("observation", ("next", "observation")).to(device)
+    loc = expert["observation"].mean(0)
+    scale = expert["observation"].std(0).clamp_min(1e-2)
+    expert_buffer = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(expert.shape[0], device=device)
     )
-    observation = expert_buffer[:]["observation"]
-    loc, scale = observation.mean(0), observation.std(0).clamp_min(1e-2)
-    expert_buffer.append_transform(
-        ObservationNorm(
-            loc,
-            scale,
-            in_keys=["observation", ("next", "observation")],
-            standard_normal=True,
-        )
-    )
-    loc, scale = loc.to(device), scale.to(device)
+    expert_buffer.extend(expert.apply(lambda x: (x - loc) / scale))
     env = make_env(cfg, loc, scale, device)
+    env.set_seed(cfg.env.seed)
     test_env = make_env(cfg, loc, scale, device).eval()
+    test_env.set_seed(cfg.env.seed + 1)
     actor, critic, discriminator = make_models(env, cfg, device)
 
     collector = Collector(
@@ -127,6 +124,9 @@ def main(cfg: DictConfig):
         frames_per_batch=cfg.collector.frames_per_batch,
         total_frames=cfg.collector.total_frames,
         device=device,
+    )
+    evaluator = Evaluator(
+        test_env, actor, num_trajectories=cfg.logger.num_test_episodes
     )
     data_buffer = TensorDictReplayBuffer(
         storage=LazyTensorStorage(cfg.collector.frames_per_batch, device=device),
@@ -185,9 +185,11 @@ def main(cfg: DictConfig):
                     advantage(data)
                 data_buffer.extend(data.reshape(-1))
                 for batch in data_buffer:
-                    batch["expert"] = expert_buffer.sample().to(device)
+                    batch["expert"] = expert_buffer.sample(batch_size=batch.numel())
                     losses = ppo_loss(batch).update(amp_loss(batch))
-                    losses.sum(reduce=True).backward()
+                    sum(
+                        v for k, v in losses.items() if k.startswith("loss_")
+                    ).backward()
                     optim.step()
                     optim.zero_grad(set_to_none=True)
 
@@ -202,18 +204,13 @@ def main(cfg: DictConfig):
             frames // cfg.logger.test_interval
             > (frames - data.numel()) // cfg.logger.test_interval
         ):
-            with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
-                metrics["eval/reward"] = torch.stack(
-                    [
-                        test_env.rollout(10_000, actor)["next", "episode_reward"][-1]
-                        for _ in range(cfg.logger.num_test_episodes)
-                    ]
-                ).mean()
+            metrics.update(evaluator.evaluate(step=frames))
         if logger is not None:
             for key, value in {**metrics, **timeit.todict()}.items():
                 logger.log_scalar(key, value, frames)
     pbar.close()
     collector.shutdown()
+    evaluator.shutdown()
 
 
 if __name__ == "__main__":

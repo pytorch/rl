@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
-from tensordict import TensorDict, TensorDictBase, TensorDictParams
+from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import dispatch, TensorDictModule
 from tensordict.utils import NestedKey, unravel_key
 
@@ -91,10 +91,6 @@ class AMPLoss(LossModule):
     default_keys = _AcceptedKeys
     out_keys = ["loss_discriminator", "loss_gradient_penalty"]
 
-    discriminator_network: TensorDictModule
-    discriminator_network_params: TensorDictParams
-    target_discriminator_network_params: TensorDictParams
-
     def __init__(
         self,
         discriminator_network: TensorDictModule,
@@ -103,7 +99,7 @@ class AMPLoss(LossModule):
         reduction: Literal["mean", "sum", "none"] | None = None,
     ) -> None:
         super().__init__()
-        self.convert_to_functional(discriminator_network, "discriminator_network")
+        self.discriminator_network = discriminator_network
         self.gradient_penalty = gradient_penalty
         self.reduction = "mean" if reduction is None else reduction
 
@@ -116,12 +112,8 @@ class AMPLoss(LossModule):
         return [*keys, *(unravel_key((self.tensor_keys.expert, key)) for key in keys)]
 
     def _score(self, tensordict: TensorDictBase) -> torch.Tensor:
-        with self.discriminator_network_params.to_module(
-            self.discriminator_network, preserve_module_state=False
-        ):
-            return self.discriminator_network(tensordict).get(
-                self.tensor_keys.discriminator_score
-            )
+        score = self.discriminator_network(tensordict)
+        return score.get(self.tensor_keys.discriminator_score).reshape(tensordict.shape)
 
     def _score_sum(
         self, tensordict: TensorDictBase
@@ -132,21 +124,20 @@ class AMPLoss(LossModule):
     @dispatch
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         keys = self.discriminator_network.in_keys
+        expert = tensordict.get(self.tensor_keys.expert)
         grads, expert_score = torch.func.grad(self._score_sum, has_aux=True)(
-            tensordict.get(self.tensor_keys.expert).select(*keys)
+            expert.select(*keys)
         )
         policy_score = self._score(tensordict.select(*keys))
         penalty = sum(
-            g.flatten(grads.ndim).pow(2).sum(-1)
+            g.reshape(*grads.shape, -1).pow(2).sum(-1)
             for g in grads.select(*keys).values(True, True)
         )
-        loss = (expert_score - 1).pow(2) + (policy_score + 1).pow(2)
         return TensorDict(
-            loss_discriminator=self._reduce_loss(
-                loss.reshape(tensordict.shape), tensordict
-            ),
+            loss_discriminator=self._reduce_loss((expert_score - 1).pow(2), expert)
+            + self._reduce_loss((policy_score + 1).pow(2), tensordict),
             loss_gradient_penalty=self._reduce_loss(
-                self.gradient_penalty / 2 * penalty, tensordict
+                self.gradient_penalty / 2 * penalty, expert
             ),
         )
 
@@ -159,9 +150,11 @@ class AMPLoss(LossModule):
                 ``in_keys``, for instance a collected batch.
 
         Returns:
-            the same tensordict, with the reward at ``tensor_keys.style_reward``.
+            the same tensordict, with the ``[*batch, 1]`` reward at
+            ``tensor_keys.style_reward``.
         """
         score = self._score(tensordict.select(*self.discriminator_network.in_keys))
         return tensordict.set(
-            self.tensor_keys.style_reward, (1 - (score - 1).pow(2) / 4).clamp_min(0)
+            self.tensor_keys.style_reward,
+            (1 - (score - 1).pow(2) / 4).clamp_min(0).unsqueeze(-1),
         )

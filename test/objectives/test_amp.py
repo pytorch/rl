@@ -58,14 +58,36 @@ class TestAMP:
         )
 
     def test_penalty_ignores_policy_samples(self):
-        loss = make_loss(self.weight)
-        data = transitions(torch.randn(5, 2), torch.randn(5, 2))
-        data["expert"] = transitions(torch.randn(5, 2), torch.randn(5, 2))
-        grad = torch.autograd.grad(
-            loss(data)["loss_gradient_penalty"],
-            loss.discriminator_network_params["module", "0", "weight"],
-        )[0]
-        torch.testing.assert_close(grad, 10.0 * self.weight)
+        class Quadratic(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.w = nn.Parameter(torch.tensor(1.5))
+
+            def forward(self, x):
+                return self.w * x.pow(2)
+
+        quadratic = Quadratic()
+        loss = AMPLoss(
+            TensorDictModule(
+                quadratic, in_keys=["observation"], out_keys=["discriminator_score"]
+            ),
+            gradient_penalty=4.0,
+        )
+        data = TensorDict(observation=torch.full((2,), 3.0), batch_size=[2])
+        data["collector", "mask"] = torch.tensor([True, False])
+        data["expert"] = TensorDict(
+            observation=torch.tensor([1.0, 2.0]), batch_size=[2]
+        )
+        losses = loss(data)
+        torch.testing.assert_close(
+            losses["loss_discriminator"], torch.tensor((0.25 + 25.0) / 2 + 14.5**2)
+        )
+        torch.testing.assert_close(losses["loss_gradient_penalty"], torch.tensor(45.0))
+        torch.testing.assert_close(
+            torch.autograd.grad(losses["loss_gradient_penalty"], quadratic.w)[0],
+            torch.tensor(60.0),
+        )
+        assert loss.style_reward(data)["style_reward"].shape == (2, 1)
 
     def test_trains_discriminator(self):
         torch.manual_seed(0)

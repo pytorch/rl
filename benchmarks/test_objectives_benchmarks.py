@@ -1576,10 +1576,10 @@ def test_amp_speed(benchmark, backward, compile, n_obs=32, ncells=256, batch=409
     )
     td = TensorDict(
         {
-            "observation": torch.randn(batch, n_obs),
-            ("next", "observation"): torch.randn(batch, n_obs),
-            ("expert", "observation"): torch.randn(batch, n_obs),
-            ("expert", "next", "observation"): torch.randn(batch, n_obs),
+            "observation": torch.randn(batch, n_obs, device=device),
+            ("next", "observation"): torch.randn(batch, n_obs, device=device),
+            ("expert", "observation"): torch.randn(batch, n_obs, device=device),
+            ("expert", "next", "observation"): torch.randn(batch, n_obs, device=device),
         },
         [batch],
         device=device,
