@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from torch.utils._pytree import tree_map_only
 from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Bounded, Unbounded
 from torchrl.envs.libs.gym import GymWrapper
@@ -444,10 +445,12 @@ class IsaacLabWrapper(GymWrapper):
 
     def _reset_output_transform(self, reset_data):  # noqa: F811
         observations, info = super()._reset_output_transform(reset_data)
-        return self._add_tiled_camera_pixels(observations), info
+        return self._add_tiled_camera_pixels(observations), tree_map_only(
+            torch.Tensor, torch.clone, info
+        )
 
     def _output_transform(self, step_outputs_tuple):  # noqa: F811
-        # IsaacLab will modify the `terminated` and `truncated` tensors
+        # IsaacLab will modify the `terminated`, `truncated` and `extras` tensors
         #  in-place. We clone them here to make sure data doesn't inadvertently get modified.
         # The variable naming follows torchrl's convention here.
         observations, reward, terminated, truncated, info = step_outputs_tuple
@@ -460,7 +463,7 @@ class IsaacLabWrapper(GymWrapper):
             terminated.clone(),
             truncated.clone(),
             done.clone(),
-            info,
+            tree_map_only(torch.Tensor, torch.clone, info),
         )
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:

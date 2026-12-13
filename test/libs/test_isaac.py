@@ -26,11 +26,12 @@ from torch import multiprocessing as mp
 from torchrl._utils import logger as torchrl_logger
 from torchrl.collectors import Collector, Evaluator
 from torchrl.collectors.distributed import RayCollector
-from torchrl.data import LazyMemmapStorage, RayReplayBuffer, ReplayBuffer
+from torchrl.data import LazyMemmapStorage, RayReplayBuffer, ReplayBuffer, Unbounded
 from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.data.replay_buffers.storages import LazyTensorStorage
 from torchrl.envs import InitTracker, RewardSum, StepCounter, TransformedEnv
 from torchrl.envs.libs import gym as gym_lib, isaac_lab as isaac_lab_lib
+from torchrl.envs.libs.gym import default_info_dict_reader
 from torchrl.envs.libs.isaac_lab import IsaacLabWrapper
 from torchrl.envs.utils import check_env_specs
 from torchrl.modules import LSTMModule, MLP
@@ -508,6 +509,46 @@ def test_isaaclab_camera_pixels(
             )
     finally:
         env.close()
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+def test_isaaclab_info_is_not_aliased(monkeypatch):
+    ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
+    monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+    gym = gym_lib.gym_backend()
+
+    class BufferEnv(ManagerBasedEnv, gym.Env):
+        num_envs = 1
+        observation_space = gym.spaces.Dict(
+            {"policy": gym.spaces.Box(-1, 1, shape=(1, 1))}
+        )
+        action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
+
+        def __init__(self):
+            self.buffer = torch.zeros(1, 1)
+
+        def reset(self, *, seed=None, options=None):
+            self.buffer.zero_()
+            return {"policy": torch.zeros(1, 1)}, {"amp_obs": self.buffer}
+
+        def step(self, action):
+            self.buffer += 1
+            return (
+                {"policy": torch.zeros(1, 1)},
+                torch.zeros(1),
+                torch.zeros(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+                {"amp_obs": self.buffer},
+            )
+
+    env = IsaacLabWrapper(BufferEnv(), device=torch.device("cpu"))
+    env.set_info_dict_reader(
+        default_info_dict_reader(["amp_obs"], spec=[Unbounded((1, 1))])
+    )
+    rollout = env.rollout(3)
+    assert rollout["amp_obs"].flatten().tolist() == [0.0, 1.0, 2.0]
+    assert rollout["next", "amp_obs"].flatten().tolist() == [1.0, 2.0, 3.0]
 
 
 def test_isaaclab_direct_env_detection_is_native_autoreset_opt_in(monkeypatch):
