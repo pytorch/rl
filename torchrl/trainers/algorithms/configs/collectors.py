@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Literal, TYPE_CHECKING
 
-from omegaconf import MISSING
+from omegaconf import DictConfig, MISSING
 
 from torchrl.trainers.algorithms.configs.common import ConfigBase
 from torchrl.trainers.algorithms.configs.envs import EnvConfig
@@ -22,6 +23,18 @@ else:
     # OmegaConf structured configs do not support Literal on all supported
     # versions.
     _CollectorBackend = str
+
+
+def _partial_env_config(env_cfg):
+    worker_env_cfg = copy(env_cfg)
+    worker_env_cfg._partial_ = True
+    return worker_env_cfg
+
+
+def _partial_env_configs(create_env_fn):
+    if isinstance(create_env_fn, (ConfigBase, DictConfig)):
+        return _partial_env_config(create_env_fn)
+    return [_partial_env_config(env_cfg) for env_cfg in create_env_fn]
 
 
 @dataclass
@@ -208,8 +221,7 @@ class MultiSyncCollectorConfig(BaseCollectorConfig):
     _partial_: bool = False
 
     def __post_init__(self):
-        for env_cfg in self.create_env_fn:
-            env_cfg._partial_ = True
+        self.create_env_fn = _partial_env_configs(self.create_env_fn)
         if self.policy_factory is not None:
             self.policy_factory._partial_ = True
         if self.weight_updater is not None:
@@ -276,8 +288,7 @@ class MultiAsyncCollectorConfig(BaseCollectorConfig):
     _partial_: bool = False
 
     def __post_init__(self):
-        for env_cfg in self.create_env_fn:
-            env_cfg._partial_ = True
+        self.create_env_fn = _partial_env_configs(self.create_env_fn)
         if self.policy_factory is not None:
             self.policy_factory._partial_ = True
         if self.weight_updater is not None:

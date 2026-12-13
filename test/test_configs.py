@@ -64,7 +64,7 @@ from torchrl.data.replay_buffers.writers import (
     TensorDictRoundRobinWriter,
     WriterEnsemble,
 )
-from torchrl.envs import AsyncEnvPool, ParallelEnv, SerialEnv, TransformedEnv
+from torchrl.envs import AsyncEnvPool, EnvBase, ParallelEnv, SerialEnv, TransformedEnv
 from torchrl.envs.libs.vmas import VmasEnv
 from torchrl.modules import (
     ConvNet,
@@ -2205,6 +2205,55 @@ class TestCollectorsConfig:
         finally:
             collector_instance.shutdown(timeout=10)
 
+    @pytest.mark.parametrize("env_cfg_type", ["dataclass", "dictconfig"])
+    @pytest.mark.parametrize("collector", ["multi_sync", "multi_async"])
+    @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_multi_collector_config_single_env(self, collector, env_cfg_type):
+        """A single env config plus ``num_workers`` is shared by every worker."""
+        from hydra.utils import instantiate
+        from omegaconf import OmegaConf
+        from torchrl.trainers.algorithms.configs.collectors import (
+            MultiAsyncCollectorConfig,
+            MultiSyncCollectorConfig,
+        )
+        from torchrl.trainers.algorithms.configs.envs_libs import GymEnvConfig
+
+        cfg_cls = {
+            "multi_sync": MultiSyncCollectorConfig,
+            "multi_async": MultiAsyncCollectorConfig,
+        }[collector]
+        env_cfg = GymEnvConfig(env_name="Pendulum-v1")
+        if env_cfg_type == "dictconfig":
+            env_cfg = OmegaConf.structured(env_cfg)
+        cfg = cfg_cls(
+            create_env_fn=env_cfg,
+            num_workers=2,
+            frames_per_batch=10,
+            total_frames=10,
+        )
+        assert cfg.create_env_fn._partial_
+        # The caller's config is not marked partial, so it can still build an
+        # env directly, e.g. for evaluation.
+        assert not env_cfg._partial_
+        eval_env = instantiate(env_cfg)
+        try:
+            assert isinstance(eval_env, EnvBase)
+        finally:
+            eval_env.close()
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="SharedMemWeightSyncScheme was created without",
+                category=FutureWarning,
+            )
+            collector_instance = instantiate(cfg)
+        try:
+            assert collector_instance.num_workers == 2
+            assert next(iter(collector_instance)).numel() == 10
+        finally:
+            collector_instance.shutdown(timeout=10)
+
     @pytest.mark.parametrize("factory", [True, False])
     @pytest.mark.parametrize("collector", ["async", "multi_sync", "multi_async"])
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
@@ -2258,7 +2307,9 @@ class TestCollectorsConfig:
 
         # Check create_env_fn
         if collector in ["multi_sync", "multi_async"]:
-            assert cfg.create_env_fn == [env_cfg]
+            # A partial copy: the caller's env_cfg is left unchanged.
+            assert cfg.create_env_fn == [dataclasses.replace(env_cfg, _partial_=True)]
+            assert not env_cfg._partial_
         else:
             assert cfg.create_env_fn == env_cfg
 
