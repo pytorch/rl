@@ -62,7 +62,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         shuffle (bool, optional): Shuffle trajectories. Defaults to ``True``.
         num_slices (int, optional): Slices per batch. Defaults to ``None``.
         slice_len (int, optional): Steps per slice. Mutually exclusive with ``num_slices``.
-            For batched streaming, set either to a divisor of the batch size. Defaults to ``None``.
+            For batched streaming, one of the two is required and must divide the batch
+            size, otherwise a ``ValueError`` is raised. Defaults to ``None``.
         replacement (bool, optional): Sample slices with replacement. Defaults to
             ``None`` (enabled for cached slices, disabled for streams).
         pad (bool or float, optional): Short streamed slices use zero for either boolean,
@@ -236,6 +237,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 raise ValueError(
                     "download and streaming cannot be set to ``True`` concomitantly."
                 )
+            if batch_size is not None and num_slices is None and slice_len is None:
+                raise ValueError(_StreamingStorage.MISSING_SLICES)
             storage = _StreamingStorage(
                 dataset_id=dataset_id,
                 shuffle=self.shuffle,
@@ -616,6 +619,9 @@ class _OpenXBackupStorage(TensorStorage):
 
 class _StreamingStorage(Storage):
     SLICE_MISMATCH = "The batch_size {} must be divisible by num_slices {} or slice_len {} if provided."
+    MISSING_SLICES = (
+        "A batch size with streaming=True requires num_slices or slice_len."
+    )
 
     def __init__(
         self,
@@ -698,6 +704,8 @@ class _StreamingStorage(Storage):
                 )
             num_slices = self.num_slices
             slice_len = batch_size // num_slices
+        elif self.slice_len is None:
+            raise ValueError(self.MISSING_SLICES)
         else:
             if batch_size % self.slice_len != 0:
                 raise ValueError(
