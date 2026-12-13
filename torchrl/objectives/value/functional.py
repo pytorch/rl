@@ -1070,7 +1070,8 @@ def vec_td_lambda_return_estimate(
     Args:
         gamma (scalar, Tensor): exponential mean discount. If tensor-valued,
             must be a [Batch x TimeSteps x 1] tensor.
-        lmbda (scalar): trajectory discount.
+        lmbda (scalar, Tensor): trajectory discount. If tensor-valued,
+            must be a [Batch x TimeSteps x 1] tensor.
         next_state_value (Tensor): value function result with new_state input.
             must be a [Batch x TimeSteps x 1] tensor
         reward (Tensor): reward of taking actions in the environment.
@@ -1135,6 +1136,17 @@ def vec_td_lambda_return_estimate(
             thr=gamma_thr,
         )
 
+    # gamma and lmbda can be floats, single-element or per-step tensors: give
+    # both the shape of the values so that each step uses its own gamma and
+    # lmbda. A tensor passed by the user is moved to the device of the values.
+    def _like_values(tensor):
+        if isinstance(tensor, torch.Tensor):
+            return tensor.to(next_state_value.device).expand(shape)
+        return torch.full_like(next_state_value, tensor)
+
+    gamma = _like_values(gamma)
+    lmbda = _like_values(lmbda)
+
     next_state_value = next_state_value.transpose(-2, -1).unsqueeze(-2)
     if len(batch):
         next_state_value = next_state_value.flatten(0, len(batch))
@@ -1144,7 +1156,6 @@ def vec_td_lambda_return_estimate(
         reward = reward.flatten(0, len(batch))
 
     """Vectorized version of td_lambda_advantage_estimate"""
-    device = reward.device
     not_done = (~done).int()
     not_terminated = (~terminated).int().transpose(-2, -1).unsqueeze(-2)
     if len(batch):
@@ -1169,21 +1180,19 @@ def vec_td_lambda_return_estimate(
             )
 
     if rolling_gamma:
-        # Make the coefficient table
-        gammas = _make_gammas_tensor(gamma * not_done, T, rolling_gamma)
-        gammas_cp = torch.cumprod(gammas, -2)
-        lambdas = torch.ones(T + 1, 1, device=device)
-        lambdas[1:] = lmbda
-        lambdas_cp = torch.cumprod(lambdas, -2)
-        lambdas = lambdas[1:]
-        dec = gammas_cp * lambdas_cp
+        # Make the coefficient table: gamma and lmbda roll together, so the
+        # discount from step i to step i + k is the product of gamma * lmbda
+        # over the steps in between
+        dec = _make_gammas_tensor(gamma * lmbda * not_done, T, rolling_gamma)
+        dec = torch.cumprod(dec, -2)
 
         gammas = _make_gammas_tensor(gamma, T, rolling_gamma)
         gammas = gammas[..., 1:, :]
         if gammas.ndimension() == 4 and gammas.shape[1] > 1:
             gammas = gammas[:, :1]
-        if lambdas.ndimension() == 4 and lambdas.shape[1] > 1:
-            lambdas = lambdas[:, :1]
+        lambdas = lmbda.transpose(-2, -1).unsqueeze(-2).unsqueeze(-1)
+        if len(batch):
+            lambdas = lambdas.flatten(0, len(batch))
 
         not_done = not_done.transpose(-2, -1).unsqueeze(-2)
         if len(batch):
