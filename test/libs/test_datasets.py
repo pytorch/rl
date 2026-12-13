@@ -2503,6 +2503,27 @@ def test_openx_concurrent_cache_miss_downloads_once(tmp_path):
         other.join()
 
 
+def test_openx_force_preserves_symlinked_cache(tmp_path):
+    cache = tmp_path / "shared"
+    TensorDict({"state": torch.tensor([7])}, [1]).memmap(cache)
+    link = tmp_path / "fixture"
+    try:
+        link.symlink_to(cache.name, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege required")
+        raise
+
+    with pytest.raises(FileExistsError, match="symlink"):
+        OpenXExperienceReplay("fixture", root=tmp_path, download="force")
+
+    assert link.readlink() == Path(cache.name)
+    replay = OpenXExperienceReplay(
+        "fixture", root=tmp_path, streaming=False, download=False
+    )
+    assert replay[:]["state"].tolist() == [7]
+
+
 def test_openx_preserves_unowned_staging_directory(tmp_path):
     target = tmp_path / "fixture"
     observations = torch.tensor([[1], [2]])

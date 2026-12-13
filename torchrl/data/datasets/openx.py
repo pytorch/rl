@@ -55,6 +55,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             ``None``, which streams unless a download is requested.
         download (bool or str, optional): In cached mode, ``True`` builds on a miss,
             ``False`` opens offline, and ``"force"`` rebuilds. Defaults to ``None`` (build on miss).
+            Forced refresh raises ``FileExistsError`` if the dataset directory is a symlink.
         root (str or Path, optional): Cache parent. Defaults to ``~/.cache/torchrl/openx``.
         allow_pickle (bool, optional): Permit pickled fields in a trusted cache.
             ``None`` (default) trusts a fresh download and uses TensorDict's default on reopen.
@@ -383,6 +384,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     TensorDict.load_memmap(target, allow_pickle=allow_pickle)
                 )
 
+            if target.is_symlink():
+                raise FileExistsError(f"Cannot replace symlinked OpenX cache: {target}")
             if staging.exists() and (
                 staging.is_symlink() or not staging.is_dir() or any(staging.iterdir())
             ):
