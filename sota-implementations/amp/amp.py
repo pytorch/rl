@@ -92,12 +92,7 @@ def make_models(env, cfg, device):
     return actor, critic, discriminator
 
 
-@hydra.main(config_path="", config_name="config", version_base="1.3")
-def main(cfg: DictConfig):
-    set_gym_backend(cfg.env.backend).set()
-    torch.manual_seed(cfg.env.seed)
-    device = torch.device(cfg.device) if cfg.device else get_available_device()
-
+def make_expert(cfg, device):
     expert = D4RLExperienceReplay(
         cfg.replay_buffer.dataset,
         split_trajs=False,
@@ -112,6 +107,16 @@ def main(cfg: DictConfig):
         storage=LazyTensorStorage(expert.shape[0], device=device)
     )
     expert_buffer.extend(expert.apply(lambda x: (x - loc) / scale))
+    return expert_buffer, loc, scale
+
+
+@hydra.main(config_path="", config_name="config", version_base="1.3")
+def main(cfg: DictConfig):
+    set_gym_backend(cfg.env.backend).set()
+    torch.manual_seed(cfg.env.seed)
+    device = torch.device(cfg.device) if cfg.device else get_available_device()
+
+    expert_buffer, loc, scale = make_expert(cfg, device)
     env = make_env(cfg, loc, scale, device)
     env.set_seed(cfg.env.seed)
     test_env = make_env(cfg, loc, scale, device).eval()
