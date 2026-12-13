@@ -223,7 +223,7 @@ uniformly distributed) numbers in that space:
  .. code-block:: none
 
     random action: 
-     tensor([-0.5698])
+     tensor([0.4063])
 
 
 
@@ -653,7 +653,7 @@ argument that allows the user to quickly ask for image-based environments:
  .. code-block:: none
 
 
-    <matplotlib.image.AxesImage object at 0x7ff83b6aa090>
+    <matplotlib.image.AxesImage object at 0x7f73556eaa10>
 
 
 
@@ -1439,7 +1439,7 @@ to access this attribute. Here's an example:
  .. code-block:: none
 
 
-    'bar_9c11d378-f685-11f1-9e53-e253f4fee5bd'
+    'bar_c50ab7ae-f72a-11f1-8b0f-aed366279fda'
 
 
 
@@ -1491,7 +1491,7 @@ to access this attribute. Here's an example:
  .. code-block:: none
 
 
-    <torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7ff873f2b450>
+    <torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f73892d64d0>
 
 
 
@@ -1511,7 +1511,7 @@ to access this attribute. Here's an example:
  .. code-block:: none
 
 
-    ['bar_9dc55d34-f685-11f1-bb87-e253f4fee5bd', 'bar_9dcbaf22-f685-11f1-b36f-e253f4fee5bd', 'bar_9dc1a93c-f685-11f1-bbb7-e253f4fee5bd']
+    ['bar_c6cf5fe0-f72a-11f1-b4cf-aed366279fda', 'bar_c74da40e-f72a-11f1-8598-aed366279fda', 'bar_c74da40e-f72a-11f1-a435-aed366279fda']
 
 
 
@@ -1726,8 +1726,8 @@ In regular setting, using VecNorm is quite easy:
 
  .. code-block:: none
 
-    mean: : tensor([0.3132, 0.2003, 0.1425])
-    std: : tensor([1.3488, 1.2547, 1.2387])
+    mean: : tensor([1.0178, 0.1061, 0.2095])
+    std: : tensor([1.4472, 1.5582, 1.4744])
 
 
 
@@ -1793,8 +1793,8 @@ once created:
         observation: f32[4],
         terminated: bool[1],
         truncated: bool[1]})
-    mean: : tensor([-0.0325,  0.0447,  0.0690])
-    std: : tensor([1.0834, 1.1899, 1.0867])
+    mean: : tensor([-0.0777,  0.0916,  0.1296])
+    std: : tensor([1.0811, 1.2264, 1.1297])
 
 
 
@@ -1835,7 +1835,7 @@ This small difference will usually be absored throughout training.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 26.123 seconds)
+   **Total running time of the script:** (0 minutes 28.329 seconds)
 
 
 .. _sphx_glr_download_tutorials_torchrl_envs.py:

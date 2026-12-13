@@ -835,11 +835,11 @@ for tensordict_data in collector:
 
 ```
 episode_reward_mean = 0: 0%| | 0/5 [00:00<?, ?it/s]
-episode_reward_mean = -0.6315894722938538: 20%|██ | 1/5 [00:05<00:23, 5.94s/it]
-episode_reward_mean = 0.43702539801597595: 40%|████ | 2/5 [00:11<00:17, 5.93s/it]
-episode_reward_mean = 1.0948868989944458: 60%|██████ | 3/5 [00:18<00:12, 6.09s/it]
-episode_reward_mean = 1.6002005338668823: 80%|████████ | 4/5 [00:24<00:06, 6.11s/it]
-episode_reward_mean = 1.833544373512268: 100%|██████████| 5/5 [00:30<00:00, 6.15s/it]
+episode_reward_mean = -0.7892924547195435: 20%|██ | 1/5 [00:06<00:25, 6.31s/it]
+episode_reward_mean = 0.159279465675354: 40%|████ | 2/5 [00:12<00:18, 6.24s/it]
+episode_reward_mean = 0.8038715124130249: 60%|██████ | 3/5 [00:18<00:12, 6.20s/it]
+episode_reward_mean = 1.3499243259429932: 80%|████████ | 4/5 [00:24<00:06, 6.15s/it]
+episode_reward_mean = 1.6770219802856445: 100%|██████████| 5/5 [00:30<00:00, 6.08s/it]
 ```
 
 ## Results
@@ -941,7 +941,7 @@ Here are a few videos of some possible scenarios you can try in VMAS.
 
 Scenarios available in [VMAS](https://github.com/proroklab/VectorizedMultiAgentSimulator)
 
-**Total running time of the script:** (0 minutes 30.733 seconds)
+**Total running time of the script:** (0 minutes 30.897 seconds)
 
 [`Download Jupyter notebook: multiagent_ppo.ipynb`](../_downloads/a977047786179278d12b52546e1c0da8/multiagent_ppo.ipynb)
 

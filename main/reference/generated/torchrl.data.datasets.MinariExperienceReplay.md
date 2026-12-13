@@ -50,6 +50,12 @@ Minari datasets previously generated and stored locally, or when network
 access should be avoided. If the dataset is not found in the expected
 cache directory, a `FileNotFoundError` will be raised.
 Defaults to `False`.
+- **allow_pickle** (*bool**,**optional*) - whether the dataset may be loaded from
+a cache that holds pickled entries, such as text stored as bytes.
+`True` trusts the files under `root`, and `False` makes the
+load raise instead of unpickling. `None` keeps the default of
+[`load_memmap()`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.load_memmap.html#tensordict.TensorDictBase.load_memmap), which refuses pickled
+entries from tensordict 0.16 on. Defaults to `None`.
 
 Variables:
 
