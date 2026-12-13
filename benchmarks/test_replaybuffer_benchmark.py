@@ -5,6 +5,8 @@
 import argparse
 import functools
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 import torch
@@ -23,6 +25,7 @@ from torchrl.data import (
     TensorDictReplayBuffer,
     TensorDictRoundRobinWriter,
 )
+from torchrl.data.datasets.openx import OpenXExperienceReplay
 from torchrl.data.replay_buffers import (
     PrioritizedSampler,
     PrioritizedSliceSampler,
@@ -84,6 +87,27 @@ def populate(rb, td):
 
 def sample(rb):
     rb.sample()
+
+
+@pytest.mark.parametrize("readers", [1, 4])
+@pytest.mark.parametrize("download", [False, True], ids=["offline", "reuse-cache"])
+def test_openx_cached_readers(benchmark, tmp_path, readers, download):
+    TensorDict({"observation": torch.arange(512)}, [512]).memmap(tmp_path / "fixture")
+    barrier = Barrier(readers)
+
+    def open_cache():
+        barrier.wait()
+        return OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=download
+        )
+
+    with ThreadPoolExecutor(max_workers=readers) as workers:
+
+        def open_all():
+            pending = [workers.submit(open_cache) for _ in range(readers)]
+            return [future.result() for future in pending]
+
+        benchmark(open_all)
 
 
 @pytest.mark.parametrize("operation", ["write", "sample"])
