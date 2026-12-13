@@ -2848,6 +2848,46 @@ def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
         assert data["next", "reward"].squeeze(-1).tolist() == [0, 0, 1] * 2 + [0] * 3
 
 
+@pytest.mark.parametrize("mode", ["iterate", "sample"])
+def test_openx_streaming_slices_start_with_is_init(monkeypatch, mode):
+    steps = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [0.0],
+            "reward": 0.0,
+            "is_first": i == 0,
+            "is_last": i == 9,
+            "is_terminal": False,
+        }
+        for i in range(10)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    if mode == "iterate":
+        dataset = OpenXExperienceReplay(
+            "fake_id", streaming=True, shuffle=False, slice_len=4
+        )
+        torch.manual_seed(0)
+        slices = [next(iter(dataset)) for _ in range(20)]
+    else:
+        dataset = OpenXExperienceReplay(
+            "fake_id", streaming=True, shuffle=False, batch_size=8, slice_len=4
+        )
+        torch.manual_seed(0)
+        slices = [s for _ in range(10) for s in dataset.sample().split(4)]
+    starts = {int(s["observation", "state"][0, 0]) for s in slices}
+    # slices that start mid-episode are drawn too
+    assert starts - {0}
+    for s in slices:
+        assert s["is_init"].tolist() == [True, False, False, False]
+
+
 @pytest.mark.skipif(not _has_sklearn, reason="Scikit-learn not found")
 @pytest.mark.parametrize(
     "dataset",
