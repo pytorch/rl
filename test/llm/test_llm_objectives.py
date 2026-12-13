@@ -2080,6 +2080,115 @@ class TestRewardModel:
             loss_fn(td)
 
 
+class TestDrGRPO:
+    def test_mc_advantage_scale_rewards_none(self):
+        t = MCAdvantage(
+            grpo_size=4,
+            prompt_key="prompt",
+            scale_rewards="none",
+        )
+        rewards = [1.0, 0.0, 0.0, 0.0]
+        outs = []
+        for r in rewards:
+            td = TensorDict(
+                prompt="p0",
+                next=TensorDict(
+                    reward=torch.tensor([r]),
+                    done=torch.tensor([True]),
+                    batch_size=[1],
+                ),
+                batch_size=[1],
+            )
+            res = t.inv(td)
+            if res is not None:
+                outs.append(res)
+        assert len(outs) == 1
+        torch.testing.assert_close(
+            outs[0]["advantage"].reshape(-1),
+            torch.tensor([0.75, -0.25, -0.25, -0.25]),
+        )
+
+    def test_mc_advantage_trajectory_return_scale_rewards_none(self):
+        t = MCAdvantage(
+            grpo_size=4,
+            prompt_key="prompt",
+            trajectory_return="sum",
+            scale_rewards="none",
+        )
+        for r in [1.0, 0.0, 0.0]:
+            td = TensorDict(
+                prompt="p0",
+                next=TensorDict(
+                    reward=torch.tensor([[r]]),
+                    done=torch.tensor([[True]]),
+                    batch_size=[1],
+                ),
+                batch_size=[1],
+            )
+            assert t.inv(td) is None
+        out = t.inv(
+            TensorDict(
+                prompt="p0",
+                next=TensorDict(
+                    reward=torch.tensor([[0.0]]),
+                    done=torch.tensor([[True]]),
+                    batch_size=[1],
+                ),
+                batch_size=[1],
+            )
+        )
+        assert out is not None
+        torch.testing.assert_close(
+            out["advantage"].reshape(-1),
+            torch.tensor([0.75, -0.25, -0.25, -0.25]),
+        )
+
+    def test_grpo_token_sum_norm_constant_normalizer(self):
+        loss_fn = GRPOLoss(
+            _FixedLogProbPolicy(),
+            aggregation="token_sum_norm",
+            max_tokens=8,
+            entropy_bonus=False,
+        )
+        # 2 sequences of different valid lengths (2 vs 3 tokens) padded to length 4
+        # and padded to length 6 should yield the exact same loss when max_tokens=8.
+        def _make_batch(pad_len: int):
+            cur = torch.zeros(2, pad_len, requires_grad=True)
+            sample = torch.zeros(2, pad_len)
+            mask = torch.zeros(2, pad_len, dtype=torch.bool)
+            mask[0, :2] = True
+            mask[1, :3] = True
+            adv = torch.ones(2, 1, 1)
+            return cur, TensorDict(
+                tokens=TensorDict(
+                    full=torch.zeros(2, pad_len, dtype=torch.long),
+                    batch_size=[2],
+                ),
+                current_log_prob=cur,
+                log_probs=TensorDict(full=sample, batch_size=[2]),
+                advantage=adv,
+                mask=mask,
+                masks=TensorDict(
+                    all_assistant_mask=mask,
+                    all_attention_mask=mask,
+                    batch_size=[2],
+                ),
+                batch_size=[2],
+            )
+
+        cur4, td4 = _make_batch(4)
+        cur6, td6 = _make_batch(6)
+        out4 = loss_fn(td4)
+        out6 = loss_fn(td6)
+        # 5 valid tokens with ratio=1, adv=1 => sum=-5, normalized by B * max_tokens = 2 * 8 = 16
+        torch.testing.assert_close(out4.loss_objective, torch.tensor(-5.0 / 16.0))
+        torch.testing.assert_close(out4.loss_objective, out6.loss_objective)
+
+        (grad4,) = torch.autograd.grad(out4.loss_objective, cur4)
+        torch.testing.assert_close(grad4[0, :2], torch.full((2,), -1.0 / 16.0))
+        torch.testing.assert_close(grad4[1, :3], torch.full((3,), -1.0 / 16.0))
+
+
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
     pytest.main([__file__, "--capture", "no", "--exitfirst"] + unknown)
