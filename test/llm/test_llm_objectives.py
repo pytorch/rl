@@ -1207,7 +1207,7 @@ class TestSFT:
         data = lazy_stack(
             list(
                 _sft_loss_data(
-                    ref_log_probs=torch.tensor([[-4.0, 0.0], [-1.0, -1.0]])
+                    ref_log_probs=torch.tensor([[-4.0, -99.0], [-1.0, -1.0]])
                 ).unbind(0)
             )
         )
@@ -1220,9 +1220,29 @@ class TestSFT:
 
         expected_kl = (
             torch.exp(torch.tensor(-2.0)) + torch.exp(torch.tensor(2.0)) - 2
-        ) / 4
+        ) / 3
         torch.testing.assert_close(loss.kl_to_ref, expected_kl)
         torch.testing.assert_close(loss.loss_kl_to_ref, kl_to_ref_coeff * expected_kl)
+
+    def test_minor_sft_masks_non_assistant_ref_log_probs(self):
+        policy = _FixedSFTPolicy(torch.tensor([[-2.0, -100.0], [-1.0, -3.0]]))
+        data_zero = _sft_loss_data(
+            ref_log_probs=torch.tensor([[-4.0, 0.0], [-1.0, -1.0]])
+        )
+        data_nonzero = _sft_loss_data(
+            ref_log_probs=torch.tensor([[-4.0, -12.0], [-1.0, -1.0]])
+        )
+        loss_fn = SFTLoss(
+            policy,
+            tokenizer=object(),
+            normalize_by_seq_length=False,
+            reduction="none",
+            loss_function="minor_sft",
+            beta=0.5,
+        )
+        torch.testing.assert_close(
+            loss_fn(data_nonzero).loss_sft, loss_fn(data_zero).loss_sft
+        )
 
     def test_sft_assistant_only(self, data):
         from transformers import AutoTokenizer, OPTConfig, OPTForCausalLM
