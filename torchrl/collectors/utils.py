@@ -566,7 +566,9 @@ class _TrajectoryPool:
     def get_traj_and_increment(self, n=1, device=None):
         with self.lock:
             v = self._traj_id.item()
-            out = torch.arange(v, v + n, device=device or self._traj_id.device)
+            # IDs exposed to the policy default to CPU, even when the compiled
+            # collector keeps its counter on the environment device.
+            out = torch.arange(v, v + n, device="cpu" if device is None else device)
             self._traj_id.copy_(1 + out[-1].item())
         return out
 

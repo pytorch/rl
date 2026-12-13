@@ -2193,8 +2193,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 ranks = done.reshape(-1).cumsum(0)
                 ids = metadata["traj_ids"]
                 metadata["traj_ids"] = torch.where(
-                    done, next_id + ranks.view_as(ids) - 1, ids
-                )
+                    done, next_id + ranks.view_as(ids) - 1, ids.to(done.device)
+                ).to(ids.device)
                 next_id = next_id + ranks[-1]
             if self._compact_next_keys:
                 carrier = carrier.exclude(*self._compact_next_keys)

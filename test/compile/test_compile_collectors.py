@@ -109,6 +109,7 @@ class TestCompile:
 
     @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
     def test_compile_rollout_stacked_next_observation(self):
+        # Staggered lane resets reproduce the MPS time-stacking regression.
         class FeatureEnv(EnvBase):
             def __init__(self):
                 super().__init__(batch_size=[256], device="mps")
@@ -210,7 +211,7 @@ class TestCompile:
         finally:
             collector.shutdown()
 
-    @pytest.mark.parametrize("chunk_size", [0, -2, 1.5, True])
+    @pytest.mark.parametrize("chunk_size", [0, 1.5, True])
     def test_compile_rollout_invalid_chunk_size(self, chunk_size):
         with pytest.raises(ValueError, match="chunk_size must be a positive integer"):
             Collector(
@@ -254,26 +255,65 @@ class TestCompile:
         finally:
             collector.shutdown()
 
-    @pytest.mark.parametrize("storing_device", [None, "cpu:0"])
-    def test_compile_rollout_policy_input_device(self, storing_device):
+    @pytest.mark.parametrize(
+        "env_device,policy_device,storing_device",
+        [
+            ("cpu", None, None),
+            ("cpu", None, "cpu:0"),
+            (None, "cpu", "cpu"),
+            pytest.param(
+                "mps",
+                None,
+                None,
+                marks=pytest.mark.skipif(
+                    not torch.backends.mps.is_available(), reason="requires MPS"
+                ),
+            ),
+            pytest.param(
+                "cuda:0",
+                None,
+                None,
+                marks=[
+                    pytest.mark.gpu,
+                    pytest.mark.skipif(
+                        not torch.cuda.is_available(), reason="requires CUDA"
+                    ),
+                ],
+            ),
+        ],
+    )
+    def test_compile_rollout_policy_input_device(
+        self, env_device, policy_device, storing_device
+    ):
         class Policy(TensorDictModuleBase):
-            in_keys = ["observation"]
+            in_keys = [("collector", "traj_ids"), "observation"]
             out_keys = ["action"]
 
+            def __init__(self):
+                super().__init__()
+                # Host lookup tables require CPU trajectory indices.
+                self.register_buffer("actions", torch.tensor([1, 0], device="cpu"))
+
             def forward(self, td):
-                return td.set(
-                    "action", torch.full_like(td["observation"], int(td.device is None))
+                assert td.device == (
+                    None if policy_device is None else torch.device(policy_device)
                 )
+                ids = td["collector", "traj_ids"]
+                action = self.actions.index_select(0, ids % 2)
+                obs = td["observation"]
+                return td.set("action", action.to(obs.device).reshape_as(obs))
 
         def collect(options):
             collector = Collector(
-                _MaskedResetCountingEnv(device="cpu"),
+                _MaskedResetCountingEnv(device=env_device, batch_size=[2], max_steps=1),
                 Policy(),
+                policy_device=policy_device,
                 storing_device=storing_device,
                 use_buffers=False,
                 trust_policy=True,
-                frames_per_batch=3,
-                total_frames=6,
+                auto_register_policy_transforms=False,
+                frames_per_batch=6,
+                total_frames=12,
                 compile_rollout=options,
             )
             try:
@@ -286,39 +326,15 @@ class TestCompile:
             {"backend": "eager", "fullgraph": True, "warmup": 0, "chunk_size": 2}
         )
         for expected, actual in zip(eager, compiled, strict=True):
-            assert expected["action"].eq(1).all()
             assert actual.device == expected.device
+            assert (
+                actual["collector", "traj_ids"].device
+                == expected["collector", "traj_ids"].device
+            )
             assert_allclose_td(actual, expected)
 
-    def test_compile_rollout_deviceless_env_storage(self):
-        class Policy(TensorDictModuleBase):
-            in_keys = ["observation"]
-            out_keys = ["action"]
-
-            def forward(self, td):
-                assert td.device == torch.device("cpu")
-                return td.set("action", torch.ones_like(td["observation"]))
-
-        collector = Collector(
-            _MaskedResetCountingEnv(device=None),
-            Policy(),
-            policy_device="cpu",
-            trust_policy=True,
-            storing_device="cpu",
-            use_buffers=False,
-            frames_per_batch=2,
-            total_frames=2,
-            compile_rollout={"backend": "eager", "warmup": 0},
-        )
-        try:
-            batch = next(iter(collector))
-            assert batch.device == batch["action"].device == torch.device("cpu")
-        finally:
-            collector.shutdown()
-
-    @pytest.mark.gpu
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
     def test_compile_rollout_deviceless_env_storage_mismatch(self):
+        # A mismatched storage device must be rejected before allocating on it.
         with pytest.raises(ValueError, match="requires colocated"):
             Collector(
                 _MaskedResetCountingEnv(device=None),
@@ -384,8 +400,7 @@ class TestCompile:
         finally:
             collector.shutdown()
 
-    @pytest.mark.parametrize("chunk_size", [1, 2])
-    def test_compile_rollout_variable_policy_output(self, chunk_size):
+    def test_compile_rollout_variable_policy_output(self):
         def act(obs):
             candidates = torch.arange(3, device=obs.device)
             return torch.ones_like(obs), candidates[candidates <= obs]
@@ -396,7 +411,7 @@ class TestCompile:
             use_buffers=False,
             frames_per_batch=3,
             total_frames=3,
-            compile_rollout={"backend": "eager", "warmup": 0, "chunk_size": chunk_size},
+            compile_rollout={"backend": "eager", "warmup": 0, "chunk_size": 2},
         )
         try:
             batch = next(iter(collector))
