@@ -11,13 +11,12 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from typing import Any, Literal
 
 import torch
-from filelock import FileLock
 from tensordict import make_tensordict, NonTensorData, pad, TensorDict
 from tensordict.utils import _is_non_tensor
 
@@ -32,6 +31,11 @@ from torchrl.data.replay_buffers.samplers import (
 )
 from torchrl.data.replay_buffers.storages import _collate_id, Storage, TensorStorage
 from torchrl.data.replay_buffers.writers import ImmutableDatasetWriter, Writer
+
+if os.name == "nt":
+    import portalocker
+else:
+    import fcntl
 
 _has_datasets = importlib.util.find_spec("datasets", None) is not None
 _has_tv = importlib.util.find_spec("torchvision", None) is not None
@@ -146,8 +150,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
 
         download (bool or str, optional): Download a missing cache with ``True``, or
             rebuild it with ``"force"``. A rebuild retains the previous cache until
-            the replacement has been reopened successfully. Use ``False`` with ``streaming=False`` to open an existing cache
-            offline. Defaults to ``None``, which downloads when ``streaming=False``
+            the replacement has been reopened successfully. Multiple readers can open
+            a completed cache concurrently. Building or recovering the cache requires
+            exclusive access during the open. Use ``False`` with ``streaming=False`` to
+            open an existing cache offline. Defaults to ``None``, which downloads when ``streaming=False``
             and streams when both options are omitted.
         allow_pickle (bool, optional): Whether to load pickled non-tensor fields,
             such as byte-valued language instructions. Set to ``True`` only for
@@ -489,11 +495,22 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         elif not target.parent.is_dir():
             raise FileNotFoundError(f"OpenX cache does not exist at {target}")
 
+        lock_path = target.with_name(f".{target.name}.lock")
         with ExitStack() as stack:
             try:
-                stack.enter_context(FileLock(target.with_name(f".{target.name}.lock")))
-                if _owns_openx_staging(staging):
-                    _recover_openx_staging(staging, target)
+                needs_writer = self.download == "force"
+                if not needs_writer:
+                    stack.enter_context(_openx_cache_lock(lock_path, shared=True))
+                    needs_writer = _owns_openx_staging(staging) or (
+                        self.download and not target.exists()
+                    )
+                if needs_writer:
+                    # Release the shared lock before waiting for exclusive access.
+                    # Another writer can finish the build or recovery in between.
+                    stack.close()
+                    stack.enter_context(_openx_cache_lock(lock_path, shared=False))
+                    if _owns_openx_staging(staging):
+                        _recover_openx_staging(staging, target)
             except OSError as error:
                 if (
                     error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
@@ -634,6 +651,27 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
             finally:
                 # Release the mappings before the staging directory is moved or removed.
                 del td_data
+
+
+@contextmanager
+def _openx_cache_lock(path: Path, *, shared: bool) -> Iterator[None]:
+    # Keep one stable lock file across publications. Shared access also works
+    # on a read-only mount when the writer has already created the lock file.
+    mode = "rb" if shared and path.exists() else "a+b"
+    if os.name == "nt":
+        flags = portalocker.LOCK_SH if shared else portalocker.LOCK_EX
+        with portalocker.Lock(
+            path,
+            mode=mode,
+            flags=flags | portalocker.LOCK_NB,
+            timeout=float("inf"),
+            check_interval=0.05,
+        ):
+            yield
+    else:
+        with path.open(mode) as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+            yield
 
 
 def _owns_openx_staging(staging: Path) -> bool:

@@ -13,10 +13,12 @@ import pickle
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import nullcontext
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -2287,7 +2289,7 @@ def test_openx_offline_reopen_interrupted_refresh(
             def deny_lock(*args, **kwargs):
                 raise OSError(errno.EROFS, "read-only filesystem")
 
-            patch.setattr("torchrl.data.datasets.openx.FileLock.acquire", deny_lock)
+            patch.setattr("torchrl.data.datasets.openx._openx_cache_lock", deny_lock)
         with pytest.raises(RuntimeError, match="Refusing to load pickled"):
             OpenXExperienceReplay(
                 "fixture",
@@ -2317,6 +2319,63 @@ def test_openx_offline_reopen_interrupted_refresh(
             row["instruction"] for row in dataset[:]
         ]
     assert target.is_dir() and not staging.exists()
+
+
+def test_openx_concurrent_readers_and_refresh(tmp_path, monkeypatch):
+    target = tmp_path / "fixture"
+    TensorDict({"observation": {"state": torch.tensor([7, 8])}}, [2]).memmap(target)
+    entered, release, writer_started = Event(), Event(), Event()
+    load_memmap = TensorDict.load_memmap
+
+    def read(path, **kwargs):
+        if path == target and not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return load_memmap(path, **kwargs)
+
+    monkeypatch.setattr(TensorDict, "load_memmap", staticmethod(read))
+    steps = [
+        {
+            "observation": {"state": i},
+            "action": i,
+            "reward": i,
+            "is_first": i == 1,
+            "is_last": i == 2,
+            "is_terminal": i == 2,
+        }
+        for i in (1, 2)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+
+    def observations(download=False):
+        if download == "force":
+            writer_started.set()
+        replay = OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=download
+        )
+        return replay[:]["observation", "state"].tolist()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(observations)
+        try:
+            assert entered.wait(5)
+            assert pool.submit(observations).result(timeout=5) == [7, 8]
+            writer = pool.submit(observations, "force")
+            assert writer_started.wait(5)
+            with pytest.raises(FutureTimeout):
+                writer.result(timeout=0.2)
+        finally:
+            release.set()
+        assert first.result(timeout=5) == [7, 8]
+        assert writer.result(timeout=5) == [1, 2]
+    assert observations() == [1, 2]
 
 
 def test_openx_preserves_unowned_staging_directory(tmp_path):
