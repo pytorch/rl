@@ -66,7 +66,7 @@ register_dataset(
 | [`datasets.LeRobotExperienceReplay`](generated/torchrl.data.datasets.LeRobotExperienceReplay.html#torchrl.data.datasets.LeRobotExperienceReplay)(*args[, ...]) | Experience replay over a [LeRobot](https://github.com/huggingface/lerobot) dataset. |
 | [`datasets.MinariExperienceReplay`](generated/torchrl.data.datasets.MinariExperienceReplay.html#torchrl.data.datasets.MinariExperienceReplay)(*args[, ...]) | Minari Experience replay dataset. |
 | [`datasets.OpenMLExperienceReplay`](generated/torchrl.data.datasets.OpenMLExperienceReplay.html#torchrl.data.datasets.OpenMLExperienceReplay)(*args[, ...]) | An experience replay for OpenML data. |
-| [`datasets.OpenXExperienceReplay`](generated/torchrl.data.datasets.OpenXExperienceReplay.html#torchrl.data.datasets.OpenXExperienceReplay)(*args[, ...]) | Open X-Embodiment datasets experience replay. |
+| [`datasets.OpenXExperienceReplay`](generated/torchrl.data.datasets.OpenXExperienceReplay.html#torchrl.data.datasets.OpenXExperienceReplay)(*args[, ...]) | Stream or cache robot trajectories in TED format. |
 | [`datasets.RobosetExperienceReplay`](generated/torchrl.data.datasets.RobosetExperienceReplay.html#torchrl.data.datasets.RobosetExperienceReplay)(*args[, ...]) | Roboset experience replay dataset. |
 | [`datasets.VD4RLExperienceReplay`](generated/torchrl.data.datasets.VD4RLExperienceReplay.html#torchrl.data.datasets.VD4RLExperienceReplay)(*args[, ...]) | V-D4RL experience replay dataset. |
 

@@ -2,216 +2,51 @@
 
 *class*torchrl.data.datasets.OpenXExperienceReplay(**args*, *use_ray_service=False*, *service_backend=None*, *service_backend_options=None*, ***kwargs*)[[source]](../../_modules/torchrl/data/datasets/openx.html#OpenXExperienceReplay)
 
-Open X-Embodiment datasets experience replay.
-
-The Open X-Embodiment Dataset contains 1M+ real robot trajectories
-spanning 22 robot embodiments, collected through a collaboration between
-21 institutions, demonstrating 527 skills (160266 tasks).
-
-Website: [https://robotics-transformer-x.github.io/](https://robotics-transformer-x.github.io/)
-
-GitHub: [google-deepmind/open_x_embodiment](https://github.com/google-deepmind/open_x_embodiment)
-
-Paper: [https://arxiv.org/abs/2310.08864](https://arxiv.org/abs/2310.08864)
-
-The data format follows the [TED convention](../data_datasets.html#ted-format).
-
-Note
-
-Non-tensor data will be written in the tensordict data using the
-[`NonTensorData`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.NonTensorData.html#tensordict.NonTensorData) primitive.
-For instance, the language_instruction field in the data will
-be stored in data.get_non_tensor("language_instruction") (or equivalently
-data.get("language_instruction").data). See the documentation of this
-class for more information on how to interact with non-tensor data
-stored in a [`TensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict).
+Stream or cache robot trajectories in [TED format](../data_datasets.html#ted-format).
 
 Parameters:
 
-- **dataset_id** (*str*) - The dataset to be downloaded.
-Must be part of `OpenXExperienceReplay.available_datasets`.
-- **batch_size** (*int*) - Batch-size used during sampling.
-Can be overridden by data.sample(batch_size) if necessary.
-See `num_slices` and `slice_len` keyword arguments for a refined
-sampling strategy.
-If the `batch_size` is `None` (default), iterating over the
-dataset will deliver trajectories one at a time *whereas* calling
-`sample()` will *still* require a batch-size to be provided.
+- **dataset_id** (*str*) - Name from `available_datasets`.
+- **batch_size** (*int**,**optional*) - Transitions per batch. With `None` (default),
+pass a size to `sample()` or iterate over trajectories.
 
 Keyword Arguments:
 
-- **shuffle** (*bool**,**optional*) -
-
-if `True`, trajectories are delivered in a
-random order when the dataset is iterated over.
-If `False`, the dataset is iterated over in the pre-defined order.
-
-Warning
-
-shuffle=False will also impact the sampling. We advice users to
-create a copy of the dataset where the `shuffle` attribute of the
-sampler is set to `False` if they wish to enjoy the two different
-behaviors (shuffled and not) within the same code base.
-- **num_slices** (*int**,**optional*) - the number of slices in a batch. This
-corresponds to the number of trajectories present in a batch.
-Once collected, the batch is presented as a concatenation of
-sub-trajectories that can be recovered through batch.reshape(num_slices, -1).
-The batch_size must be divisible by num_slices if provided.
-This argument is exclusive with `slice_len`.
-If the `num_slices` argument equates the `batch_size`, each sample
-will belong to a different trajectory.
-If neither `slice_len` nor `num_slice` are provided:
-whenever a trajectory has a length shorter than the
-batch-size, a contiguous slice of it of length batch_size will be
-sampled. If the trajectory length is insufficient, an exception will
-be raised unless pad is not None.
-- **slice_len** (*int**,**optional*) -
-
-the length of slices in a batch. This
-corresponds to the length of trajectories present in a batch.
-Once collected, the batch is presented as a concatenation of
-sub-trajectories that can be recovered through batch.reshape(-1, slice_len).
-The batch_size must be divisible by slice_len if provided.
-This argument is exclusive with `num_slice`.
-If the `slice_len` argument equates `1`, each sample
-will belong to a different trajectory.
-If neither `slice_len` nor `num_slice` are provided:
-whenever a trajectory has a length shorter than the
-batch-size, a contiguous slice of it of length batch_size will be
-sampled. If the trajectory length is insufficient, an exception will
-be raised unless pad is not None.
-
-Note
-
-The `slice_len` (but not `num_slices`) can be used when
-iterating over a dataset without passing a batch-size in the,
-constructor. In these cases, a random sub-sequence of the
-trajectory will be chosen.
-- **replacement** (*bool**,**optional*) - if `False`, sampling will be done
-without replacement. Defaults to `True` for downloaded datasets,
-`False` for streamed datasets.
-- **pad** (bool, `float` or None) - if `True`, trajectories of insufficient length
-given the slice_len or num_slices arguments will be padded with
-0s. If another value is provided, it will be used for padding. If
-`False` or `None` (default) any encounter with a trajectory of
-insufficient length will raise an exception.
-- **root** (*Path**or**str**,**optional*) - The OpenX dataset root directory.
-The actual dataset memory-mapped files will be saved under
-<root>/<dataset_id>. If none is provided, it defaults to
-~/.cache/torchrl/atari.openx`.
-- **streaming** (*bool**,**optional*) -
-
-if `True`, the data won't be downloaded but
-read from a stream instead.
-
-Note
-
-The formatting of the data **will change** when download=True
-compared to streaming=True. If the data is downloaded and
-the sampler is left untouched (ie, num_slices=None, slice_len=None
-and sampler=None, transitions will be sampled randomly from
-the dataset. This isn't possible at a reasonable cost with
-streaming=True: in this case, trajectories will be sampled
-one at a time and delivered as such (with cropping to comply with
-the batch-size etc). The behavior of the two modalities is
-much more similar when num_slices and slice_len are specified,
-as in these cases, views of sub-episodes will be returned in both
-cases.
-- **download** (*bool**or**str**,**optional*) - Whether the dataset should be downloaded if
-not found. Defaults to `True`. Download can also be passed as "force",
-in which case the downloaded data will be overwritten.
-- **sampler** ([*Sampler*](torchrl.data.replay_buffers.Sampler.html#torchrl.data.replay_buffers.Sampler)*,**optional*) - the sampler to be used. If none is provided
-a default RandomSampler() will be used.
-- **writer** ([*Writer*](torchrl.data.replay_buffers.Writer.html#torchrl.data.replay_buffers.Writer)*,**optional*) - the writer to be used. If none is provided
-a default [`ImmutableDatasetWriter`](torchrl.data.replay_buffers.ImmutableDatasetWriter.html#torchrl.data.replay_buffers.ImmutableDatasetWriter) will be used.
-- **collate_fn** (*callable**,**optional*) - merges a list of samples to form a
-mini-batch of Tensor(s)/outputs. Used when using batched
-loading from a map-style dataset.
-- **pin_memory** (*bool*) - whether pin_memory() should be called on the rb
-samples.
-- **prefetch** (*int**,**optional*) - number of next batches to be prefetched
-using multithreading.
-- **transform** ([*Transform*](torchrl.envs.transforms.Transform.html#torchrl.envs.transforms.Transform)*,**optional*) - Transform to be executed when sample() is called.
-To chain transforms use the `Compose` class.
-- **split_trajs** (*bool**,**optional*) - if `True`, the trajectories will be split
-along the first dimension and padded to have a matching shape.
-To split the trajectories, the `"done"` signal will be used, which
-is recovered via `done = truncated | terminated`. In other words,
-it is assumed that any `truncated` or `terminated` signal is
-equivalent to the end of a trajectory.
-Defaults to `False`.
-- **strict_length** (*bool**,**optional*) - if `False`, trajectories of length
-shorter than slice_len (or batch_size // num_slices) will be
-allowed to appear in the batch.
-Be mindful that this can result in effective batch_size shorter
-than the one asked for! Trajectories can be split using
-`torchrl.collectors.split_trajectories()`. Defaults to `True`.
+- **streaming** (*bool**,**optional*) - Stream instead of opening a memmap. Defaults to
+`None`, which streams unless a download is requested.
+- **download** (*bool**or**str**,**optional*) - In cached mode, `True` builds on a miss,
+`False` opens offline, and `"force"` rebuilds. Defaults to `None` (build on miss).
+Forced refresh raises `FileExistsError` if the dataset directory is a symlink.
+- **root** (*str**or**Path**,**optional*) - Cache parent. Defaults to `~/.cache/torchrl/openx`.
+- **allow_pickle** (*bool**,**optional*) - Permit pickled fields in a trusted cache.
+`None` (default) trusts a fresh download and uses TensorDict's default on reopen.
+- **shuffle** (*bool**,**optional*) - Shuffle trajectories. Defaults to `True`.
+- **num_slices** (*int**,**optional*) - Slices per batch. Defaults to `None`.
+- **slice_len** (*int**,**optional*) - Steps per slice. Mutually exclusive with `num_slices`.
+For batched streaming, set either to a divisor of the batch size. Defaults to `None`.
+- **replacement** (*bool**,**optional*) - Sample slices with replacement. Defaults to
+`None` (enabled for cached slices, disabled for streams).
+- **pad** (*bool**or*[*float*](torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float)*,**optional*) - Short streamed slices use zero for either boolean,
+or the given numeric value. `None` (default) raises on short slices.
+- **strict_length** (*bool**,**optional*) - Require full-length cached slices. Defaults to `True`.
+- **sampler** ([*Sampler*](torchrl.data.replay_buffers.Sampler.html#torchrl.data.replay_buffers.Sampler)*,**optional*) - Custom sampler. `None` (default) selects one for the mode.
+- **writer** ([*Writer*](torchrl.data.replay_buffers.Writer.html#torchrl.data.replay_buffers.Writer)*,**optional*) - Replay writer. `None` (default) selects an immutable writer.
+- **collate_fn** (*Callable**,**optional*) - Batch collation. `None` (default) uses the identity.
+- **pin_memory** (*bool**,**optional*) - Pin sampled batches. Defaults to `False`.
+- **prefetch** (*int**,**optional*) - Batches to prefetch. Defaults to `None` (disabled).
+- **transform** ([*Transform*](torchrl.envs.transforms.Transform.html#torchrl.envs.transforms.Transform)*,**optional*) - Batch transform. Defaults to `None`.
+- **split_trajs** (*bool**,**optional*) - Reserved. Only `False` (default) is supported.
 
 Examples
 
 ```
 >>> from torchrl.data.datasets import OpenXExperienceReplay
->>> import tempfile
->>> # Download the data, and sample 128 elements in each batch out of two trajectories
->>> num_slices = 2
->>> with tempfile.TemporaryDirectory() as root:
-... dataset = OpenXExperienceReplay("cmu_stretch", batch_size=128,
-... num_slices=num_slices, download=True, streaming=False,
-... root=root,
-... )
-... for batch in dataset:
-... print(batch.reshape(num_slices, -1))
-... break
-TensorDict(
- fields={
- action: Tensor(shape=torch.Size([2, 64, 8]), device=cpu, dtype=torch.float64, is_shared=False),
- discount: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.float32, is_shared=False),
- done: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
- episode: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.int32, is_shared=False),
- index: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.int64, is_shared=False),
- is_init: Tensor(shape=torch.Size([2, 64]), device=cpu, dtype=torch.bool, is_shared=False),
- language_embedding: Tensor(shape=torch.Size([2, 64, 512]), device=cpu, dtype=torch.float64, is_shared=False),
- language_instruction: NonTensorData(
- data='lift open green garbage can lid',
- batch_size=torch.Size([2, 64]),
- device=cpu,
- is_shared=False),
- next: TensorDict(
- fields={
- done: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
- observation: TensorDict(
- fields={
- image: Tensor(shape=torch.Size([2, 64, 3, 128, 128]), device=cpu, dtype=torch.uint8, is_shared=False),
- state: Tensor(shape=torch.Size([2, 64, 4]), device=cpu, dtype=torch.float64, is_shared=False)},
- batch_size=torch.Size([2, 64]),
- device=cpu,
- is_shared=False),
- reward: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.float32, is_shared=False),
- terminated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
- truncated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False)},
- batch_size=torch.Size([2, 64]),
- device=cpu,
- is_shared=False),
- observation: TensorDict(
- fields={
- image: Tensor(shape=torch.Size([2, 64, 3, 128, 128]), device=cpu, dtype=torch.uint8, is_shared=False),
- state: Tensor(shape=torch.Size([2, 64, 4]), device=cpu, dtype=torch.float64, is_shared=False)},
- batch_size=torch.Size([2, 64]),
- device=cpu,
- is_shared=False),
- terminated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False),
- truncated: Tensor(shape=torch.Size([2, 64, 1]), device=cpu, dtype=torch.bool, is_shared=False)},
- batch_size=torch.Size([2, 64]),
- device=cpu,
- is_shared=False)
->>> # Read data from a stream. Deliver entire trajectories when iterating
->>> dataset = OpenXExperienceReplay("cmu_stretch",
-... num_slices=num_slices, download=False, streaming=True)
->>> for data in dataset: # data does not have a consistent shape
-... break
->>> # Define batch-size dynamically
->>> data = dataset.sample(128) # delivers 2 sub-trajectories of length 64
+>>> replay = OpenXExperienceReplay("cmu_stretch", download=True, num_slices=2) 
+>>> replay.sample(128).reshape(2, 64)["observation", "image"].shape 
+torch.Size([2, 64, 3, 128, 128])
 ```
+
+Reference: [Open X-Embodiment Collaboration (2023)](https://arxiv.org/abs/2310.08864).
 
 add(*data: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)*) → int
 
