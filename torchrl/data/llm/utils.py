@@ -7,6 +7,7 @@ from __future__ import annotations
 import abc
 import collections
 import importlib
+import warnings
 
 import numpy as np
 import torch
@@ -102,14 +103,24 @@ class AdaptiveKLController(KLControllerBase):
         if model is not None:
             self.model.kl_coef = self.coef
 
-    def update(self, kl_values: list[float]):
+    def update(self, kl_values: list[float], *, input_type: str | None = None):
         """Update ``self.coef`` adaptively.
 
         Arguments:
-            kl_values (sequence of float): KL divergences between the newest policy and the
-                initial policy, one per sampled sequence (summed over its tokens). The
-                coefficient is updated with their mean, and ``len(kl_values)`` is used as
-                the number of samples :math:`n_t` in the update rule.
+            kl_values (sequence of float): the KL values observed since the last update.
+                Their interpretation depends on ``input_type``.
+
+        Keyword Arguments:
+            input_type (str, optional): how ``kl_values`` should be read.
+
+                - ``"sequence_kl"``: KL divergences between the newest policy and the
+                  initial policy, one per sampled sequence (summed over its tokens). The
+                  coefficient is updated with their mean, and ``len(kl_values)`` is used
+                  as the number of samples :math:`n_t` in the update rule.
+                - ``None`` (default, deprecated): legacy behavior. ``kl_values`` are
+                  KL penalty terms scaled by ``-self.coef``, and the KL is recovered as
+                  ``-mean(kl_values) / self.coef``. A ``FutureWarning`` is emitted; the
+                  default will change to ``"sequence_kl"`` in a future release.
 
         """
         if kl_values is None:
@@ -118,10 +129,27 @@ class AdaptiveKLController(KLControllerBase):
                 f"Make sure these values are provided for the scheduler to be updated "
                 f"accordingly. "
             )
+        if input_type is None:
+            warnings.warn(
+                f"Calling {type(self).__name__}.update without input_type uses the legacy "
+                "behavior, which reads kl_values as KL penalty terms scaled by -coef. "
+                "The default will change to input_type='sequence_kl' (one KL value per "
+                "sampled sequence, summed over its tokens) in a future release. Pass "
+                "input_type='sequence_kl' to use the new behavior and silence this warning.",
+                category=FutureWarning,
+            )
+        elif input_type != "sequence_kl":
+            raise ValueError(
+                f"Unknown input_type {input_type!r}. Expected 'sequence_kl' or None."
+            )
         n_steps = len(kl_values)
         if n_steps == 0:
             return self.coef
-        kl_value = torch.as_tensor(kl_values, dtype=torch.float64).mean().item()
+        if input_type == "sequence_kl":
+            kl_value = torch.as_tensor(kl_values, dtype=torch.float64).mean().item()
+        else:
+            # legacy behavior: recover the KL from the scaled penalty terms
+            kl_value = -torch.as_tensor(kl_values).mean() / self.coef
         proportional_error = np.clip(kl_value / self.target - 1, -0.2, 0.2)  # ϵₜ
         mult = 1 + proportional_error * n_steps / self.horizon
         self.coef *= mult  # βₜ₊₁
@@ -544,7 +572,10 @@ class RolloutFromModel:
             if len(self._kl_queue)
             else []
         )
-        self.kl_coef = self.kl_scheduler.update(kl_values)
+        if isinstance(self.kl_scheduler, AdaptiveKLController):
+            self.kl_coef = self.kl_scheduler.update(kl_values, input_type="sequence_kl")
+        else:
+            self.kl_coef = self.kl_scheduler.update(kl_values)
         if isinstance(self._kl_queue, (list, collections.deque)):
             # remove all values
             while len(self._kl_queue):

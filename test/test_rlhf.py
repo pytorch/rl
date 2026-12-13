@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 import zipfile
 from copy import deepcopy
 from pathlib import Path
@@ -764,14 +765,28 @@ def test_adaptive_kl_controller_update():
     # Ziegler et al. (2019), Sec. 2.2: e = clip(KL / target - 1, -0.2, 0.2) and
     # coef <- coef * (1 + e * n / horizon), with KL averaged over the n sampled sequences.
     controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
-    coef = controller.update([6.0, 9.0, 9.0, 8.0])
+    coef = controller.update([6.0, 9.0, 9.0, 8.0], input_type="sequence_kl")
     assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100))
-    coef = controller.update([4.8, 6.0])
+    coef = controller.update([4.8, 6.0], input_type="sequence_kl")
     assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100))
-    coef = controller.update([0.0])
+    coef = controller.update([0.0], input_type="sequence_kl")
     assert coef == pytest.approx(
         0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100) * (1 - 0.2 / 100)
     )
+    assert controller.update([], input_type="sequence_kl") == pytest.approx(coef)
+
+
+def test_adaptive_kl_controller_update_legacy():
+    # Without input_type, kl_values are read as penalty terms scaled by -coef.
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    with pytest.warns(FutureWarning, match="input_type='sequence_kl'"):
+        coef = controller.update([-0.6, -0.9, -0.9, -0.8])
+    # recovered KL = 0.8 / 0.1 = 8, so e = clip(8 / 6 - 1, -0.2, 0.2) = 0.2
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100))
+    with pytest.warns(FutureWarning):
+        assert controller.update([]) == pytest.approx(coef)
+    with pytest.raises(ValueError, match="Unknown input_type"):
+        controller.update([1.0], input_type="token_kl")
 
 
 @pytest.mark.skipif(not _has_transformers, reason="missing dependencies")
@@ -801,7 +816,9 @@ def test_rollout_kl_scheduler_uses_sequence_kl():
     log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
     rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
     rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
-    rollout.step_scheduler()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        rollout.step_scheduler()
     expected = 0.1 * (1 + 0.2 * 2 * batch_size / 100)
     assert rollout.kl_coef == pytest.approx(expected)
     assert controller.coef == pytest.approx(rollout.kl_coef)
