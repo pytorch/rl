@@ -1,17 +1,102 @@
 {
-  "generated_at": "2026-12-12T06:14:40.059293+00:00",
+  "generated_at": "2026-12-13T06:21:09.940220+00:00",
   "analysis_period": {
-    "start": "2026-12-12",
-    "end": "2026-12-12",
-    "runs_analyzed": 0
+    "start": "2026-12-03",
+    "end": "2026-12-13",
+    "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 0,
-    "flaky_count": 0,
-    "new_flaky_count": 0,
+    "total_tests": 33214,
+    "flaky_count": 4,
+    "new_flaky_count": 2,
     "resolved_count": 0
   },
-  "flaky_tests": [],
+  "flaky_tests": [
+    {
+      "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac-async]",
+      "executions": 19,
+      "failures": 9,
+      "failure_rate": 0.4737,
+      "flaky_score": 0.9474,
+      "passed": 10,
+      "failed": 9,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 3.159,
+      "recent_failures": [
+        "2026-12-11T00:58:24Z",
+        "2026-12-11T06:05:38Z",
+        "2026-12-11T06:06:31Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-13T05:46:06Z"
+      ],
+      "first_seen_flaky": "2026-12-10T21:50:39Z",
+      "is_new": true
+    },
+    {
+      "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac]",
+      "executions": 19,
+      "failures": 9,
+      "failure_rate": 0.4737,
+      "flaky_score": 0.9474,
+      "passed": 10,
+      "failed": 9,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 1.682,
+      "recent_failures": [
+        "2026-12-11T00:58:24Z",
+        "2026-12-11T06:05:38Z",
+        "2026-12-11T06:06:31Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-13T05:46:06Z"
+      ],
+      "first_seen_flaky": "2026-12-10T21:50:39Z",
+      "is_new": true
+    },
+    {
+      "nodeid": "test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[ensemble]",
+      "executions": 182,
+      "failures": 37,
+      "failure_rate": 0.2033,
+      "flaky_score": 0.4066,
+      "passed": 145,
+      "failed": 37,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 0.005,
+      "recent_failures": [
+        "2026-12-11T06:05:38Z",
+        "2026-12-11T06:06:31Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-12T23:30:38Z"
+      ],
+      "first_seen_flaky": "2026-12-03T13:52:34Z",
+      "is_new": false
+    },
+    {
+      "nodeid": "test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[sampler]",
+      "executions": 182,
+      "failures": 24,
+      "failure_rate": 0.1319,
+      "flaky_score": 0.2637,
+      "passed": 158,
+      "failed": 24,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 0.005,
+      "recent_failures": [
+        "2026-12-11T06:06:31Z",
+        "2026-12-11T06:06:31Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-12T23:30:38Z",
+        "2026-12-12T23:30:38Z"
+      ],
+      "first_seen_flaky": "2026-12-03T13:52:34Z",
+      "is_new": false
+    }
+  ],
   "thresholds": {
     "min_failure_rate": 0.05,
     "max_failure_rate": 0.95,
