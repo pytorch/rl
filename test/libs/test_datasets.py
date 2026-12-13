@@ -2640,6 +2640,35 @@ def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_s
     assert starts == expected_starts
 
 
+def test_openx_streaming_sample_requires_slices(monkeypatch):
+    steps = [
+        {
+            "observation": {"state": [float(i)]},
+            "action": [0.0],
+            "reward": 0.0,
+            "is_first": i == 0,
+            "is_last": i == 4,
+            "is_terminal": False,
+        }
+        for i in range(5)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    with pytest.raises(ValueError, match="requires num_slices or slice_len"):
+        OpenXExperienceReplay("fake_id", streaming=True, shuffle=False, batch_size=4)
+    dataset = OpenXExperienceReplay("fake_id", streaming=True, shuffle=False)
+    with pytest.raises(ValueError, match="requires num_slices or slice_len"):
+        dataset.sample(4)
+    # iterating over whole trajectories still works without slices
+    assert next(iter(dataset)).shape == torch.Size([5])
+
+
 @pytest.mark.parametrize("mode", ["iterate", "sample", "download"])
 def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
     # berkeley_autolab_ur5 / taco_play style: the last step repeats the one
