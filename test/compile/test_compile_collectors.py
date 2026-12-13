@@ -78,8 +78,7 @@ class TestCompile:
                     max_steps=horizons, batch_size=[2], device=device
                 ),
                 TensorDictModule(torch.ones_like, ["observation"], ["action"]),
-                # Only the environment specifies placement for compiled collection.
-                device=device if options is False else None,
+                storing_device=device,
                 frames_per_batch=10,
                 total_frames=40,
                 compile_rollout=options,
@@ -254,6 +253,42 @@ class TestCompile:
             assert batch["collector", "traj_ids"].tolist() == [0, 0]
         finally:
             collector.shutdown()
+
+    @pytest.mark.parametrize("storing_device", [None, "cpu:0"])
+    def test_compile_rollout_policy_input_device(self, storing_device):
+        class Policy(TensorDictModuleBase):
+            in_keys = ["observation"]
+            out_keys = ["action"]
+
+            def forward(self, td):
+                return td.set(
+                    "action", torch.full_like(td["observation"], int(td.device is None))
+                )
+
+        def collect(options):
+            collector = Collector(
+                _MaskedResetCountingEnv(device="cpu"),
+                Policy(),
+                storing_device=storing_device,
+                use_buffers=False,
+                trust_policy=True,
+                frames_per_batch=3,
+                total_frames=6,
+                compile_rollout=options,
+            )
+            try:
+                return list(collector)
+            finally:
+                collector.shutdown()
+
+        eager = collect(False)
+        compiled = collect(
+            {"backend": "eager", "fullgraph": True, "warmup": 0, "chunk_size": 2}
+        )
+        for expected, actual in zip(eager, compiled, strict=True):
+            assert expected["action"].eq(1).all()
+            assert actual.device == expected.device
+            assert_allclose_td(actual, expected)
 
     def test_compile_rollout_deviceless_env_storage(self):
         class Policy(TensorDictModuleBase):

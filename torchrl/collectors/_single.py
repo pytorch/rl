@@ -1454,7 +1454,12 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         return pool
 
     def _check_rollout_devices(self, env_devices):
-        devices = {self.policy_device, self.storing_device, *env_devices} - {None}
+        # A CPU index does not select a different physical device.
+        devices = {
+            torch.device("cpu") if device.type == "cpu" else device
+            for device in (self.policy_device, self.storing_device, *env_devices)
+            if device is not None
+        }
         if len(devices) > 1:
             raise ValueError(
                 "compile_rollout requires colocated policy, environment and storage. "
@@ -1471,8 +1476,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 for value in self._carrier.values(True, True)
                 if isinstance(value, torch.Tensor)
             )
-        self._carrier_has_no_device = self.env_device is None or (
-            self._compiled_rollout is None and self.policy_device != self.env_device
+        self._carrier_has_no_device = (
+            self.env_device is None or self.policy_device != self.env_device
         )
         if self._carrier_has_no_device:
             self._carrier.clear_device_()
@@ -2169,17 +2174,17 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 self.env.rand_action(carrier)
             else:
                 policy_input = carrier
-                if (
-                    self.policy_device is not None
-                    and carrier.device != self.policy_device
-                ):
+                if self._cast_to_policy_device and self.policy_device is not None:
                     policy_input = carrier.to(self.policy_device)
                 policy_output = self._wrapped_policy(policy_input)
                 if policy_output is not carrier:
                     carrier.update(
                         policy_output, keys_to_update=self._policy_output_keys
                     )
-            successor = self._step_and_advance(carrier, carrier)
+            env_input = carrier
+            if self._cast_to_env_device and self.env_device is not None:
+                env_input = carrier.to(self.env_device)
+            successor = self._step_and_advance(carrier, env_input)
             if self.track_traj_ids:
                 done = _aggregate_end_of_traj(
                     carrier["next"], done_keys=self.env.done_keys
@@ -2240,7 +2245,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             result = self._final_rollout
         else:
             result = TensorDict.maybe_dense_stack(transitions, dim=-1)
-            if self.storing_device is not None and result.device is None:
+            if self.storing_device is not None and result.device != self.storing_device:
                 result = result.to(self.storing_device)
         return self._maybe_set_truncated(result.refine_names(..., "time"))
 
