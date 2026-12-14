@@ -6,15 +6,25 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import torch
 from tensordict import is_leaf_nontensor, TensorDictBase
 from tensordict.tensorclass import NonTensorData, NonTensorStack
-from tensordict.utils import expand_as_right, NestedKey
+from tensordict.utils import NestedKey
 
 from torchrl._utils import timeit
+
+
+def _stack_env_indices(indices: Iterable[int], batch: TensorDictBase) -> NonTensorStack:
+    """Broadcast one routing ID per child without expanding it across its batch."""
+    return NonTensorStack(
+        *(
+            NonTensorData(index, batch_size=batch.batch_size[1:], device=batch.device)
+            for index in indices
+        )
+    )
 
 
 def _receive_batch(
@@ -362,9 +372,7 @@ class _SharedSlotExchange:
             )
             results.append(result)
         result = stack_func(results)
-        indices_data = NonTensorStack(*indices)
-        while indices_data.batch_dims < result.batch_dims:
-            indices_data = expand_as_right(indices_data, result)
+        indices_data = _stack_env_indices(indices, result)
         result.set("env_index", indices_data)
         return result
 
@@ -392,9 +400,7 @@ class _SharedSlotExchange:
             next_results.append(next_result)
         result = stack_func(results)
         next_result = stack_func(next_results)
-        indices_data = NonTensorStack(*indices)
-        while indices_data.batch_dims < result.batch_dims:
-            indices_data = expand_as_right(indices_data, result)
+        indices_data = _stack_env_indices(indices, result)
         result.set("env_index", indices_data)
         next_result.set("env_index", indices_data.clone())
         return result, next_result
