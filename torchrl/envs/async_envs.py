@@ -34,6 +34,12 @@ from torchrl.envs._async_exchange import _receive_batch, _SharedSlotExchange
 from torchrl.envs.common import _EnvPostInit, EnvBase
 
 
+def _is_integer_id(value) -> bool:
+    return type(value) is int or (
+        isinstance(value, Integral) and not isinstance(value, bool)
+    )
+
+
 class _ValidatedCPUAffinity(tuple):
     pass
 
@@ -641,6 +647,11 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                     )
             tensordict[self._env_idx_key] = NonTensorStack(*env_index)
             env_idx = env_index
+        num_envs = self.num_envs
+        if any(not _is_integer_id(idx) or not 0 <= idx < num_envs for idx in env_idx):
+            raise ValueError(f"Environment IDs must be integers in [0, {num_envs}).")
+        if len(set(env_idx)) != len(env_idx):
+            raise ValueError("Each child may appear only once in a submission.")
         if tensordict is not None and self._env_idx_key in tensordict.keys():
             tensordict = tensordict.exclude(self._env_idx_key)
         return tensordict, env_idx
