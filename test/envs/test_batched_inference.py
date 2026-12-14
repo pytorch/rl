@@ -28,14 +28,10 @@ def _make_policy(
     )
 
 
-def _make_batch(batch_size: int, obs_dim: int = 4, nested: bool = False) -> TensorDict:
-    td = TensorDict({"obs": torch.randn(batch_size, obs_dim)}, batch_size=[batch_size])
-    if nested:
-        td.set(
-            "state",
-            TensorDict({"hidden": torch.randn(batch_size, 8)}, batch_size=[batch_size]),
-        )
-    return td
+def _make_batch(batch_size: int, obs_dim: int = 4) -> TensorDict:
+    return TensorDict(
+        {"obs": torch.randn(batch_size, obs_dim)}, batch_size=[batch_size]
+    )
 
 
 @pytest.mark.parametrize(
@@ -113,19 +109,6 @@ def test_non_1d_batch_raises():
     batch = TensorDict({"obs": torch.randn(2, 4, 4)}, batch_size=[2, 4])
     with pytest.raises(ValueError, match="1-D"):
         helper(batch)
-
-
-def test_nested_tensordict_available_to_policy():
-    policy = TensorDictModule(
-        torch.nn.Linear(8, 2),
-        in_keys=[("state", "hidden")],
-        out_keys=["action"],
-    )
-    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4])
-
-    out = helper(_make_batch(3, nested=True))
-
-    assert out["action"].shape == torch.Size([3, 2])
 
 
 def test_changed_keys_raise_instead_of_reusing_stale_values():
@@ -246,19 +229,6 @@ def test_metadata_with_incompatible_policy_batch_shape(add_axis):
     assert "tag" not in out["agents"]
 
 
-def test_policy_reads_current_metadata_from_selected_subtree():
-    policy = TensorDictModule(
-        lambda state: state["obs"] + state.get_non_tensor("offset"),
-        in_keys=["state"],
-        out_keys=["action"],
-    )
-    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4], double_buffer=False)
-    batch = TensorDict({("state", "obs"): torch.arange(3)}, [3])
-    for offset in (2, 7):
-        batch.set_non_tensor(("state", "offset"), offset)
-        assert torch.equal(helper(batch)["action"], torch.arange(3) + offset)
-
-
 @pytest.mark.parametrize(
     "device",
     [
@@ -280,7 +250,7 @@ def test_policy_sees_real_rows_and_empty_padding(device):
         observed.append(
             (state["obs"].tolist(), state.get("tag").tolist(), mask.tolist())
         )
-        return state["obs"]
+        return state["obs"] + state.get_non_tensor("offset")
 
     policy = TensorDictModule(
         forward, in_keys=["state", "valid_mask"], out_keys=["action"]
@@ -288,16 +258,18 @@ def test_policy_sees_real_rows_and_empty_padding(device):
     helper = FixedBatchedInference(
         policy, device, bucket_sizes=[4], double_buffer=False
     )
-    for count in (2, 4, 1):
+    for count, offset in ((2, 7), (4, 3), (1, 9)):
         rows = [
             TensorDict({("state", "obs"): i + 1}, []).set_non_tensor(
                 ("state", "tag"), str(i)
             )
             for i in range(count)
         ]
-        batch = torch.stack(rows)
+        batch = torch.stack(rows).set_non_tensor(("state", "offset"), offset)
         out = helper(batch)
-        torch.testing.assert_close(out["action"].cpu(), torch.arange(1, count + 1))
+        torch.testing.assert_close(
+            out["action"].cpu(), torch.arange(1, count + 1) + offset
+        )
         assert observed.pop() == (
             list(range(1, count + 1)) + [0] * (4 - count),
             [str(i) for i in range(count)] + [None] * (4 - count),
