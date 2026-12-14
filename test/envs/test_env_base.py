@@ -25,7 +25,7 @@ from tensordict.tensorclass import TensorClass
 from torch import nn
 
 from torchrl.data.tensor_specs import Binary, Composite, NonTensor, Unbounded
-from torchrl.envs import EnvBase, ParallelEnv, SerialEnv
+from torchrl.envs import AsyncEnvPool, EnvBase, ParallelEnv, SerialEnv
 from torchrl.envs.libs.gym import GymEnv
 from torchrl.envs.transforms import StepCounter, Transform, TransformedEnv
 from torchrl.envs.utils import check_env_specs, make_composite_from_td, step_mdp
@@ -989,6 +989,45 @@ class _NestedStatelessEnv(EnvBase):
         ...
 
 
+class _NestedUnsupportedEnv(_NestedStatelessEnv):
+    _supports_set_state = False
+
+
+class _RecordActionResetEnv(EnvBase):
+    def __init__(self, **kwargs):
+        super().__init__(batch_size=(), **kwargs)
+        self.observation_spec = Composite(
+            observation=Unbounded(shape=(1,)),
+            recorded_action=Unbounded(shape=(1,)),
+        )
+        self.action_spec = Unbounded(shape=(1,))
+        self.reward_spec = Unbounded(shape=(1,))
+        self.done_spec = Binary(n=1, shape=(1,), dtype=torch.bool)
+
+    def _reset(self, tensordict, record_action: bool = False, **kwargs):
+        return TensorDict(
+            {
+                "observation": torch.zeros(1),
+                "recorded_action": torch.tensor([float(record_action)]),
+            },
+            batch_size=(),
+        )
+
+    def _step(self, tensordict):
+        return TensorDict(
+            {
+                "observation": torch.zeros(1),
+                "recorded_action": torch.zeros(1),
+                "reward": torch.zeros(1),
+                "done": torch.zeros(1, dtype=torch.bool),
+            },
+            batch_size=(),
+        )
+
+    def _set_seed(self, *args, **kwargs):
+        ...
+
+
 class _KwargOnlySetStateEnv(EnvBase):
     _supports_set_state = True
 
@@ -1099,6 +1138,93 @@ class TestResetSetState:
             warnings.simplefilter("error", FutureWarning)
             out = env.reset(td)
         assert (out["observation"] == 0).all()
+
+    @pytest.mark.parametrize(
+        ("backend", "envs_per_worker"),
+        [("threading", 1), ("multiprocessing", 1), ("multiprocessing", 2)],
+    )
+    def test_set_state_batched_async(self, backend, envs_per_worker):
+        """Tests that set_state kwargs and deterministic state tensordicts are forwarded in AsyncEnvPool."""
+        env = AsyncEnvPool(
+            [_NestedStatelessEnv, _NestedStatelessEnv],
+            backend=backend,
+            envs_per_worker=envs_per_worker,
+        )
+        try:
+            assert env._supports_set_state is True
+            td = env.reset()
+            td["nested", "x"] = torch.full((2, 1), 5.0)
+            out = env.reset(td.clone(), set_state=True)
+            assert (out["nested", "x"] == 5.0).all()
+
+            out_false = env.reset(td.clone(), set_state=False)
+            assert (out_false["nested", "x"] == 0.0).all()
+        finally:
+            env.close()
+
+        env_unsupported = AsyncEnvPool(
+            [_NestedUnsupportedEnv, _NestedUnsupportedEnv],
+            backend=backend,
+            envs_per_worker=envs_per_worker,
+        )
+        try:
+            assert env_unsupported._supports_set_state is False
+            td = env_unsupported.reset()
+            with pytest.raises(NotImplementedError, match="set_state"):
+                env_unsupported.reset(td.clone(), set_state=True)
+        finally:
+            env_unsupported.close()
+
+    @pytest.mark.parametrize(
+        ("backend", "exchange"),
+        [
+            ("threading", None),
+            ("multiprocessing", "queue"),
+            ("multiprocessing", "shm"),
+        ],
+    )
+    def test_async_maybe_reset_preserves_running_state(self, backend, exchange):
+        pool_kwargs = {"backend": backend}
+        if exchange is not None:
+            pool_kwargs["exchange"] = exchange
+        pool = AsyncEnvPool(
+            [partial(CountingEnv, max_steps=5), partial(CountingEnv, max_steps=5)],
+            **pool_kwargs,
+        )
+        try:
+            td = pool.reset()
+            td["action"] = torch.ones(2, 1, dtype=torch.int64)
+            td = step_mdp(pool.step(td))
+            assert torch.equal(td["observation"], torch.tensor([[1], [1]]))
+
+            td["done"] = torch.tensor([[True], [False]])
+            td["_reset"] = torch.tensor([[True], [False]])
+            td["policy", "hidden"] = torch.tensor([[10.0], [20.0]])
+
+            out = pool.maybe_reset(td)
+            assert torch.equal(out["observation"], torch.tensor([[0], [1]]))
+            assert torch.equal(out["policy", "hidden"], torch.tensor([[0.0], [20.0]]))
+        finally:
+            pool.close(raise_if_closed=False)
+
+    @pytest.mark.parametrize("exchange", ["queue", "shm"])
+    def test_async_reset_kwargs_dispatch_and_recovery(self, exchange):
+        pool = AsyncEnvPool(
+            [_RecordActionResetEnv, _RecordActionResetEnv],
+            backend="multiprocessing",
+            exchange=exchange,
+        )
+        try:
+            out = pool.reset(record_action=True)
+            assert (out["recorded_action"] == 1.0).all()
+
+            with pytest.raises((AttributeError, TypeError, pickle.PicklingError)):
+                pool.reset(bad=lambda: None)
+
+            out_plain = pool.reset()
+            assert (out_plain["recorded_action"] == 0.0).all()
+        finally:
+            pool.close(raise_if_closed=False)
 
 
 _MOCK_ENV_KEY_CASES = [
