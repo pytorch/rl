@@ -188,12 +188,57 @@ def test_nested_metadata_survives_alongside_policy_output():
     )
     helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4])
     batch = TensorDict({("state", "obs"): torch.arange(3)}, [3])
+    batch.set_non_tensor(("state", "action"), "idle")
     for tag in ("first", "second"):
         batch.set_non_tensor(("state", "tag"), tag)
         out = helper(batch)
         assert out.get_non_tensor(("state", "tag")) == tag
         torch.testing.assert_close(out["state", "action"], batch["state", "obs"])
         assert ("state", "obs") not in out.keys(True)
+
+
+def test_restore_metadata_subtree_with_its_batch_dimensions():
+    agents = TensorDict({"obs": torch.ones(3, 4)}, [3, 4])
+    agents.set_non_tensor("tag", "active")
+    batch = TensorDict({"agents": agents}, [3])
+    policy = TensorDictModule(
+        lambda x: x.sum(-1),
+        in_keys=[("agents", "obs")],
+        out_keys=["action"],
+        inplace="empty",
+    )
+    out = FixedBatchedInference(policy, "cpu")(batch)
+    assert out["agents"].batch_size == agents.batch_size
+    assert out["agents"][:, 2].get_non_tensor("tag") == "active"
+
+
+def test_metadata_with_incompatible_policy_batch_shape():
+    agents = TensorDict({"obs": torch.ones(3, 4)}, [3, 4])
+    agents.set_non_tensor("tag", "active")
+    batch = TensorDict({"agents": agents}, [3])
+    policy = TensorDictModule(
+        lambda x: TensorDict({"action": x[:, :2] + 1}, [x.size(0), 2]),
+        in_keys=[("agents", "obs")],
+        out_keys=["agents"],
+        inplace="empty",
+    )
+    out = FixedBatchedInference(policy, "cpu")(batch)
+    assert out["agents"].batch_size == (3, 2)
+    assert torch.equal(out["agents", "action"], agents["obs"][:, :2] + 1)
+    assert "tag" not in out["agents"]
+
+
+def test_policy_reads_current_metadata_from_selected_subtree():
+    policy = TensorDictModule(
+        lambda state: state["obs"] + state.get_non_tensor("offset"),
+        in_keys=["state"],
+        out_keys=["action"],
+    )
+    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4], double_buffer=False)
+    batch = TensorDict({("state", "obs"): torch.arange(3)}, [3])
+    for offset in (2, 7):
+        batch.set_non_tensor(("state", "offset"), offset)
+        assert torch.equal(helper(batch)["action"], torch.arange(3) + offset)
 
 
 def test_policy_can_change_nesting_and_keep_input_routing():
