@@ -1273,7 +1273,9 @@ class _ThreadEvalBackend(_EvalBackend):
                 self._policy.eval()
             if seed is not None:
                 restore.enter_context(_fork_rng())
-            with set_exploration_type(self._exploration_type), torch.no_grad():
+            with set_exploration_type(
+                self._exploration_type, thread_local=True
+            ), torch.no_grad():
                 episodes = torch.cat(
                     [
                         _episodes_from_masked_rollout(
@@ -1490,7 +1492,9 @@ class _ThreadEvalBackend(_EvalBackend):
             self._policy.eval()
 
         eval_start = time.perf_counter()
-        with set_exploration_type(self._exploration_type), torch.no_grad():
+        with set_exploration_type(
+            self._exploration_type, thread_local=True
+        ), torch.no_grad():
             if self._per_env:
                 traj_batch = self._rollout_per_env()
             elif self._use_multi_collector:
