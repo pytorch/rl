@@ -1085,6 +1085,12 @@ class TestAsyncEnvPool:
                 batch["next", "observation"], torch.full((1, 1, 1), 2.0)
             )
 
+            pool.async_step_send(batch[0].exclude("next"))
+            batch = pool.async_step_recv(min_get=1)
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.full((1, 1, 1), 3.0)
+            )
+
     @set_capture_non_tensor_stack(False)
     def test_route_broadcast_over_empty_child_dimension(self):
         with contextlib.closing(
