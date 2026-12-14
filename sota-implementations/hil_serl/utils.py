@@ -49,6 +49,7 @@ from torchrl.modules import (
     ValueOperator,
 )
 from torchrl.objectives import SACLoss, SoftUpdate
+from torchrl.trainers.reward_feedback import BOUNDARY_KEY, LabelProvenance
 
 _has_robosuite = importlib.util.find_spec("robosuite") is not None
 _has_h5py = importlib.util.find_spec("h5py") is not None
@@ -626,13 +627,15 @@ def make_collector(
         "total_frames": cfg.collector.total_frames,
     }
     if cfg.collector.async_collection:
-        return AsyncCollector(
+        collector = AsyncCollector(
             functools.partial(make_env, cfg, classifier),
             policy,
             device=device,
             env_device=torch.device("cpu"),
             **kwargs,
         )
+        collector.set_seed(cfg.env.seed, static_seed=True)
+        return collector
     return Collector(
         make_env(cfg, classifier=classifier), policy, policy_device=device, **kwargs
     )
@@ -711,6 +714,9 @@ def _prepare_demo(
             "done": pred | truncated,
         }
     )
+    LabelProvenance()(episode)
+    # A predicted success before the cut can be corrected without ending the recording.
+    episode[BOUNDARY_KEY][:-1] = False
     episode.set("policy_action", episode["action"])
     episode.set("intervention", torch.ones_like(pred))
     episode.set(

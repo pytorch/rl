@@ -751,6 +751,25 @@ def test_hil_serl_classifier_rejects_single_class(tmp_path, positives, negatives
     assert not (tmp_path / "classifier.pt").exists()
 
 
+def test_hil_serl_async_collector_seed():
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.collector.async_collection = True
+    cfg.collector.total_frames = cfg.collector.frames_per_batch = 4
+
+    def actions(seed):
+        cfg.env.seed = seed
+        collector = recipe.make_collector(cfg, policy=None, device="cpu")
+        try:
+            return next(iter(collector))["action"].clone()
+        finally:
+            collector.shutdown()
+
+    first = actions(7)
+    torch.testing.assert_close(first, actions(7))
+    assert not torch.equal(first, actions(8))
+
+
 def test_hil_serl_recorded_transition(tmp_path):
     h5py = pytest.importorskip("h5py")
     directory, recipe = _recipe_utils("hil_serl")
@@ -808,6 +827,13 @@ def test_hil_serl_demo_boundaries(tmp_path):
     assert not missed["terminated"].any()
     torch.testing.assert_close(missed["truncated"], oracle["done"])
     torch.testing.assert_close(missed["done"], oracle["done"])
+
+    # A false success inside a retained demo must be reversible at the next refit.
+    early = recipe.load_demos(
+        path, 2, classifier=recipe.SuccessClassifier(19, threshold=0.0)
+    )
+    assert early["next", "terminated"].all()
+    torch.testing.assert_close(early["label", "boundary"], oracle["done"])
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])

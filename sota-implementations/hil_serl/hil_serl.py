@@ -91,7 +91,7 @@ def main(cfg: DictConfig):
     )
 
     provenance = LabelProvenance()
-    demos = provenance(with_success_prob(make_demos(cfg, classifier=classifier)))
+    demos = make_demos(cfg, classifier=classifier)
     replay = make_replay_buffer(cfg, device=replay_device)
     stored_demos = demos if cfg.replay.store_oracle else without_oracle(demos)
     replay[0].extend(stored_demos.to(replay_device))
