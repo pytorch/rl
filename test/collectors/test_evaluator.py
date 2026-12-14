@@ -22,7 +22,13 @@ from torchrl.collectors._evaluator import (
     _freeze_vecnorm,
     _wrap_env_factory_frozen,
 )
-from torchrl.envs import SerialEnv, TransformedEnv
+from torchrl.envs import (
+    exploration_type,
+    ExplorationType,
+    SerialEnv,
+    set_exploration_type,
+    TransformedEnv,
+)
 from torchrl.envs.env_creator import EnvCreator
 from torchrl.envs.transforms import (
     Compose,
@@ -299,16 +305,28 @@ class TestEvaluatorSync:
 
 class TestEvaluatorAsync:
     def test_trigger_and_wait(self):
-        env = _make_env()
-        policy = _make_policy(env)
-        evaluator = Evaluator(env, policy, max_steps=50)
+        started, release = threading.Event(), threading.Event()
+
+        def act(observation):
+            if exploration_type() == ExplorationType.DETERMINISTIC:
+                started.set()
+                release.wait(timeout=30)
+            return torch.zeros_like(observation)
+
+        policy = TensorDictModule(act, in_keys=["observation"], out_keys=["action"])
+        evaluator = Evaluator(_make_env(), policy, max_steps=50)
         try:
-            evaluator.trigger_eval(step=0)
-            result = evaluator.wait(timeout=30)
+            with set_exploration_type(ExplorationType.RANDOM):
+                evaluator.trigger_eval(step=0)
+                assert started.wait(timeout=30)
+                assert exploration_type() == ExplorationType.RANDOM
+                release.set()
+                result = evaluator.wait(timeout=30)
             assert result is not None
             assert "eval/reward" in result
             assert "eval/fps" in result
         finally:
+            release.set()
             evaluator.shutdown()
 
     def test_trigger_and_poll(self):

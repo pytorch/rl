@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 import torch
-from tensordict import set_capture_non_tensor_stack, TensorDict
+from tensordict import LazyStackedTensorDict, set_capture_non_tensor_stack, TensorDict
 from tensordict.nn import TensorDictModule
 
 from torchrl.envs import AsyncEnvPool, FixedBatchedInference
@@ -28,14 +28,10 @@ def _make_policy(
     )
 
 
-def _make_batch(batch_size: int, obs_dim: int = 4, nested: bool = False) -> TensorDict:
-    td = TensorDict({"obs": torch.randn(batch_size, obs_dim)}, batch_size=[batch_size])
-    if nested:
-        td.set(
-            "state",
-            TensorDict({"hidden": torch.randn(batch_size, 8)}, batch_size=[batch_size]),
-        )
-    return td
+def _make_batch(batch_size: int, obs_dim: int = 4) -> TensorDict:
+    return TensorDict(
+        {"obs": torch.randn(batch_size, obs_dim)}, batch_size=[batch_size]
+    )
 
 
 @pytest.mark.parametrize(
@@ -72,16 +68,23 @@ def test_batch_larger_than_max_bucket_raises():
         helper(_make_batch(9))
 
 
-def test_valid_mask_available_to_policy_and_stripped_from_output():
+@pytest.mark.parametrize("add_valid_mask", [True, False], ids=["generated", "provided"])
+def test_valid_mask_available_to_policy_and_stripped_from_output(add_valid_mask):
     policy = TensorDictModule(
         torch.nn.Identity(), in_keys=["valid_mask"], out_keys=["action"]
     )
-    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[8])
-
-    out = helper(_make_batch(3))
+    helper = FixedBatchedInference(
+        policy, "cpu", bucket_sizes=[8], add_valid_mask=add_valid_mask
+    )
+    batch = _make_batch(3)
+    batch["valid_mask"] = torch.tensor([True, False, True])
+    out = helper(batch)
 
     assert "valid_mask" not in out.keys()
-    torch.testing.assert_close(out["action"], torch.ones(3, dtype=torch.bool))
+    expected = (
+        torch.ones(3, dtype=torch.bool) if add_valid_mask else batch["valid_mask"]
+    )
+    torch.testing.assert_close(out["action"], expected)
 
 
 def test_output_does_not_alias_reused_staging():
@@ -108,26 +111,200 @@ def test_non_1d_batch_raises():
         helper(batch)
 
 
-def test_nested_tensordict_available_to_policy():
+def test_changed_keys_raise_instead_of_reusing_stale_values():
+    helper = FixedBatchedInference(
+        lambda td: td.set("action", td["state", "aux"]), "cpu", bucket_sizes=[4]
+    )
+    batch = TensorDict(
+        {("state", "obs"): torch.zeros(3), ("state", "aux"): torch.arange(3)}, [3]
+    )
+    torch.testing.assert_close(helper(batch)["action"], torch.arange(3))
+    with pytest.raises(ValueError, match="Tensor keys changed.*missing.*aux"):
+        helper(batch.exclude(("state", "aux")))
+
+
+@pytest.mark.parametrize(
+    "select_keys",
+    [None, ["state"]],
+    ids=["policy-in-keys", "explicit-subtree"],
+)
+def test_explicit_subtree_overrides_policy_inputs(select_keys):
+    obs = ("state", "obs")
+    policy = TensorDictModule(torch.nn.Identity(), in_keys=[obs], out_keys=["action"])
+    helper = FixedBatchedInference(
+        policy, "cpu", bucket_sizes=[4], select_keys=select_keys
+    )
+    batch = TensorDict({obs: torch.arange(3), ("state", "aux"): torch.ones(3)}, [3])
+    torch.testing.assert_close(helper(batch)["action"], batch[obs])
+    changed = batch.exclude(("state", "aux"))
+    if select_keys is not None:
+        with pytest.raises(ValueError, match="aux"):
+            helper(changed)
+    else:
+        torch.testing.assert_close(helper(changed)["action"], batch[obs])
+
+
+def test_selected_subtree_uses_shared_leaves_of_lazy_batch():
+    rows = [TensorDict({"state": {"obs": torch.tensor(i)}}, []) for i in range(2)]
+    rows[0].set(("state", "optional"), torch.tensor(7))
+    batch = LazyStackedTensorDict.lazy_stack(rows)
+    helper = FixedBatchedInference(
+        TensorDictModule(
+            lambda state: state["obs"] + 1, in_keys=["state"], out_keys=["action"]
+        ),
+        "cpu",
+        bucket_sizes=[4],
+    )
+    torch.testing.assert_close(helper(batch)["action"], torch.tensor([1, 2]))
+    with pytest.raises(ValueError, match="obs"):
+        helper(TensorDict({("state", "optional"): torch.ones(2)}, [2]))
+
+
+def test_policy_can_replace_a_staged_input():
+    key = ("state", "action")
+    policy = TensorDictModule(lambda x: x + 1, in_keys=[key], out_keys=[key])
+    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4], double_buffer=False)
+    first = helper(TensorDict({key: torch.ones(3)}, [3]))
+    second = helper(TensorDict({key: torch.full((2,), 8.0)}, [2]))
+    torch.testing.assert_close(first[key], torch.full((3,), 2.0))
+    torch.testing.assert_close(second[key], torch.full((2,), 9.0))
+
+
+def test_nested_metadata_survives_alongside_policy_output():
     policy = TensorDictModule(
-        torch.nn.Linear(8, 2),
-        in_keys=[("state", "hidden")],
-        out_keys=["action"],
+        torch.nn.Identity(), in_keys=[("state", "obs")], out_keys=[("state", "action")]
     )
     helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4])
+    batch = TensorDict({("state", "obs"): torch.arange(3)}, [3])
+    batch.set_non_tensor(("state", "action"), "idle")
+    for tag in ("first", "second"):
+        batch.set_non_tensor(("state", "tag"), tag)
+        out = helper(batch)
+        assert out.get_non_tensor(("state", "tag")) == tag
+        torch.testing.assert_close(out["state", "action"], batch["state", "obs"])
+        assert ("state", "obs") not in out.keys(True)
 
-    out = helper(_make_batch(3, nested=True))
 
-    assert out["action"].shape == torch.Size([3, 2])
+def test_restore_metadata_subtree_with_its_batch_dimensions():
+    agents = TensorDict({"obs": torch.ones(3, 4)}, [3, 4])
+    agents.set_non_tensor("tag", "active")
+    batch = TensorDict({"agents": agents}, [3])
+    policy = TensorDictModule(
+        lambda x: x.sum(-1),
+        in_keys=[("agents", "obs")],
+        out_keys=["action"],
+        inplace="empty",
+    )
+    out = FixedBatchedInference(policy, "cpu")(batch)
+    assert out["agents"].batch_size == agents.batch_size
+    assert out["agents"][:, 2].get_non_tensor("tag") == "active"
 
 
-def test_changed_keys_raise_instead_of_reusing_stale_values():
-    helper = FixedBatchedInference(_make_policy(), "cpu", bucket_sizes=[4])
-    helper(_make_batch(3))
-    changed_batch = TensorDict({"unrelated": torch.randn(3, 4)}, batch_size=[3])
+@pytest.mark.parametrize("add_axis", [False, True])
+def test_metadata_with_incompatible_policy_batch_shape(add_axis):
+    rows = [
+        TensorDict(
+            {
+                "agents": TensorDict({"obs": torch.arange(4)}, [4]).set_non_tensor(
+                    "tag", i
+                )
+            },
+            [],
+        )
+        for i in range(3)
+    ]
+    batch = torch.stack(rows)
 
-    with pytest.raises(ValueError, match="Tensor keys changed"):
-        helper(changed_batch)
+    def change_shape(obs):
+        action = obs.unsqueeze(-1) if add_axis else obs[:, :2]
+        return TensorDict({"action": action}, action.shape)
+
+    policy = TensorDictModule(
+        change_shape, in_keys=[("agents", "obs")], out_keys=["agents"], inplace="empty"
+    )
+    out = FixedBatchedInference(policy, "cpu")(batch)
+    expected = change_shape(batch["agents", "obs"])
+    assert out["agents"].batch_size == expected.batch_size
+    assert torch.equal(out["agents", "action"], expected["action"])
+    assert "tag" not in out["agents"]
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.gpu,
+                pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA"),
+            ],
+        ),
+    ],
+)
+@set_capture_non_tensor_stack(False)
+def test_policy_sees_real_rows_and_empty_padding(device):
+    observed = []
+
+    def forward(state, mask):
+        observed.append(
+            (state["obs"].tolist(), state.get("tag").tolist(), mask.tolist())
+        )
+        return state["obs"] + state.get_non_tensor("offset")
+
+    policy = TensorDictModule(
+        forward, in_keys=["state", "valid_mask"], out_keys=["action"]
+    )
+    helper = FixedBatchedInference(
+        policy, device, bucket_sizes=[4], double_buffer=False
+    )
+    for count, offset in ((2, 7), (4, 3), (1, 9)):
+        rows = [
+            TensorDict({("state", "obs"): i + 1}, []).set_non_tensor(
+                ("state", "tag"), str(i)
+            )
+            for i in range(count)
+        ]
+        batch = torch.stack(rows).set_non_tensor(("state", "offset"), offset)
+        out = helper(batch)
+        torch.testing.assert_close(
+            out["action"].cpu(), torch.arange(1, count + 1) + offset
+        )
+        assert observed.pop() == (
+            list(range(1, count + 1)) + [0] * (4 - count),
+            [str(i) for i in range(count)] + [None] * (4 - count),
+            [True] * count + [False] * (4 - count),
+        )
+
+
+def test_padding_is_clean_after_failed_staging_copy():
+    policy = TensorDictModule(
+        lambda x, y: x.sum().expand_as(x), in_keys=["x", "y"], out_keys=["action"]
+    )
+    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[4], double_buffer=False)
+    batch = TensorDict({"x": torch.ones(1), "y": torch.ones(1, 2)}, [1])
+    torch.testing.assert_close(helper(batch)["action"], torch.ones(1))
+    with pytest.raises(RuntimeError):
+        helper(TensorDict({"x": torch.arange(1.0, 4.0), "y": torch.ones(3, 3)}, [3]))
+    torch.testing.assert_close(helper(batch)["action"], torch.ones(1))
+
+
+def test_policy_can_change_nesting_and_keep_input_routing():
+    policy = TensorDictModule(
+        lambda flat, obs: (flat + 1, obs + 2, obs + 100),
+        in_keys=["flat", ("state", "obs")],
+        out_keys=[("flat", "value"), "state", "env_index"],
+        inplace="empty",
+    )
+    helper = FixedBatchedInference(policy, "cpu", select_keys=["flat", "state"])
+    batch = TensorDict({"flat": torch.ones(2), ("state", "obs"): torch.zeros(2)}, [2])
+    batch.set_non_tensor("env_index", 42)
+    batch.set_non_tensor(("state", "tag"), "tag")
+
+    out = helper(batch)
+    torch.testing.assert_close(out["flat", "value"], batch["flat"] + 1)
+    torch.testing.assert_close(out["state"], batch["state", "obs"] + 2)
+    assert out.get_non_tensor("env_index") == 42
 
 
 def test_only_policy_input_keys_are_staged():
@@ -250,18 +427,22 @@ class TestCUDA:
         policy requires; a fresh device allocation per call would silently
         break replay.
         """
+        pointers = []
+
+        def increment(x):
+            pointers.append(x.data_ptr())
+            return x + 1
+
+        key = ("state", "action")
+        policy = TensorDictModule(increment, in_keys=[key], out_keys=[key])
         helper = FixedBatchedInference(
-            _make_policy(device="cuda:0"),
-            "cuda:0",
-            bucket_sizes=[8],
-            double_buffer=False,
+            policy, "cuda:0", bucket_sizes=[8], double_buffer=False
         )
-        out_first = helper(_make_batch(3))
-        pointer = helper._device_batches[8][0]["obs"].data_ptr()
-        out_second = helper(_make_batch(5))
-        assert helper._device_batches[8][0]["obs"].data_ptr() == pointer
-        assert out_first["action"].shape == torch.Size([3, 2])
-        assert out_second["action"].shape == torch.Size([5, 2])
+        first = helper(TensorDict({key: torch.zeros(3)}, [3]))
+        second = helper(TensorDict({key: torch.ones(5)}, [5]))
+        assert pointers[0] == pointers[1]
+        torch.testing.assert_close(first[key].cpu(), torch.ones(3))
+        torch.testing.assert_close(second[key].cpu(), torch.full((5,), 2.0))
 
 
 if __name__ == "__main__":
