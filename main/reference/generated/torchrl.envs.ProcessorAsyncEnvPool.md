@@ -9,7 +9,8 @@ methods for asynchronous stepping and resetting using inter-process
 communication. A worker can host multiple environments in dedicated threads.
 
 Supports per-env `recv` via `env_index` for thread-safe concurrent access
-from multiple collector threads.
+from multiple collector threads. Aggregate receivers on the same result
+queue take turns. Their timeouts include time waiting for another reader.
 
 Note
 
