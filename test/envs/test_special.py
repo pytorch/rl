@@ -19,12 +19,7 @@ import pytest
 import torch
 
 from _envs_common import _has_cairosvg, _has_chess, _has_transformers, _has_tv
-from tensordict import (
-    assert_allclose_td,
-    lazy_stack,
-    set_capture_non_tensor_stack,
-    TensorDict,
-)
+from tensordict import assert_allclose_td, set_capture_non_tensor_stack, TensorDict
 from tensordict.tensorclass import NonTensorStack
 
 from test_model_based import TestModelBasedEnvBase
@@ -1425,7 +1420,9 @@ class TestAsyncEnvPool:
             batch["action"] = torch.ones_like(batch["observation"])
             first, second = batch.unbind(0)
             first["extra"] = torch.ones(1)
-            pool.async_step_send(lazy_stack([first, second]), env_index=[0, 1])
+            pool.async_step_send(
+                TensorDict.lazy_stack([first, second]), env_index=[0, 1]
+            )
             with pytest.raises(RuntimeError, match="exclusive"):
                 pool.async_step_recv(min_get=2)
             assert pool.reset()["observation"].tolist() == [[0], [0]]
