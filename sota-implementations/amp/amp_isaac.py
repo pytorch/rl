@@ -20,7 +20,7 @@ from torchrl._utils import timeit
 from torchrl.collectors import Collector
 from torchrl.data import LazyTensorStorage, TensorDictReplayBuffer, Unbounded
 from torchrl.data.replay_buffers.samplers import SamplerWithoutReplacement
-from torchrl.envs import TransformedEnv, VecNormV2
+from torchrl.envs import Compose, StepCounter, TransformedEnv, VecNormV2
 from torchrl.envs.libs.gym import default_info_dict_reader
 from torchrl.envs.libs.isaac_lab import IsaacLabWrapper
 from torchrl.envs.transforms import RunningMeanStd
@@ -30,16 +30,22 @@ from torchrl.objectives.value.advantages import GAE
 from torchrl.record.loggers import generate_exp_name, get_logger
 
 
-def make_env(cfg, isaac_env, n_amp):
-    env = IsaacLabWrapper(isaac_env, native_autoreset=True)
+def make_env(isaac_env):
+    task = isaac_env.unwrapped
+    env = IsaacLabWrapper(isaac_env, native_autoreset=True, device=task.device)
+    amp_shape = task.amp_observation_space.shape
     env.set_info_dict_reader(
         default_info_dict_reader(
             ["amp_obs"],
-            spec=[Unbounded((cfg.env.num_envs, n_amp), device=env.device)],
+            spec=[Unbounded((*env.batch_size, *amp_shape), device=env.device)],
         )
     )
     return TransformedEnv(
-        env, VecNormV2(in_keys=["observation"], reduce_batch_dims=True, decay=1.0)
+        env,
+        Compose(
+            VecNormV2(in_keys=["observation"], reduce_batch_dims=True, decay=1.0),
+            StepCounter(),
+        ),
     )
 
 
@@ -87,9 +93,9 @@ def main(cfg: DictConfig):
     with launch_simulation(env_cfg, args):
         isaac_env = gym.make(cfg.env.task, cfg=env_cfg)
         sample_motion = isaac_env.unwrapped.collect_reference_motions
-        n_amp = sample_motion(1).shape[-1]
-        env = make_env(cfg, isaac_env, n_amp)
+        env = make_env(isaac_env)
         device = env.device
+        n_amp = env.observation_spec["amp_obs"].shape[-1]
         actor, critic, discriminator = make_models(
             cfg, env_cfg.observation_space, env_cfg.action_space, n_amp, device
         )
@@ -100,7 +106,6 @@ def main(cfg: DictConfig):
             frames_per_batch=cfg.collector.frames_per_batch,
             total_frames=cfg.collector.total_frames,
             device=device,
-            postproc=lambda data: data.apply(torch.nan_to_num),
         )
         data_buffer = TensorDictReplayBuffer(
             storage=LazyTensorStorage(cfg.collector.frames_per_batch, device=device),
@@ -126,7 +131,7 @@ def main(cfg: DictConfig):
             loss_critic_type="l2",
         )
         amp_loss = AMPLoss(
-            discriminator, gradient_penalty=cfg.amp.gradient_penalty, logistic=True
+            discriminator, gradient_penalty=cfg.amp.gradient_penalty, variant="logistic"
         )
         optim = torch.optim.Adam(
             [*ppo_loss.parameters(), *amp_loss.parameters()], lr=cfg.optim.lr
@@ -153,15 +158,16 @@ def main(cfg: DictConfig):
             pbar.update(data.numel())
             task_reward = data["next", "reward"]
             policy_amp = data["next", "amp_obs"]
+            amp_valid = ~policy_amp.isnan().any(-1)
             amp_norm.update(
-                torch.cat([policy_amp.reshape(-1, n_amp), sample_motion(data.numel())])
+                torch.cat([policy_amp[amp_valid], sample_motion(data.numel())])
             )
             data["next", "amp_obs"] = amp_norm.normalize(policy_amp)
             with timeit("style_reward"):
-                amp_loss.style_reward(data)
+                style_reward = amp_loss.style_reward(data)["style_reward"].nan_to_num()
             data["next", "reward"] = (
                 cfg.amp.task_reward_weight * task_reward
-                + cfg.amp.style_reward_weight * data["style_reward"]
+                + cfg.amp.style_reward_weight * style_reward
             )
             with timeit("update"):
                 for _ in range(cfg.loss.ppo_epochs):
@@ -172,19 +178,23 @@ def main(cfg: DictConfig):
                         batch["expert", "next", "amp_obs"] = amp_norm.normalize(
                             sample_motion(batch.numel())
                         )
-                        losses = ppo_loss(batch).update(amp_loss(batch))
+                        amp_valid = ~batch["next", "amp_obs"].isnan().any(-1)
+                        losses = ppo_loss(batch).update(amp_loss(batch[amp_valid]))
                         sum(
                             v for k, v in losses.items() if k.startswith("loss_")
                         ).backward()
                         optim.step()
                         optim.zero_grad(set_to_none=True)
 
-            done = data["next", "done"]
+            done = data["next", "done"].squeeze(-1)
             metrics = {
-                "train/style_reward": data["style_reward"].mean(),
+                "train/style_reward": style_reward.mean(),
                 "train/loss_discriminator": losses["loss_discriminator"].detach(),
-                "train/episode_length": data.numel() / done.sum().clamp_min(1),
             }
+            if done.any():
+                metrics["train/episode_length"] = (
+                    data["step_count"][done].float().mean() + 1
+                )
             if logger is not None:
                 for key, value in {**metrics, **timeit.todict()}.items():
                     logger.log_scalar(key, value, frames)
