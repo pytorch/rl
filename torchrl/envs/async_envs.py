@@ -590,6 +590,15 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
             _stack_env_indices(range(tensordict.shape[0]), tensordict),
         )
 
+    def _stack_queue_results(self, results) -> TensorDictBase:
+        batch = self._stack_func(results)
+        if len(results) == 1 and not isinstance(batch, LazyStackedTensorDict):
+            # A dense stack can collapse a singleton's route into NonTensorData,
+            # losing the distinction between the pool axis and a child axis.
+            index = results[0].get(self._env_idx_key).data
+            batch.set(self._env_idx_key, _stack_env_indices([index], batch))
+        return batch
+
     def _sort_results(self, results, *other_results):
         # Each worker attaches its scalar ID to the whole child batch.
         idx = [r.get(self._env_idx_key).data for r in results]
@@ -613,13 +622,22 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
     def _maybe_make_tensordict(self, tensordict, env_index, make_if_none):
         per_env = isinstance(env_index, Integral)
         if env_index is None:
-            if tensordict.batch_dims == self.batch_dims - 1:
+            single_child = tensordict.batch_dims == self.batch_dims - 1
+            if single_child:
                 # A single child result omits the pool dimension.
                 tensordict = tensordict.unsqueeze(0)
             routes = tensordict.get(self._env_idx_key)
             if isinstance(routes, NonTensorData):
                 # A caller may also wrap a list or tensor of IDs in one entry.
                 env_idx = routes.data
+                if (
+                    isinstance(tensordict, LazyStackedTensorDict)
+                    and tensordict.stack_dim == 0
+                    and tensordict.shape[0] == 1
+                    and _is_integer_id(env_idx)
+                ):
+                    # Looking up this lazy stack's only row collapsed its route.
+                    env_idx = [env_idx]
             elif isinstance(routes, NonTensorStack):
                 # Each child's ID is broadcast over its internal batch.
                 env_idx = [_child_route_id(route) for route in routes.unbind(0)]
@@ -638,7 +656,12 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 env_idx = env_idx.tolist()
             if isinstance(env_idx, Integral):
                 # A scalar ID can label an entire dynamic batch from one child.
-                if self.batch_dims == 1 and tensordict.batch_size != (1,):
+                if (
+                    not single_child
+                    and self.batch_dims == 1
+                    and env_idx not in self._batch_locked_envs
+                    and self.resolved_exchange == "queue"
+                ):
                     tensordict = tensordict.unsqueeze(0)
                 env_idx = [env_idx]
         elif per_env:
@@ -1153,7 +1176,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         )
 
     def _stack_queue_results(self, results) -> TensorDictBase:
-        result = self._stack_func(results)
+        result = super()._stack_queue_results(results)
         if isinstance(result, LazyStackedTensorDict):
             # A lazy stack retains the individual TensorDicts reconstructed by
             # multiprocessing.Queue, and therefore one shared-memory mapping
@@ -1983,7 +2006,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
@@ -2028,7 +2051,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
@@ -2083,7 +2106,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         results, results_ = zip(*results)
         results, results_, idx = self._sort_results(results, results_)
         self._busy.difference_update(idx)
-        return self._stack_func(results), self._stack_func(results_)
+        return self._stack_queue_results(results), self._stack_queue_results(results_)
 
     def async_reset_send(
         self,
@@ -2139,7 +2162,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def _async_private_reset_send(
         self,
@@ -2186,7 +2209,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def shutdown(self):
         self._pool.shutdown()

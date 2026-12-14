@@ -1056,6 +1056,30 @@ class TestAsyncEnvPool:
                 step["next", "observation"], torch.ones(1, 1, 3, 1)
             )
 
+    @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
+    @pytest.mark.parametrize("stack", ["dense", "lazy"])
+    @set_capture_non_tensor_stack(True)
+    def test_single_lane_dynamic_batch_round_trip(self, backend, stack):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [MockBatchedUnLockedEnv], backend=backend, exchange="queue", stack=stack
+            )
+        ) as pool:
+            pool.async_reset_send(TensorDict({}, [1]), env_index=0)
+            child = pool.async_reset_recv(env_index=0)
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            batch = pool.async_step_recv(min_get=1)
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.ones(1, 1, 1)
+            )
+
+            pool.async_step_send(batch.exclude("next"))
+            batch = pool.async_step_recv(min_get=1)
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.full((1, 1, 1), 2.0)
+            )
+
     @set_capture_non_tensor_stack(False)
     def test_route_broadcast_over_empty_child_dimension(self):
         with contextlib.closing(
