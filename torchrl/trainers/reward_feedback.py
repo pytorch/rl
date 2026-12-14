@@ -559,6 +559,9 @@ class RewardFeedbackHook(TrainerHookBase):
                 )
             finally:
                 self.replay_buffer._discard_prefetched_samples()
+                for i, member in enumerate(self.replay_buffer._rbs):
+                    if member._prefetch and address["present"][:, i].any():
+                        member._discard_prefetched_samples()
         self.questions += k
         self.budget.spent += k
         claimed = asked.get(self.reward_key).reshape(-1).to(label.device) > 0
@@ -717,11 +720,15 @@ class RewardModelHook(TrainerHookBase):
         self.provenance.version += 1
         self.refits += 1
         members = self.replay_buffer._rbs
+        if not self.relabel_offline:
+            members = members[-1:]
         try:
-            for member in members if self.relabel_offline else members[-1:]:
+            for member in members:
                 self.relabelled += self._relabel(member)
         finally:
             self.replay_buffer._discard_prefetched_samples()
+            for member in members:
+                member._discard_prefetched_samples()
         return batch
 
     def _training_data(self) -> TensorDictBase | None:

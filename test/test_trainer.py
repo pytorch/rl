@@ -4386,6 +4386,8 @@ def _feedback_ensemble(
         TensorDictReplayBuffer(
             storage=LazyTensorStorage(capacity),
             writer=TensorDictRoundRobinWriter(track_generations=True),
+            batch_size=2 if prefetch else None,
+            prefetch=prefetch,
         )
         for _ in range(2)
     ]
@@ -4477,9 +4479,11 @@ class TestRewardFeedback:
     def test_next_sample_uses_corrected_rewards(self, correction):
         replay = _feedback_ensemble(prefetch=2)
         batch = _write(replay, _feedback_batch([1, 1], [0, 0]), [True, True])
-        assert replay.sample()["next", "reward"].eq(1).all()
-        # Checkpointing waits for outstanding samples, so both batches contain the old rewards.
-        replay.state_dict()
+        buffers = (replay, replay[0], replay[1])
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(1).all()
+            # Wait for the queue to fill with samples containing the old reward.
+            buffer.state_dict()
         if correction == "answer":
             hook = RewardFeedbackHook(
                 replay, ClaimedPositives(), OracleAnswerer(), rate=1000
@@ -4494,7 +4498,8 @@ class TestRewardFeedback:
                 relabel_offline=True,
             )
         hook(batch)
-        assert replay.sample()["next", "reward"].eq(0).all()
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(0).all()
 
     def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
         replay = _feedback_ensemble(capacity=1)
