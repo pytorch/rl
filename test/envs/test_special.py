@@ -20,7 +20,7 @@ import torch
 
 from _envs_common import _has_cairosvg, _has_chess, _has_transformers, _has_tv
 from tensordict import assert_allclose_td, set_capture_non_tensor_stack, TensorDict
-from tensordict.tensorclass import NonTensorStack
+from tensordict.tensorclass import NonTensorData, NonTensorStack
 
 from test_model_based import TestModelBasedEnvBase
 
@@ -1034,6 +1034,49 @@ class TestAsyncEnvPool:
             pool.async_step_send(child)
             step = pool.async_step_recv()
             assert (step["next", "observation"] == 2).all()
+
+    @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
+    def test_resubmit_single_unlocked_child_batch(self, backend):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [MockBatchedLockedEnv, MockBatchedUnLockedEnv],
+                backend=backend,
+                exchange="queue",
+            )
+        ) as pool:
+            batch = TensorDict({}, [1, 3])
+            with pytest.raises(ValueError, match="child batch shape"):
+                pool.async_reset_send(batch, env_index=0)
+            pool.async_reset_send(batch, env_index=1)
+            child = pool.async_reset_recv(env_index=1)
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            step = pool.async_step_recv(min_get=1)
+            torch.testing.assert_close(
+                step["next", "observation"], torch.ones(1, 1, 3, 1)
+            )
+
+    @set_capture_non_tensor_stack(False)
+    def test_route_broadcast_over_empty_child_dimension(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, batch_size=(2, 0))] * 2, backend="threading"
+            )
+        ) as pool:
+            batch = pool.reset()
+            batch["action"] = torch.ones_like(batch["observation"])
+            batch["env_index"] = NonTensorStack(
+                *(
+                    NonTensorStack(
+                        *(NonTensorData(i, batch_size=[0]) for _ in range(2))
+                    )
+                    for i in (0, 1)
+                )
+            )
+            pool.async_step_send(batch)
+            steps = pool.async_step_recv(min_get=2)
+            assert steps.batch_size == (2, 2, 0)
+            assert [row.data for row in steps.get("env_index").unbind(0)] == [0, 1]
 
     @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
     def test_heterogeneous_child_specs_unbatched_raises(self, backend):

@@ -47,12 +47,13 @@ def _is_integer_id(value) -> bool:
 def _child_route_id(route: NonTensorData | NonTensorStack) -> int:
     if isinstance(route, NonTensorData):
         return route.data
-    # Nested stacks can contain different IDs even when their first group is uniform.
-    lanes = route.reshape(-1).unbind(0)
-    if lanes:
-        index = lanes[0].data
-        if all(_is_integer_id(lane.data) and lane.data == index for lane in lanes):
-            return index
+    # Walk the stored IDs, including scalar IDs broadcast over empty dimensions.
+    indices = map(_child_route_id, route.tensordicts)
+    index = next(indices, None)
+    if _is_integer_id(index) and all(
+        _is_integer_id(other) and other == index for other in indices
+    ):
+        return index
     raise ValueError("All lanes of a child must have the same integer environment ID.")
 
 
@@ -636,6 +637,9 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                     env_idx = lanes[:, 0]
                 env_idx = env_idx.tolist()
             if isinstance(env_idx, Integral):
+                # A scalar ID can label an entire dynamic batch from one child.
+                if self.batch_dims == 1 and tensordict.batch_size != (1,):
+                    tensordict = tensordict.unsqueeze(0)
                 env_idx = [env_idx]
         elif per_env:
             if make_if_none and tensordict is None:
