@@ -977,6 +977,44 @@ class TestAsyncEnvPool:
         finally:
             env._maybe_shutdown()
 
+    @pytest.mark.parametrize(
+        ("backend", "exchange"),
+        [
+            ("threading", "queue"),
+            ("multiprocessing", "queue"),
+            ("multiprocessing", "shm"),
+        ],
+    )
+    @set_capture_non_tensor_stack(False)
+    def test_route_batched_children(self, backend, exchange):
+        makers = [
+            partial(CountingEnv, batch_size=(2, 3), start_val=i, max_steps=100)
+            for i in range(3)
+        ]
+        with contextlib.closing(
+            AsyncEnvPool(makers, backend=backend, exchange=exchange)
+        ) as pool:
+            rollout = pool.rollout(3, policy=CountingEnvCountPolicy(pool.action_spec))
+            expected = torch.arange(3).view(3, 1, 1, 1) + torch.arange(1, 4)
+            assert (rollout["next", "observation"].squeeze(-1) == expected).all()
+
+            # The route for a subset follows its pool axis, even if reordered.
+            pool.async_reset_send(env_index=[0, 2])
+            subset = pool.async_reset_recv(min_get=2)[[1, 0]]
+            subset["action"] = subset["observation"] + 1
+            pool.async_step_send(subset)
+            steps = pool.async_step_recv(min_get=2)
+            assert (steps["next", "observation"][0] == 1).all()
+            assert (steps["next", "observation"][1] == 5).all()
+
+            # A per-child result can also be resubmitted through its own ID.
+            pool.async_reset_send(env_index=1)
+            child = pool.async_reset_recv(env_index=1)
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            step = pool.async_step_recv()
+            assert (step["next", "observation"] == 2).all()
+
     @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
     def test_heterogeneous_child_specs_unbatched_raises(self, backend):
         env = AsyncEnvPool(

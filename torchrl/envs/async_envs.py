@@ -26,11 +26,15 @@ from tensordict import (
     TensorDictBase,
 )
 from tensordict.tensorclass import NonTensorData, NonTensorStack
-from tensordict.utils import expand_as_right, NestedKey
+from tensordict.utils import NestedKey
 
 from torchrl._utils import _replace_last, logger as torchrl_logger, timeit
 from torchrl.data.tensor_specs import Composite, NonTensor, TensorSpec
-from torchrl.envs._async_exchange import _receive_batch, _SharedSlotExchange
+from torchrl.envs._async_exchange import (
+    _receive_batch,
+    _SharedSlotExchange,
+    _stack_env_indices,
+)
 from torchrl.envs.common import _EnvPostInit, EnvBase
 
 
@@ -562,32 +566,15 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         tensordict's device: moving a stack to a device while ``set``
         validates it costs more than the step of a light environment.
         """
-        device = tensordict.device
-        env_idx_nt = NonTensorStack(
-            *(
-                NonTensorData(index, device=device)
-                for index in range(tensordict.shape[0])
-            )
+        tensordict.set(
+            self._env_idx_key,
+            _stack_env_indices(range(tensordict.shape[0]), tensordict),
         )
-        if env_idx_nt.shape != tensordict.shape:
-            env_idx_nt = expand_as_right(env_idx_nt, tensordict)
-        tensordict.set(self._env_idx_key, env_idx_nt)
 
     def _sort_results(self, results, *other_results):
-        # Extract env indices from results. When child envs have a batch dimension
-        # (e.g., batch_size=(1,)), r[self._env_idx_key] may be a 1D sequence
-        # instead of a scalar, so we need to handle both cases.
-        idx = []
-        for r in results:
-            env_idx = r[self._env_idx_key]
-            # Handle sequence types (NonTensorStack, etc.) by taking first element
-            while hasattr(env_idx, "__len__") and not isinstance(env_idx, (str, bytes)):
-                if len(env_idx) == 1:
-                    env_idx = env_idx[0]
-                else:
-                    break
-            idx.append(int(env_idx))
-        argsort = torch.argsort(torch.tensor(idx)).tolist()
+        # Each worker attaches its scalar ID to the whole child batch.
+        idx = [r.get(self._env_idx_key).data for r in results]
+        argsort = sorted(range(len(idx)), key=idx.__getitem__)
         results = [results[i] for i in argsort]
         if other_results:
             other_results = [
@@ -605,14 +592,21 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
 
     def _maybe_make_tensordict(self, tensordict, env_index, make_if_none):
         if env_index is None:
-            env_idx = tensordict.view(-1)[self._env_idx_key]
+            if tensordict.batch_dims == self.batch_dims - 1:
+                # A single child result omits the pool dimension.
+                tensordict = tensordict.unsqueeze(0)
+            routes = tensordict.get(self._env_idx_key)
+            if isinstance(routes, NonTensorData):
+                # A caller may also wrap a list or tensor of IDs in one entry.
+                env_idx = routes.data
+            elif isinstance(routes, NonTensorStack):
+                # Each child's ID is broadcast over its internal batch.
+                env_idx = [route.data for route in routes.unbind(0)]
+            else:
+                env_idx = routes[(slice(None),) + (0,) * (routes.ndim - 1)]
             if isinstance(env_idx, torch.Tensor):
                 env_idx = env_idx.tolist()
             if isinstance(env_idx, int):
-                # If we squeezed a td with shape (1,) and got a NonTensorStack -> NonTensorData, then
-                #  unsqueezed the NonTensorData, we'd still have a NonTensorData with shape (1,)
-                #  This will give us an integer now, but we don't want to unsqueeze the full td because then
-                #  we'd have a td with shape (1, 1)
                 if tensordict.shape != (1, *self.env_batch_sizes[env_idx]):
                     tensordict = tensordict.unsqueeze(0)
                 env_idx = [env_idx]
@@ -621,24 +615,14 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 tensordict = TensorDict(
                     batch_size=self.env_batch_sizes[env_index], device=self.device
                 )
-            # Always add a leading dim so that unbind(0) works in send methods
-            if self.stack in ("lazy_stack", "maybe_dense"):
-                tensordict = tensordict.unsqueeze(0)
-            else:
-                tensordict = lazy_stack([tensordict])
-            tensordict[self._env_idx_key] = NonTensorStack(env_index)
+            tensordict = tensordict.unsqueeze(0)
             env_idx = [env_index]
         else:
             if make_if_none and tensordict is None:
-                if self.stack in ("lazy_stack", "maybe_dense"):
-                    tensordict = lazy_stack(
-                        [TensorDict(device=self.device) for _ in env_index]
-                    )
-                else:
-                    tensordict = TensorDict(
-                        batch_size=(len(env_index),), device=self.device
-                    )
-            tensordict[self._env_idx_key] = NonTensorStack(*env_index)
+                tensordict = TensorDict(
+                    batch_size=(len(env_index), *self.batch_size[1:]),
+                    device=self.device,
+                )
             env_idx = env_index
         if tensordict is not None and self._env_idx_key in tensordict.keys():
             tensordict = tensordict.exclude(self._env_idx_key)
