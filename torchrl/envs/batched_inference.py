@@ -78,7 +78,9 @@ class FixedBatchedInference:
         The returned tensordict carries the policy outputs and the input batch's
         non-tensor metadata, including nested entries and routing keys such as
         ``"env_index"``. Policy outputs take precedence over conflicting metadata
-        except for the input routing ID. Staged inputs are only returned when declared in
+        except for the input routing ID. Nested metadata is restored where its
+        batch dimensions match the output group's leading dimensions and cover
+        all of its batch axes. Staged inputs are only returned when declared in
         ``policy.out_keys``. Outputs that alias a reusable CUDA input buffer are
         copied so they remain valid across calls.
 
@@ -279,9 +281,8 @@ class FixedBatchedInference:
         ]
         if missing:
             raise ValueError(
-                f"Tensor keys changed after staging initialisation: the staged "
-                f"keys are no longer all "
-                f"present (missing {sorted(map(str, missing))})."
+                f"Tensor keys changed after staging initialisation: "
+                f"missing {sorted(map(str, missing))}."
             )
 
         bucket = self._pick_bucket(B)
@@ -377,8 +378,7 @@ class FixedBatchedInference:
                     target = result.get(parent, None)
                     if target is not None:
                         source = batch.get(parent)
-                        dims = min(source.batch_dims, target.batch_dims)
-                        if source.batch_size[:dims] != target.batch_size[:dims]:
+                        if source.batch_size[: target.batch_dims] != target.batch_size:
                             break
                 else:
                     nested_metadata.append(key)

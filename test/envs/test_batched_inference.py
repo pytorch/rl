@@ -212,19 +212,32 @@ def test_restore_metadata_subtree_with_its_batch_dimensions():
     assert out["agents"][:, 2].get_non_tensor("tag") == "active"
 
 
-def test_metadata_with_incompatible_policy_batch_shape():
-    agents = TensorDict({"obs": torch.ones(3, 4)}, [3, 4])
-    agents.set_non_tensor("tag", "active")
-    batch = TensorDict({"agents": agents}, [3])
+@pytest.mark.parametrize("add_axis", [False, True])
+def test_metadata_with_incompatible_policy_batch_shape(add_axis):
+    rows = [
+        TensorDict(
+            {
+                "agents": TensorDict({"obs": torch.arange(4)}, [4]).set_non_tensor(
+                    "tag", i
+                )
+            },
+            [],
+        )
+        for i in range(3)
+    ]
+    batch = torch.stack(rows)
+
+    def change_shape(obs):
+        action = obs.unsqueeze(-1) if add_axis else obs[:, :2]
+        return TensorDict({"action": action}, action.shape)
+
     policy = TensorDictModule(
-        lambda x: TensorDict({"action": x[:, :2] + 1}, [x.size(0), 2]),
-        in_keys=[("agents", "obs")],
-        out_keys=["agents"],
-        inplace="empty",
+        change_shape, in_keys=[("agents", "obs")], out_keys=["agents"], inplace="empty"
     )
     out = FixedBatchedInference(policy, "cpu")(batch)
-    assert out["agents"].batch_size == (3, 2)
-    assert torch.equal(out["agents", "action"], agents["obs"][:, :2] + 1)
+    expected = change_shape(batch["agents", "obs"])
+    assert out["agents"].batch_size == expected.batch_size
+    assert torch.equal(out["agents", "action"], expected["action"])
     assert "tag" not in out["agents"]
 
 
