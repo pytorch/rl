@@ -1002,14 +1002,27 @@ class TestAsyncEnvPool:
             pool.async_reset_send(env_index=[0, 2])
             subset = pool.async_reset_recv(min_get=2)[[1, 0]]
             subset["action"] = subset["observation"] + 1
-            pool.async_step_send(subset)
+            # Invalid submissions must leave all workers available for the retry.
+            with pytest.raises(ValueError, match="one environment ID per row"):
+                pool.async_step_send(subset[:1], env_index=[2, 0])
+            for bad_ids in ([2, 2], [0, 3], [-1, 0], [0.0, 1.0]):
+                with pytest.raises(ValueError):
+                    pool.async_step_send(subset, env_index=bad_ids)
+            mixed = subset.clone()
+            routes = torch.tensor([2, 0]).view(2, 1, 1).expand(subset.shape).clone()
+            routes[0, 1, 1] = 0
+            mixed["env_index"] = routes
+            with pytest.raises(ValueError, match="same environment ID"):
+                pool.async_step_send(mixed)
+            routes[0, 1, 1] = 2
+            pool.async_step_send(mixed)
             steps = pool.async_step_recv(min_get=2)
             assert (steps["next", "observation"][0] == 1).all()
             assert (steps["next", "observation"][1] == 5).all()
 
             # A per-child result can also be resubmitted through its own ID.
-            pool.async_reset_send(env_index=1)
-            child = pool.async_reset_recv(env_index=1)
+            pool.async_reset_send(env_index=np.int64(1))
+            child = pool.async_reset_recv(env_index=np.int64(1))
             child["action"] = torch.ones_like(child["observation"])
             pool.async_step_send(child)
             step = pool.async_step_recv()
