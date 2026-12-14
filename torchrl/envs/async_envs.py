@@ -38,6 +38,24 @@ from torchrl.envs._async_exchange import (
 from torchrl.envs.common import _EnvPostInit, EnvBase
 
 
+def _is_integer_id(value) -> bool:
+    return type(value) is int or (
+        isinstance(value, Integral) and not isinstance(value, bool)
+    )
+
+
+def _child_route_id(route: NonTensorData | NonTensorStack) -> int:
+    if isinstance(route, NonTensorData):
+        return route.data
+    # Nested stacks can contain different IDs even when their first group is uniform.
+    lanes = route.reshape(-1).unbind(0)
+    if lanes:
+        index = lanes[0].data
+        if all(_is_integer_id(lane.data) and lane.data == index for lane in lanes):
+            return index
+    raise ValueError("All lanes of a child must have the same integer environment ID.")
+
+
 class _ValidatedCPUAffinity(tuple):
     pass
 
@@ -575,6 +593,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         # Each worker attaches its scalar ID to the whole child batch.
         idx = [r.get(self._env_idx_key).data for r in results]
         argsort = sorted(range(len(idx)), key=idx.__getitem__)
+        idx = [idx[i] for i in argsort]
         results = [results[i] for i in argsort]
         if other_results:
             other_results = [
@@ -591,6 +610,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         raise NotImplementedError
 
     def _maybe_make_tensordict(self, tensordict, env_index, make_if_none):
+        per_env = isinstance(env_index, Integral)
         if env_index is None:
             if tensordict.batch_dims == self.batch_dims - 1:
                 # A single child result omits the pool dimension.
@@ -601,7 +621,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 env_idx = routes.data
             elif isinstance(routes, NonTensorStack):
                 # Each child's ID is broadcast over its internal batch.
-                env_idx = [route.data for route in routes.unbind(0)]
+                env_idx = [_child_route_id(route) for route in routes.unbind(0)]
             else:
                 env_idx = routes
             if isinstance(env_idx, torch.Tensor):
@@ -617,7 +637,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 env_idx = env_idx.tolist()
             if isinstance(env_idx, Integral):
                 env_idx = [env_idx]
-        elif isinstance(env_index, Integral):
+        elif per_env:
             if make_if_none and tensordict is None:
                 tensordict = TensorDict(
                     batch_size=self.batch_size[1:], device=self.device
@@ -636,20 +656,22 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 "Expected one environment ID per row of the submitted batch."
             )
         num_envs = self.num_envs
-        if any(
-            (
-                type(idx) is not int
-                and (isinstance(idx, bool) or not isinstance(idx, Integral))
-            )
-            or not 0 <= idx < num_envs
-            for idx in env_idx
-        ):
+        if any(not _is_integer_id(idx) or not 0 <= idx < num_envs for idx in env_idx):
             raise ValueError(f"Environment IDs must be integers in [0, {num_envs}).")
         if len(set(env_idx)) != len(env_idx):
             raise ValueError("Each child may appear only once in a submission.")
+        child_shape = self.batch_size[1:]
+        if tensordict.batch_size[1:] != child_shape and (
+            child_shape
+            or self.resolved_exchange == "shm"
+            or self._batch_locked_envs.intersection(env_idx)
+        ):
+            raise ValueError(
+                f"Expected child batch shape {child_shape}, got {tensordict.batch_size[1:]}."
+            )
         if self._env_idx_key in tensordict.keys():
             tensordict = tensordict.exclude(self._env_idx_key)
-        return tensordict, env_idx
+        return tensordict, env_idx, per_env
 
     @abc.abstractmethod
     def async_step_send(
@@ -950,9 +972,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     ("get_specs", [(env_index, None) for env_index in env_indices])
                 )
             self._child_specs = [None] * self.num_envs
+            self._batch_locked_envs = set()
             for worker_index, env_indices in enumerate(self._worker_env_indices):
                 for _ in env_indices:
-                    env_index, spec = _receive_batch(
+                    env_index, spec, batch_locked = _receive_batch(
                         self.output_queue[worker_index],
                         1,
                         1,
@@ -960,6 +983,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                         check_worker_errors=self._check_worker_errors,
                     )[0]
                     self._child_specs[env_index] = spec
+                    if batch_locked:
+                        self._batch_locked_envs.add(env_index)
             # Batch sizes are already available from the worker specs. Caching them
             # here avoids a later round trip over the input queues used for steps,
             # which may block behind in-flight env work.
@@ -1136,8 +1161,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     def async_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1221,7 +1247,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
@@ -1257,8 +1285,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1330,8 +1359,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1401,7 +1431,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
@@ -1654,7 +1686,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     else:
                         _, data = data[0]
                 if msg == "get_specs":
-                    output_queue.put((i, env.specs))
+                    output_queue.put((i, env.specs, env.batch_locked))
                 elif msg == "get_fake_tensordict":
                     output_queue.put((i, cls._exchange_template(env)))
                 elif msg == "init_shm":
@@ -1792,6 +1824,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         self._current_reset = 0
 
         # get specs
+        self._batch_locked_envs = {
+            i for i, env in enumerate(self.envs) if env.batch_locked
+        }
         specs = torch.stack([env.specs for env in self.envs])
         return specs["output_spec"].clone(), specs["input_spec"].clone()
 
@@ -1895,8 +1930,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     def async_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1948,7 +1984,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
@@ -1991,8 +2029,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -2047,8 +2086,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
-        _per_env = isinstance(env_index, Integral)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -2102,7 +2142,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(

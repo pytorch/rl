@@ -1005,6 +1005,9 @@ class TestAsyncEnvPool:
             # Invalid submissions must leave all workers available for the retry.
             with pytest.raises(ValueError, match="one environment ID per row"):
                 pool.async_step_send(subset[:1], env_index=[2, 0])
+            for width in (1, 2):
+                with pytest.raises(ValueError, match="child batch shape"):
+                    pool.async_step_send(subset[:, :, :width])
             for bad_ids in ([2, 2], [0, 3], [-1, 0], [0.0, 1.0]):
                 with pytest.raises(ValueError):
                     pool.async_step_send(subset, env_index=bad_ids)
@@ -1014,7 +1017,11 @@ class TestAsyncEnvPool:
             mixed["env_index"] = routes
             with pytest.raises(ValueError, match="same environment ID"):
                 pool.async_step_send(mixed)
+            mixed["env_index"] = NonTensorStack.from_list(routes.tolist())
+            with pytest.raises(ValueError, match="same integer environment ID"):
+                pool.async_step_send(mixed)
             routes[0, 1, 1] = 2
+            mixed["env_index"] = NonTensorStack.from_list(routes.tolist())
             pool.async_step_send(mixed)
             steps = pool.async_step_recv(min_get=2)
             assert (steps["next", "observation"][0] == 1).all()
