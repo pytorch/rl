@@ -286,9 +286,10 @@ commands = {
     "hil_serl_pixels_feedback": """python sota-implementations/hil_serl/train_reward_classifier.py \
   classifier.input=pixels \
   env.camera=agentview \
-  classifier.train_episodes=2 \
+  classifier.train_episodes=1 \
   classifier.held_out_episodes=1 \
-  classifier.episode_steps=20 \
+  classifier.controller_noise=0 \
+  classifier.episode_steps=40 \
   classifier.positives=4 \
   classifier.negatives=20 \
   classifier.epochs=1 \
@@ -673,6 +674,10 @@ def test_commands(algo, monkeypatch, tmp_path):
         for key in ("observation", "action", "policy_action", ("next", "observation")):
             torch.testing.assert_close(copied[key], corrected[key])
     if algo == "hil_serl_pixels_feedback":
+        report = json.loads((tmp_path / "hil_serl/classifier_0.pt.json").read_text())
+        for split in ("train", "held_out"):
+            assert report[split]["num_positives"] > 0
+            assert report[split]["num_negatives"] > 0
         summary = json.loads((tmp_path / "hil_serl/vice_raq/protocol.json").read_text())
         # Two 20-step demos supply refit labels. The online budget is 200 per 1,000 frames.
         assert summary["questions"] == 9
@@ -716,6 +721,34 @@ def _recipe_utils(name):
 @pytest.fixture
 def fql_recipe():
     return _recipe_utils("fql")
+
+
+@pytest.mark.parametrize(("positives", "negatives"), [(0, 4), (4, 0)])
+def test_hil_serl_classifier_rejects_single_class(tmp_path, positives, negatives):
+    script = (
+        Path(__file__).resolve().parents[4]
+        / "sota-implementations/hil_serl/train_reward_classifier.py"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            f"classifier.positives={positives}",
+            f"classifier.negatives={negatives}",
+            "classifier.train_episodes=1",
+            "classifier.held_out_episodes=1",
+            "classifier.controller_noise=0",
+            "classifier.episode_steps=40",
+            "classifier.epochs=1",
+            "network.device=cpu",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert f"got {positives} positives and {negatives} negatives" in result.stderr
+    assert not (tmp_path / "classifier.pt").exists()
 
 
 def test_hil_serl_recorded_transition(tmp_path):

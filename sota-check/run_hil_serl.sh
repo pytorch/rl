@@ -10,9 +10,10 @@
 current_commit=$(git rev-parse --short HEAD)
 project_name="torchrl-example-check-$current_commit"
 group_name="hil_serl"
-export PYTHONPATH=$(dirname $(dirname $PWD))
+repo_root=$(git rev-parse --show-toplevel) || exit 1
+export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
 export MUJOCO_GL=disabled OMP_NUM_THREADS=1
-recipe="$PYTHONPATH/sota-implementations/hil_serl"
+recipe="$repo_root/sota-implementations/hil_serl"
 classifier="classifier_${SLURM_JOB_ID}.pt"
 python "$recipe/train_reward_classifier.py" classifier.out="$classifier" && \
 python "$recipe/hil_serl.py" reward.classifier_path="$classifier" \
@@ -29,3 +30,4 @@ if [ $exit_status -eq 0 ]; then
 else
   echo "${group_name}_${SLURM_JOB_ID}=error" >> report.log
 fi
+exit "$exit_status"

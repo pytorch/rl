@@ -228,6 +228,14 @@ def main(cfg: DictConfig):
         extra["steps_to_success"] = torch.zeros(len(extra), dtype=torch.long)
         train = torch.cat([train, extra])
 
+    num_positives = int(train["label"].sum())
+    num_negatives = len(train) - num_positives
+    if not num_positives or not num_negatives:
+        raise ValueError(
+            "Classifier training requires both successes and failures, "
+            f"got {num_positives} positives and {num_negatives} negatives."
+        )
+
     device = (
         torch.device(cfg.network.device)
         if cfg.network.device
@@ -239,8 +247,8 @@ def main(cfg: DictConfig):
         classifier = SuccessClassifier(train["observation"].shape[-1])
     classifier = classifier.to(device)
     optimizer = torch.optim.Adam(classifier.parameters(), lr=ccfg.lr)
-    positive_weight = (~train["label"]).sum() / train["label"].sum().clamp_min(1)
-    loss_fn = nn.BCEWithLogitsLoss(pos_weight=positive_weight.to(device))
+    positive_weight = torch.tensor(num_negatives / num_positives, device=device)
+    loss_fn = nn.BCEWithLogitsLoss(pos_weight=positive_weight)
     for _ in range(ccfg.epochs):
         for batch in train[torch.randperm(len(train), generator=generator)].split(64):
             if ccfg.input == "pixels":
