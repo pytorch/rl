@@ -2805,10 +2805,12 @@ document.write(`
         <li><a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#id0">(torchrl.envs.ThreadingAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool.async_reset_recv">[1]</a>
 </li>
       </ul></li>
-      <li><a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool.async_reset_send">async_reset_send() (torchrl.envs.ProcessorAsyncEnvPool method)</a>
+      <li><a href="reference/generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool.async_reset_send">async_reset_send() (torchrl.envs.AsyncEnvPool method)</a>
 
       <ul>
-        <li><a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool.async_reset_send">(torchrl.envs.ThreadingAsyncEnvPool method)</a>
+        <li><a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#id1">(torchrl.envs.ProcessorAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool.async_reset_send">[1]</a>
+</li>
+        <li><a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#id1">(torchrl.envs.ThreadingAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool.async_reset_send">[1]</a>
 </li>
       </ul></li>
       <li><a href="reference/generated/torchrl.collectors.AsyncBatchedCollector.html#torchrl.collectors.AsyncBatchedCollector.async_shutdown">async_shutdown() (torchrl.collectors.AsyncBatchedCollector method)</a>
@@ -2850,9 +2852,9 @@ document.write(`
       <li><a href="reference/generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool.async_step_recv">async_step_recv() (torchrl.envs.AsyncEnvPool method)</a>
 
       <ul>
-        <li><a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#id1">(torchrl.envs.ProcessorAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool.async_step_recv">[1]</a>
+        <li><a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#id2">(torchrl.envs.ProcessorAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool.async_step_recv">[1]</a>
 </li>
-        <li><a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#id1">(torchrl.envs.ThreadingAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool.async_step_recv">[1]</a>
+        <li><a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#id2">(torchrl.envs.ThreadingAsyncEnvPool method)</a>, <a href="reference/generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool.async_step_recv">[1]</a>
 </li>
       </ul></li>
       <li><a href="reference/generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool.async_step_send">async_step_send() (torchrl.envs.ProcessorAsyncEnvPool method)</a>
@@ -15625,12 +15627,12 @@ document.write(`
 </li>
       <li><a href="reference/generated/torchrl.trainers.algorithms.OnPolicyTrainer.html#torchrl.trainers.algorithms.OnPolicyTrainer">OnPolicyTrainer (class in torchrl.trainers.algorithms)</a>
 </li>
+  </ul></td>
+  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="reference/generated/torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig.html#torchrl.trainers.algorithms.configs.trainers.OnPolicyTrainerConfig">OnPolicyTrainerConfig (class in torchrl.trainers.algorithms.configs.trainers)</a>
 </li>
       <li><a href="reference/generated/torchrl.envs.transforms.RobotMacroAction.html#torchrl.envs.transforms.RobotMacroAction.open_gripper">open_gripper() (torchrl.envs.transforms.RobotMacroAction class method)</a>
 </li>
-  </ul></td>
-  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="reference/generated/torchrl.envs.OpenMLEnv.html#torchrl.envs.OpenMLEnv">OpenMLEnv() (in module torchrl.envs)</a>
 </li>
       <li><a href="reference/generated/torchrl.trainers.algorithms.configs.envs_libs.OpenMLEnvConfig.html#torchrl.trainers.algorithms.configs.envs_libs.OpenMLEnvConfig">OpenMLEnvConfig (class in torchrl.trainers.algorithms.configs.envs_libs)</a>
@@ -15718,19 +15720,13 @@ document.write(`
 </li>
         <li><a href="reference/generated/torchrl.objectives.ACTLoss.html#torchrl.objectives.ACTLoss.out_keys">(torchrl.objectives.ACTLoss property)</a>
 </li>
-        <li><a href="reference/generated/torchrl.objectives.BCLoss.html#torchrl.objectives.BCLoss.out_keys">(torchrl.objectives.BCLoss property)</a>
-</li>
         <li><a href="reference/generated/torchrl.objectives.ClipPPOLoss.html#torchrl.objectives.ClipPPOLoss.out_keys">(torchrl.objectives.ClipPPOLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.CQLLoss.html#torchrl.objectives.CQLLoss.out_keys">(torchrl.objectives.CQLLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.CrossQLoss.html#torchrl.objectives.CrossQLoss.out_keys">(torchrl.objectives.CrossQLoss property)</a>
 </li>
-        <li><a href="reference/generated/torchrl.objectives.DDPGLoss.html#torchrl.objectives.DDPGLoss.out_keys">(torchrl.objectives.DDPGLoss property)</a>
-</li>
         <li><a href="reference/generated/torchrl.objectives.DiffusionBCLoss.html#torchrl.objectives.DiffusionBCLoss.out_keys">(torchrl.objectives.DiffusionBCLoss property)</a>
-</li>
-        <li><a href="reference/generated/torchrl.objectives.DQNLoss.html#torchrl.objectives.DQNLoss.out_keys">(torchrl.objectives.DQNLoss property)</a>
 </li>
         <li><a href="reference/generated/torchrl.objectives.DTLoss.html#torchrl.objectives.DTLoss.out_keys">(torchrl.objectives.DTLoss property)</a>
 </li>

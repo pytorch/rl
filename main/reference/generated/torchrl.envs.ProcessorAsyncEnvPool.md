@@ -282,6 +282,21 @@ Return type:
 
 TensorDictBase
 
+async_reset_send(*tensordict: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase) | None = None*, *env_index: int | list[int] | None = None*, ***, *reset_kwargs: dict[str, Any] | None = None*, ***kwargs*) → None[[source]](../../_modules/torchrl/envs/async_envs.html#ProcessorAsyncEnvPool.async_reset_send)
+
+Dispatches reset commands to child environment workers.
+
+Parameters:
+
+- **tensordict** (*TensorDictBase**,**optional*) - tensordict containing reset data.
+- **env_index** (*int**or**list**of**int**,**optional*) - environment indices to reset.
+
+Keyword Arguments:
+
+- **reset_kwargs** (*dict**[**str**,**Any**]**,**optional*) - keyword arguments to forward
+to child environment resets.
+- ****kwargs** - additional keyword arguments to forward to child environment resets.
+
 async_step_and_maybe_reset_recv(*min_get: int = 1*, *env_index: int | None = None*, ***, *max_get: int | None = None*, *timeout: float | None = None*) → tuple[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase), [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/envs/async_envs.html#ProcessorAsyncEnvPool.async_step_and_maybe_reset_recv)
 
 Collects step-and-maybe-reset results from the pool.
@@ -2133,41 +2148,28 @@ Return type:
 
 Module
 
-reset(*tensordict: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase) | None = None*, ***kwargs*) → [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)
+reset(*tensordict: [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase) | None = None*, ***, *set_state: bool = False*, ***kwargs*) → [TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)
 
-Resets the environment.
-
-As for step and _step, only the private method `_reset` should be overwritten by EnvBase subclasses.
+Resets the asynchronous environment pool.
 
 Parameters:
 
 **tensordict** (*TensorDictBase**,**optional*) - tensordict to be used to contain the resulting new observation.
-In some cases, this input can also be used to pass argument to the reset function.
 
 Keyword Arguments:
 
 - **set_state** (*bool**,**optional*) - if `True`, the environment is reset
-*deterministically* to the state contained in `tensordict`
-(for stateless envs such as [`PendulumEnv`](torchrl.envs.PendulumEnv.html#torchrl.envs.PendulumEnv),
-the relevant state entries - e.g. `"th"`/`"thdot"` - are
-honored; for stateful envs that support it, the underlying
-set-state API is used). Passing `set_state=True` to an env that
-cannot honor a provided state raises `NotImplementedError`.
-If `False` (default), any state present in `tensordict` is ignored and a
-fresh (typically random) initial state is generated. This is a keyword
-argument, deliberately *not* a tensordict key, so it never
-stacks/pads across a rollout.
-- **kwargs** (*optional*) - other arguments to be passed to the native
-reset function.
+deterministically to the state contained in `tensordict`.
+Defaults to `False`.
+- ****kwargs** - additional keyword arguments to be forwarded to the sub-environments' reset methods.
 
 Returns:
 
-a tensordict (or the input tensordict, if any), modified in place with the resulting observations.
+a tensordict carrying the stacked observations and reset information.
 
-Note
+Return type:
 
-reset should not be overwritten by [`EnvBase`](torchrl.envs.EnvBase.html#torchrl.envs.EnvBase) subclasses. The method to
-modify is `_reset()`.
+TensorDictBase
 
 *property*reset_keys*: list[[NestedKey](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.NestedKey.html#tensordict.NestedKey)]*
 
