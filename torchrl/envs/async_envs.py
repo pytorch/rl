@@ -1202,9 +1202,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=True,
                 check_worker_errors=self._check_worker_errors,
             )
-            result = self._slot_exchange.read_one(descriptor)
-            self._release_envs((env_index,))
-            return result
+            try:
+                return self._slot_exchange.read_one(descriptor)
+            finally:
+                self._release_envs((env_index,))
         return self._recv_step_batch(min_get, max_get, timeout, slot_key=None)
 
     def _recv_step_batch(
@@ -1237,9 +1238,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             self._current_step -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func, slot_key=slot_key)
-            self._release_envs(idx)
-            return result
+            try:
+                return self._slot_exchange.read(r, self._stack_func, slot_key=slot_key)
+            finally:
+                self._release_envs(idx)
         r, idx = self._sort_results(r)
         self._release_envs(idx)
         return self._stack_queue_results(r)
@@ -1311,9 +1313,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=True,
                 check_worker_errors=self._check_worker_errors,
             )
-            result = self._slot_exchange.read_pair_one(descriptor)
-            self._release_envs((env_index,))
-            return result
+            try:
+                return self._slot_exchange.read_pair_one(descriptor)
+            finally:
+                self._release_envs((env_index,))
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_step_reset:
@@ -1331,9 +1334,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             self._current_step_reset -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read_pair(r, self._stack_func)
-            self._release_envs(idx)
-            return result
+            try:
+                return self._slot_exchange.read_pair(r, self._stack_func)
+            finally:
+                self._release_envs(idx)
         r, r_ = zip(*r)
         r, r_, idx = self._sort_results(r, r_)
         self._release_envs(idx)
@@ -1378,9 +1382,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=False,
                 check_worker_errors=self._check_worker_errors,
             )
-            result = self._slot_exchange.read_one(descriptor)
-            self._release_envs((env_index,))
-            return result
+            try:
+                return self._slot_exchange.read_one(descriptor)
+            finally:
+                self._release_envs((env_index,))
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_reset:
@@ -1398,9 +1403,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             self._current_reset -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func)
-            self._release_envs(idx)
-            return result
+            try:
+                return self._slot_exchange.read(r, self._stack_func)
+            finally:
+                self._release_envs(idx)
         r, idx = self._sort_results(r)
         self._release_envs(idx)
         return self._stack_queue_results(r)
