@@ -17,7 +17,9 @@ manual CUDA-graph capture (stable input storage).
 Only the keys the policy reads are staged and transferred: the keys are
 taken from `select_keys` when provided, from `policy.in_keys` when the
 policy exposes it (e.g. [`TensorDictModule`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule)), and
-fall back to every tensor key of the first batch otherwise.
+fall back to every tensor key of the first batch otherwise. Tensor padding
+is zero. For explicitly selected metadata, broadcast values apply to the
+whole bucket and row-specific values are padded with `None`.
 
 The helper retains reusable staging buffers but no episode-specific state,
 so it is safe to reuse across collection loops.
@@ -64,12 +66,14 @@ is always created for the async H2D transfer. Ignored when
 
 Note
 
-The returned tensordict carries the policy outputs and the non-tensor
-metadata of the input batch (e.g. `"env_index"`, which is routed
-around the staging buffers and reattached). Staged input keys are not
-echoed back: on the CUDA path they are views of a reused device
-buffer, so echoing them would hand the caller rows that a later call
-overwrites.
+The returned tensordict carries the policy outputs and the input batch's
+non-tensor metadata, including nested entries and routing keys such as
+`"env_index"`. Policy outputs take precedence over conflicting metadata
+except for the input routing ID. Nested metadata is restored where its
+batch dimensions match the output group's leading dimensions and cover
+all of its batch axes. Staged inputs are only returned when declared in
+`policy.out_keys`. Outputs that alias a reusable CUDA input buffer are
+copied so they remain valid across calls.
 
 Note
 
