@@ -11,6 +11,7 @@ import pickle
 import sys
 import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from unittest.mock import patch
 
@@ -1404,6 +1405,7 @@ class TestAsyncEnvPool:
             assert "observation" in message
             assert "fixed exchange schema" in message
             assert "action" in message
+            assert (env.reset()["observation"] == 0).all()
         finally:
             env._maybe_shutdown()
 
@@ -1482,6 +1484,105 @@ class TestAsyncEnvPool:
             )
         finally:
             env._maybe_shutdown()
+
+    @set_capture_non_tensor_stack(False)
+    def test_shared_slot_stays_reserved_until_result_is_read(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, max_steps=100)] * 2,
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            with pytest.raises(ValueError, match="only once"):
+                pool.async_reset_send(env_index=[1, 1])
+            with pytest.raises(ValueError, match="Environment IDs"):
+                pool.async_reset_send(env_index=-1)
+            batch = pool.reset()[[1]]
+            batch["action"] = torch.ones_like(batch["observation"])
+            child = batch[0]
+            pool.async_step_send(batch, env_index=[1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_step_send(child, env_index=1)
+            first = pool.async_step_recv(min_get=1)
+            assert first["next", "observation"].item() == 1
+
+            pool.async_step_and_maybe_reset_send(child, env_index=1)
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=[0, 1])
+            pool.async_reset_send(env_index=0)
+            assert pool.async_reset_recv(env_index=-2)["observation"].item() == 0
+            _, second = pool.async_step_and_maybe_reset_recv(env_index=-1)
+            assert second["observation"].item() == 2
+            pool.async_step_send(child, env_index=1)
+            assert pool.async_step_recv(env_index=-1)["next", "observation"].item() == 3
+            pool.async_reset_send(env_index=[0, 1])
+            assert pool.async_reset_recv(min_get=2)["observation"].tolist() == [
+                [0],
+                [0],
+            ]
+
+    def test_concurrent_receivers_share_one_pending_reset(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(_DelayedCountingEnv, delay=0.5)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool, ThreadPoolExecutor(2) as readers:
+            pool.async_reset_send(env_index=[0])
+            calls = [
+                readers.submit(pool.async_reset_recv, min_get=1, max_get=1, timeout=3)
+                for _ in range(2)
+            ]
+            success, failure = sorted(
+                calls, key=lambda call: call.exception() is not None
+            )
+            assert success.result()["observation"].item() == 0
+            with pytest.raises(RuntimeError, match="only 0"):
+                failure.result()
+
+    def test_partial_dispatch_preserves_only_sent_requests(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, start_val=i) for i in (1, 2)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            with patch.object(
+                pool.input_queue[1], "put", side_effect=OSError("queue closed")
+            ):
+                with pytest.raises(OSError, match="queue closed"):
+                    pool.async_reset_send(env_index=[0, 1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=0)
+            with pytest.raises(RuntimeError, match="only 1"):
+                pool.async_reset_recv(min_get=2, timeout=0)
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 1
+            pool.async_reset_send(env_index=[1])
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 2
+
+    @set_capture_non_tensor_stack(False)
+    def test_shared_slots_released_after_stacking_error(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [CountingEnv] * 2,
+                backend="multiprocessing",
+                exchange="shm",
+                stack="dense",
+            )
+        ) as pool:
+            batch = pool.reset()
+            batch["action"] = torch.ones_like(batch["observation"])
+            first, second = batch.unbind(0)
+            first["extra"] = torch.ones(1)
+            pool.async_step_send(
+                TensorDict.lazy_stack([first, second]), env_index=[0, 1]
+            )
+            with pytest.raises(RuntimeError, match="exclusive"):
+                pool.async_step_recv(min_get=2)
+            assert pool.reset()["observation"].tolist() == [[0], [0]]
 
     @set_capture_non_tensor_stack(False)
     def test_shared_memory_per_env_result_owns_storage(self, make_envs):
