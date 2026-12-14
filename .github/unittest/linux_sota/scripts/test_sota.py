@@ -751,6 +751,34 @@ def test_hil_serl_classifier_rejects_single_class(tmp_path, positives, negatives
     assert not (tmp_path / "classifier.pt").exists()
 
 
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("null", "checkpoint.resume requires checkpoint.path"),
+        ("missing", "Checkpoint does not exist: missing"),
+    ],
+)
+def test_hil_serl_resume_requires_checkpoint(tmp_path, path, error):
+    script = (
+        Path(__file__).resolve().parents[4]
+        / "sota-implementations/hil_serl/hil_serl.py"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "checkpoint.resume=true",
+            f"checkpoint.path={path}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert not (tmp_path / "missing").exists()
+
+
 def test_hil_serl_async_collector_seed():
     directory, recipe = _recipe_utils("hil_serl")
     cfg = OmegaConf.load(directory / "config.yaml")

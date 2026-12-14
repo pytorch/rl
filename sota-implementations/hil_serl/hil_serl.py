@@ -49,6 +49,13 @@ def without_oracle(batch):
 
 @hydra.main(version_base="1.3", config_path="", config_name="config")
 def main(cfg: DictConfig):
+    checkpoint_path = cfg.checkpoint.path
+    if cfg.checkpoint.resume:
+        if not checkpoint_path:
+            raise ValueError("checkpoint.resume requires checkpoint.path to be set.")
+        if not pathlib.Path(checkpoint_path).expanduser().exists():
+            raise FileNotFoundError(f"Checkpoint does not exist: {checkpoint_path}")
+
     device = (
         torch.device(cfg.network.device)
         if cfg.network.device
@@ -116,7 +123,7 @@ def main(cfg: DictConfig):
             **kwargs,
         )
 
-    checkpoint = Checkpoint() if cfg.checkpoint.path else None
+    checkpoint = Checkpoint() if checkpoint_path else None
     trainer = OfflineToOnlineTrainer(
         collector=collector,
         total_frames=cfg.collector.total_frames,
@@ -132,7 +139,7 @@ def main(cfg: DictConfig):
         log_interval=cfg.logger.log_interval,
         progress_bar=cfg.logger.progress_bar,
         checkpoint=checkpoint,
-        save_trainer_file=cfg.checkpoint.path,
+        save_trainer_file=checkpoint_path,
         save_trainer_interval=cfg.checkpoint.interval,
         log_timings=True,
         enable_logging=False,
@@ -178,14 +185,13 @@ def main(cfg: DictConfig):
 
     trainer.register_op("shutdown", final_evaluation)
 
-    if cfg.checkpoint.resume and cfg.checkpoint.path:
-        if pathlib.Path(cfg.checkpoint.path).exists():
-            trainer.load_from_file(cfg.checkpoint.path)
+    try:
+        if cfg.checkpoint.resume:
+            trainer.load_from_file(checkpoint_path)
             torchrl_logger.info(
                 f"resumed at {trainer.collected_frames} frames, "
                 f"{trainer.completed_steps} updates"
             )
-    try:
         trainer.train()
     finally:
         eval_env.close()
