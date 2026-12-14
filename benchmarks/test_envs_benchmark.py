@@ -17,6 +17,7 @@ from torchrl.data import Bounded, Composite
 from torchrl.envs import (
     AsyncEnvPool,
     ClosedLoopMultiAction,
+    FixedBatchedInference,
     LastAction,
     MultiAction,
     ParallelEnv,
@@ -596,6 +597,20 @@ def test_last_action_step(benchmark):
         return env.step(td.clone())
 
     benchmark(_step)
+
+
+def test_fixed_batched_inference_overhead(benchmark):
+    """Per-call overhead of the fixed-shape inference helper (CPU path).
+
+    A trivial policy over small observations, so the round time is dominated
+    by staging (key selection, padded copy, mask) rather than compute.
+    """
+    policy = TensorDictModule(
+        torch.nn.Linear(4, 2), in_keys=["obs"], out_keys=["action"]
+    )
+    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[64])
+    batch = TensorDict({"obs": torch.randn(48, 4)}, batch_size=[48])
+    benchmark(helper, batch)
 
 
 if __name__ == "__main__":
