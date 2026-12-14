@@ -3369,12 +3369,9 @@ if __name__ == "__main__":
 
 class TestCollectorDevices:
     @pytest.mark.gpu
-    @pytest.mark.skipif(
-        not (_has_cuda or torch.backends.mps.is_available()),
-        reason="requires CUDA or MPS",
-    )
+    @pytest.mark.skipif(not _has_cuda, reason="requires CUDA")
     def test_traj_ids_follow_default_device(self):
-        device = torch.device("cuda:0" if _has_cuda else "mps:0")
+        device = torch.device("cuda:0")
 
         def act(traj_ids, observation):
             assert traj_ids.device == device

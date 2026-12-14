@@ -756,16 +756,6 @@ _ROLLOUT_VARIANTS = ("eager", "separate", "rollout")
     [("cpu", variant) for variant in _ROLLOUT_VARIANTS]
     + [
         pytest.param(
-            "mps",
-            variant,
-            marks=pytest.mark.skipif(
-                not torch.backends.mps.is_available(), reason="requires MPS"
-            ),
-        )
-        for variant in _ROLLOUT_VARIANTS
-    ]
-    + [
-        pytest.param(
             "cuda:0",
             variant,
             marks=[
@@ -786,10 +776,7 @@ def test_compile_rollout(benchmark, device, variant):
     env = _MaskedResetCountingEnv(max_steps=limits, batch_size=[lanes], device=device)
     policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
     compiler_options = {}
-    if device == "mps":
-        # Limit fused kernel arguments on Metal, including for larger tuning runs.
-        compiler_options["max_fusion_unique_io_buffers"] = 24
-    elif device == "cuda:0":
+    if device == "cuda:0":
         compiler_options["triton.cudagraphs"] = variant == "rollout-cudagraph"
     if variant != "eager":
         benchmark.extra_info["compiler_options"] = compiler_options

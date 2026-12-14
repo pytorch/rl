@@ -185,34 +185,40 @@ Key Features
 Compiling a rollout
 -------------------
 
-Pass ``compile_rollout=True`` to a direct :class:`Collector` to compile policy
-inference, environment stepping, masked resets and trajectory assembly together.
-Use fixed environment specs and keep the policy, environment and storage on one
-device. Policy-only compilation, per-step replay writes and a configured
-``interruptor`` are incompatible with this option.
-
-To capture a whole chunk with ``fullgraph=True``, the policy, environment step
-and reset must all be traceable. The default :meth:`~torchrl.envs.EnvBase.maybe_reset`
-branches in Python on the done tensor. For example, an unmodified
-:class:`~torchrl.envs.PendulumEnv` can run with graph breaks under the default
-compiler settings. A tensor-based environment can implement a fixed-shape
-masked reset to keep that operation in the graph.
+Pass ``compile_rollout=True`` to a direct :class:`Collector` to run the policy
+and environment together in chunks of four steps per environment. The first
+chunk runs eagerly and its transitions count toward the first batch. The last
+chunk can be shorter so the batch ends at the usual boundary.
 
 .. code-block:: python
 
-    collector = Collector(env, policy, device=device, frames_per_batch=1024,
-                          compile_rollout={"chunk_size": 4, "warmup": 1})
-    batch = next(iter(collector))
+    from torchrl.collectors import Collector
+    from torchrl.envs import PendulumEnv
 
-``chunk_size`` counts steps per environment. The last chunk can be shorter.
-Larger chunks reduce dispatch overhead and can increase compilation time.
-When a replay buffer is attached, random-action warm-up uses one-step chunks
-so another writer can trigger the switch to the policy on the next step.
-With ``use_buffers=False``, the collector assembles the time dimension after
-the compiled steps, preserving policy outputs with varying keys or shapes.
-``warmup`` counts eager chunks, whose transitions are included in the batch.
-Other dictionary entries go to :func:`torch.compile`. On CUDA,
-``{"mode": "reduce-overhead"}`` requests graph replay for eligible workloads.
+    collector = Collector(
+        PendulumEnv(device="cpu"),
+        device="cpu",
+        frames_per_batch=16,
+        total_frames=16,
+        compile_rollout=True,
+    )
+    batch = next(iter(collector))
+    collector.shutdown()
+    assert batch["next", "reward"].shape == (16, 1)
+
+This example uses the default random policy. To collect with your own policy,
+pass it as the collector's second argument. Use fixed environment specs and
+place the policy, environment and storage on one CPU or CUDA device. If you
+attach a replay buffer, keep batch writes enabled (``extend_buffer=True``).
+Leave ``compile_policy``, ``cudagraph_policy`` and ``interruptor`` at their defaults.
+
+To change the defaults, pass a dictionary such as
+``compile_rollout={"chunk_size": 8, "warmup": 2}``. Here the first two chunks
+run eagerly. Other entries go to :func:`torch.compile`, including
+``mode="reduce-overhead"`` for eligible CUDA graphs. With ``fullgraph=True``,
+the reset must also be traceable. The default :meth:`~torchrl.envs.EnvBase.maybe_reset`
+branches on the done tensor, so environments such as :class:`~torchrl.envs.PendulumEnv`
+use graph breaks. A fixed-shape masked reset can keep the whole chunk in one graph.
 
 Collection hooks
 ----------------
