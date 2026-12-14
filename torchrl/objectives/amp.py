@@ -130,7 +130,7 @@ class AMPLoss(LossModule):
         )
         policy_score = self._score(tensordict.select(*keys))
         penalty = sum(
-            g.reshape(*grads.shape, -1).pow(2).sum(-1)
+            g.unsqueeze(-1).flatten(grads.ndim).pow(2).sum(-1)
             for g in grads.select(*keys).values(True, True)
         )
         return TensorDict(
