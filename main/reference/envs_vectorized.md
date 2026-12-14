@@ -446,6 +446,8 @@ threading for parallel execution of environments. This class manages a pool of e
 thread, and provides methods for asynchronous stepping and resetting of environments using a thread pool executor.
 It is automatically instantiated when "threading" is passed as a backend during the
 [`AsyncEnvPool`](generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool) instantiation.
+- [`FixedBatchedInference`](generated/torchrl.envs.FixedBatchedInference.html#torchrl.envs.FixedBatchedInference): Pads variable-size batches from an
+[`AsyncEnvPool`](generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool) to configured fixed batch sizes for policy inference.
 
 ### Example
 
@@ -480,5 +482,6 @@ It is automatically instantiated when "threading" is passed as a backend during 
 
 | [`AsyncEnvPool`](generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool)(*args, **kwargs) | A base class for asynchronous environment pools, providing a common interface for managing multiple environments concurrently. |
 | --- | --- |
+| [`FixedBatchedInference`](generated/torchrl.envs.FixedBatchedInference.html#torchrl.envs.FixedBatchedInference)(policy, device, *[, ...]) | Fixed-shape batched inference helper for [`AsyncEnvPool`](generated/torchrl.envs.AsyncEnvPool.html#torchrl.envs.AsyncEnvPool). |
 | [`ProcessorAsyncEnvPool`](generated/torchrl.envs.ProcessorAsyncEnvPool.html#torchrl.envs.ProcessorAsyncEnvPool)(*args, **kwargs) | An implementation of AsyncEnvPool using multiprocessing for parallel execution of environments. |
 | [`ThreadingAsyncEnvPool`](generated/torchrl.envs.ThreadingAsyncEnvPool.html#torchrl.envs.ThreadingAsyncEnvPool)(*args, **kwargs) | An implementation of AsyncEnvPool using threading for parallel execution of environments. |

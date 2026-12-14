@@ -211,6 +211,7 @@
 - [EnvCreator](reference/generated/torchrl.envs.EnvCreator.md)
 - [EnvMetaData](reference/generated/torchrl.envs.EnvMetaData.md)
 - [FinancialRegimeEnv](reference/generated/torchrl.envs.FinancialRegimeEnv.md)
+- [FixedBatchedInference](reference/generated/torchrl.envs.FixedBatchedInference.md)
 - [GenesisEnv](reference/generated/torchrl.envs.GenesisEnv.md)
 - [GenesisWrapper](reference/generated/torchrl.envs.GenesisWrapper.md)
 - [GymEnv](reference/generated/torchrl.envs.GymEnv.md)
