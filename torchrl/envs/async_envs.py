@@ -124,7 +124,8 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
             fixed-shape, CPU, tensor-only schemas across workers. Input
             entries outside that schema (e.g. written by transforms wrapping
             the pool or by a collector) stay in the parent process and are
-            merged back into the results, as the queue exchange does. ``"auto"``
+            merged back into the results, as the queue exchange does. Read a child's
+            pending result before sending it another request on either channel. ``"auto"``
             selects ``"shm"`` when the env schema supports it and falls back to
             ``"queue"`` otherwise (the resolution is reported by
             :attr:`resolved_exchange` and logged on fallback). Defaults to
@@ -1041,18 +1042,56 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         record_action: bool,
         keep_extra_inputs: bool,
     ) -> None:
+        # Aggregate requests already reserve their children. Shared input and
+        # result slots require the same reservation for per-env requests.
+        reserve = not per_env or self._slot_exchange is not None
+        if reserve:
+            with self._lock:
+                if self._busy.intersection(env_idx):
+                    raise RuntimeError(
+                        f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
+                    )
+                self._busy.update(env_idx)
+
         requests = [[] for _ in range(self.num_workers)]
-        for env_index, local_td in zip(env_idx, local_tds, strict=True):
-            data = self._prepare_worker_data(
-                env_index,
-                local_td,
-                record_action=record_action,
-                keep_extra_inputs=keep_extra_inputs,
-            )
-            requests[self._env_to_worker[env_index]].append((env_index, data))
-        for worker_index, worker_requests in enumerate(requests):
-            if worker_requests:
-                self.input_queue[worker_index].put((msg, worker_requests, per_env))
+        dispatched = 0
+        try:
+            for env_index, local_td in zip(env_idx, local_tds, strict=True):
+                data = self._prepare_worker_data(
+                    env_index,
+                    local_td,
+                    record_action=record_action,
+                    keep_extra_inputs=keep_extra_inputs,
+                )
+                requests[self._env_to_worker[env_index]].append((env_index, data))
+            for worker_index, worker_requests in enumerate(requests):
+                if worker_requests:
+                    self.input_queue[worker_index].put((msg, worker_requests, per_env))
+                    dispatched += len(worker_requests)
+        except BaseException:
+            if reserve:
+                # All slots are still ours if preparation failed. After a queue
+                # failure, only requests already handed to workers remain busy.
+                unsent = (
+                    env_idx
+                    if not dispatched
+                    else [idx for group in requests[worker_index:] for idx, _ in group]
+                )
+                self._release_envs(unsent)
+            raise
+        finally:
+            if not per_env and dispatched:
+                with self._lock:
+                    if msg == "step_and_maybe_reset":
+                        self._current_step_reset += dispatched
+                    elif msg in ("reset", "_reset"):
+                        self._current_reset += dispatched
+                    else:
+                        self._current_step += dispatched
+
+    def _release_envs(self, indices):
+        with self._lock:
+            self._busy.difference_update(indices)
 
     def _prepare_worker_data(
         self,
@@ -1132,13 +1171,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
         _per_env = isinstance(env_index, int)
 
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
-
         self._send_worker_batches(
             "step",
             env_idx,
@@ -1147,8 +1179,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             record_action=True,
             keep_extra_inputs=True,
         )
-        if not _per_env:
-            self._current_step = self._current_step + len(env_idx)
 
     def async_step_recv(
         self,
@@ -1172,7 +1202,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=True,
                 check_worker_errors=self._check_worker_errors,
             )
-            return self._slot_exchange.read_one(descriptor)
+            result = self._slot_exchange.read_one(descriptor)
+            self._release_envs((env_index,))
+            return result
         return self._recv_step_batch(min_get, max_get, timeout, slot_key=None)
 
     def _recv_step_batch(
@@ -1201,26 +1233,21 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             timeout,
             track_action=True,
         )
-        self._current_step = self._current_step - len(r)
+        with self._lock:
+            self._current_step -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
             result = self._slot_exchange.read(r, self._stack_func, slot_key=slot_key)
-            self._busy.difference_update(idx)
+            self._release_envs(idx)
             return result
         r, idx = self._sort_results(r)
-        self._busy.difference_update(idx)
+        self._release_envs(idx)
         return self._stack_queue_results(r)
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-
-        if self._busy.intersection(env_idx):
-            raise RuntimeError(
-                f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-            )
-        self._busy.update(env_idx)
 
         self._send_worker_batches(
             "_step",
@@ -1230,7 +1257,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             record_action=True,
             keep_extra_inputs=False,
         )
-        self._current_step = self._current_step + len(env_idx)
 
     def _async_private_step_recv(
         self,
@@ -1253,14 +1279,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
         _per_env = isinstance(env_index, int)
 
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
-        if not _per_env:
-            self._current_step_reset = self._current_step_reset + len(env_idx)
         self._send_worker_batches(
             "step_and_maybe_reset",
             env_idx,
@@ -1293,7 +1311,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=True,
                 check_worker_errors=self._check_worker_errors,
             )
-            return self._slot_exchange.read_pair_one(descriptor)
+            result = self._slot_exchange.read_pair_one(descriptor)
+            self._release_envs((env_index,))
+            return result
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_step_reset:
@@ -1307,15 +1327,16 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             timeout,
             track_action=True,
         )
-        self._current_step_reset = self._current_step_reset - len(r)
+        with self._lock:
+            self._current_step_reset -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
             result = self._slot_exchange.read_pair(r, self._stack_func)
-            self._busy.difference_update(idx)
+            self._release_envs(idx)
             return result
         r, r_ = zip(*r)
         r, r_, idx = self._sort_results(r, r_)
-        self._busy.difference_update(idx)
+        self._release_envs(idx)
         return self._stack_queue_results(r), self._stack_queue_results(r_)
 
     def async_reset_send(
@@ -1326,14 +1347,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
         _per_env = isinstance(env_index, int)
 
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
-        if not _per_env:
-            self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "reset",
             env_idx,
@@ -1365,7 +1378,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 track_action=False,
                 check_worker_errors=self._check_worker_errors,
             )
-            return self._slot_exchange.read_one(descriptor)
+            result = self._slot_exchange.read_one(descriptor)
+            self._release_envs((env_index,))
+            return result
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_reset:
@@ -1379,14 +1394,15 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             timeout,
             track_action=False,
         )
-        self._current_reset = self._current_reset - len(r)
+        with self._lock:
+            self._current_reset -= len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
             result = self._slot_exchange.read(r, self._stack_func)
-            self._busy.difference_update(idx)
+            self._release_envs(idx)
             return result
         r, idx = self._sort_results(r)
-        self._busy.difference_update(idx)
+        self._release_envs(idx)
         return self._stack_queue_results(r)
 
     def _async_private_reset_send(
@@ -1396,12 +1412,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     ) -> None:
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
 
-        if self._busy.intersection(env_idx):
-            raise RuntimeError(
-                f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-            )
-        self._busy.update(env_idx)
-        self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "_reset",
             env_idx,

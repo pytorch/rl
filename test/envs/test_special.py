@@ -1375,6 +1375,38 @@ class TestAsyncEnvPool:
             env._maybe_shutdown()
 
     @set_capture_non_tensor_stack(False)
+    def test_shared_slot_stays_reserved_until_result_is_read(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, max_steps=100)] * 2,
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            batch = pool.reset()[[1]]
+            batch["action"] = torch.ones_like(batch["observation"])
+            child = batch[0]
+            pool.async_step_send(batch, env_index=[1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_step_send(child, env_index=1)
+            first = pool.async_step_recv(min_get=1)
+            assert first["next", "observation"].item() == 1
+
+            pool.async_step_and_maybe_reset_send(child, env_index=1)
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=[0, 1])
+            # Rejecting the overlapping batch must leave child 0 available.
+            pool.async_reset_send(env_index=0)
+            assert pool.async_reset_recv(env_index=0)["observation"].item() == 0
+            _, second = pool.async_step_and_maybe_reset_recv(env_index=1)
+            assert second["observation"].item() == 2
+            pool.async_reset_send(env_index=[0, 1])
+            assert pool.async_reset_recv(min_get=2)["observation"].tolist() == [
+                [0],
+                [0],
+            ]
+
+    @set_capture_non_tensor_stack(False)
     def test_shared_memory_per_env_result_owns_storage(self, make_envs):
         env = AsyncEnvPool(make_envs, backend="multiprocessing", exchange="shm")
         try:
