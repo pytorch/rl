@@ -13,6 +13,7 @@ import traceback
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import as_completed, FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from multiprocessing import Queue
 from numbers import Integral
 from typing import Literal
@@ -394,7 +395,6 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         # Use spec shape as batch_size since it correctly includes both pool dimension
         # and child env batch dimensions (e.g., (4, 1) for 4 envs with batch_size=(1,))
         super().__init__(batch_size=input_spec.shape)
-        self._busy = set()
         self._lock = threading.Lock()
 
     @property
@@ -822,7 +822,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     communication. A worker can host multiple environments in dedicated threads.
 
     Supports per-env ``recv`` via ``env_index`` for thread-safe concurrent access
-    from multiple collector threads.
+    from multiple collector threads. Aggregate receivers on the same result
+    queue take turns. Their timeouts include time waiting for another reader.
 
     .. note:: This class and its subclasses should work when nested in with :class:`~torchrl.envs.TransformedEnv` and
         batched environments, but users won't currently be able to use the async features of the base environment when
@@ -865,9 +866,14 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self.output_queue = [
             Queue(maxsize=len(env_indices)) for env_indices in self._worker_env_indices
         ]
-        self._current_reset = 0
-        self._current_step = 0
-        self._current_step_reset = 0
+        self._busy = {}
+        self._result_queues = {
+            "reset": self.reset_queue,
+            "step": self.step_queue,
+            "step_and_maybe_reset": self.step_reset_queue,
+        }
+        self._pending = {op: set() for op in self._result_queues}
+        self._read_locks = {op: threading.Lock() for op in self._result_queues}
         self._slot_exchange = None
 
         self.threads = []
@@ -1053,19 +1059,19 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         record_action: bool,
         keep_extra_inputs: bool,
     ) -> None:
-        # Aggregate requests already reserve their children. Shared input and
-        # result slots require the same reservation for per-env requests.
         reserve = not per_env or self._slot_exchange is not None
+        unsent = set(env_idx)
+        owner = object()
         if reserve:
             with self._lock:
-                if self._busy.intersection(env_idx):
+                if not unsent.isdisjoint(self._busy):
                     raise RuntimeError(
-                        f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
+                        f"Environments are busy: {unsent.intersection(self._busy)}"
                     )
-                self._busy.update(env_idx)
+                self._busy.update(dict.fromkeys(env_idx, owner))
 
+        op = msg.lstrip("_")
         requests = [[] for _ in range(self.num_workers)]
-        dispatched = 0
         try:
             for env_index, local_td in zip(env_idx, local_tds, strict=True):
                 data = self._prepare_worker_data(
@@ -1075,34 +1081,47 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     keep_extra_inputs=keep_extra_inputs,
                 )
                 requests[self._env_to_worker[env_index]].append((env_index, data))
-            for worker_index, worker_requests in enumerate(requests):
-                if worker_requests:
-                    self.input_queue[worker_index].put((msg, worker_requests, per_env))
-                    dispatched += len(worker_requests)
+            for worker_index, group in enumerate(requests):
+                if not group:
+                    continue
+                self.input_queue[worker_index].put((msg, group, per_env))
+                unsent.difference_update(index for index, _ in group)
+                if not per_env:
+                    with self._lock:
+                        # A receiver can read and resubmit this child before put returns.
+                        self._pending[op].update(
+                            index
+                            for index, _ in group
+                            if self._busy.get(index) is owner
+                        )
         except BaseException:
             if reserve:
-                # All slots are still ours if preparation failed. After a queue
-                # failure, only requests already handed to workers remain busy.
-                unsent = (
-                    env_idx
-                    if not dispatched
-                    else [idx for group in requests[worker_index:] for idx, _ in group]
-                )
-                self._release_envs(unsent)
-            raise
-        finally:
-            if not per_env and dispatched:
                 with self._lock:
-                    if msg == "step_and_maybe_reset":
-                        self._current_step_reset += dispatched
-                    elif msg in ("reset", "_reset"):
-                        self._current_reset += dispatched
-                    else:
-                        self._current_step += dispatched
+                    for index in unsent:
+                        if self._busy.get(index) is owner:
+                            del self._busy[index]
+            raise
 
-    def _release_envs(self, indices):
+    @property
+    def _current_step(self):
         with self._lock:
-            self._busy.difference_update(indices)
+            return len(self._pending["step"])
+
+    @property
+    def _current_step_reset(self):
+        with self._lock:
+            return len(self._pending["step_and_maybe_reset"])
+
+    @contextmanager
+    def _reading_results(self, indices, op=None):
+        try:
+            yield
+        finally:
+            with self._lock:
+                for index in indices:
+                    del self._busy[index]
+                    if op is not None:
+                        self._pending[op].discard(index)
 
     def _prepare_worker_data(
         self,
@@ -1200,62 +1219,75 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> TensorDictBase:
         if env_index is not None:
-            if self._slot_exchange is None:
-                return _receive_batch(
-                    self._per_env_step_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0].clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_step_queues[env_index],
-                track_action=True,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_step_queues[env_index], track_action=True
             )
-            try:
-                return self._slot_exchange.read_one(descriptor)
-            finally:
-                self._release_envs((descriptor[0],))
-        return self._recv_step_batch(min_get, max_get, timeout, slot_key=None)
+        return self._recv_batch("step", min_get, max_get, timeout)
 
-    def _recv_step_batch(
-        self,
-        min_get: int | None,
-        max_get: int | None,
-        timeout: float | None,
-        *,
-        slot_key: NestedKey | None,
-    ) -> TensorDictBase:
-        """Receives a batch of step results from the shared step queue.
-
-        ``slot_key`` is forwarded to the shared-memory exchange reader and
-        names the sub-tensordict of the result slots the workers wrote to.
-        """
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_step:
-            raise RuntimeError(
-                f"Cannot await {min_get} step when only {self._current_step} are being stepped."
-            )
-        r = self._receive_items(
-            self.step_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=True,
+    def _recv_one(self, result_queue, *, track_action, pair=False):
+        exchange = self._slot_exchange
+        if exchange is None:
+            result = _receive_batch(
+                result_queue, 1, 1, None, check_worker_errors=self._check_worker_errors
+            )[0]
+            if pair:
+                return result[0].clone(), result[1].clone()
+            return result.clone()
+        descriptor = exchange.receive_one(
+            result_queue,
+            track_action=track_action,
+            check_worker_errors=self._check_worker_errors,
         )
-        with self._lock:
-            self._current_step -= len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            try:
-                return self._slot_exchange.read(r, self._stack_func, slot_key=slot_key)
-            finally:
-                self._release_envs(idx)
-        r, idx = self._sort_results(r)
-        self._release_envs(idx)
-        return self._stack_queue_results(r)
+        with self._reading_results((descriptor[0],)):
+            return (
+                exchange.read_pair_one(descriptor)
+                if pair
+                else exchange.read_one(descriptor)
+            )
+
+    def _recv_batch(self, op, min_get, max_get, timeout, *, slot_key=None):
+        if timeout is not None and timeout < 0:
+            raise ValueError(f"timeout must be non-negative, got {timeout}.")
+        timer = None if timeout is None else timeit("async_env_reader_deadline").start()
+        reader = self._read_locks[op]
+        if not reader.acquire(timeout=-1 if timeout is None else timeout):
+            raise TimeoutError(f"async recv timed out waiting for the {op} reader.")
+        try:
+            min_get = self.min_get if min_get is None else min_get
+            with self._lock:
+                available = len(self._pending[op])
+            if min_get > available:
+                raise RuntimeError(
+                    f"Cannot await {min_get} {op} when only {available} are pending."
+                )
+            items = self._receive_items(
+                self._result_queues[op],
+                min_get,
+                max_get,
+                None if timer is None else max(0.0, timeout - timer.elapsed()),
+                track_action=op != "reset",
+            )
+            pair = op == "step_and_maybe_reset"
+            exchange = self._slot_exchange
+            if exchange is not None:
+                indices = [item[0] for item in items]
+            else:
+                roots = (item[0] for item in items) if pair else items
+                indices = [row.get(self._env_idx_key).data for row in roots]
+            with self._reading_results(indices, op):
+                if exchange is not None:
+                    if pair:
+                        return exchange.read_pair(items, self._stack_func)
+                    return exchange.read(items, self._stack_func, slot_key=slot_key)
+                if pair:
+                    results, next_results, _ = self._sort_results(*zip(*items))
+                    return self._stack_queue_results(
+                        results
+                    ), self._stack_queue_results(next_results)
+                results, _ = self._sort_results(items)
+                return self._stack_queue_results(results)
+        finally:
+            reader.release()
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
@@ -1284,7 +1316,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         shared result slot, which is where the exchange schema stores the step
         outputs (reward included).
         """
-        return self._recv_step_batch(min_get, max_get, timeout, slot_key="next")
+        return self._recv_batch("step", min_get, max_get, timeout, slot_key="next")
 
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
@@ -1310,49 +1342,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> tuple[TensorDictBase, TensorDictBase]:
         if env_index is not None:
-            if self._slot_exchange is None:
-                result, next_result = _receive_batch(
-                    self._per_env_step_reset_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0]
-                return result.clone(), next_result.clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_step_reset_queues[env_index],
-                track_action=True,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_step_reset_queues[env_index], track_action=True, pair=True
             )
-            try:
-                return self._slot_exchange.read_pair_one(descriptor)
-            finally:
-                self._release_envs((descriptor[0],))
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_step_reset:
-            raise RuntimeError(
-                f"Cannot await {min_get} step_and_maybe_reset when only {self._current_step_reset} are being stepped."
-            )
-        r = self._receive_items(
-            self.step_reset_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=True,
-        )
-        with self._lock:
-            self._current_step_reset -= len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            try:
-                return self._slot_exchange.read_pair(r, self._stack_func)
-            finally:
-                self._release_envs(idx)
-        r, r_ = zip(*r)
-        r, r_, idx = self._sort_results(r, r_)
-        self._release_envs(idx)
-        return self._stack_queue_results(r), self._stack_queue_results(r_)
+        return self._recv_batch("step_and_maybe_reset", min_get, max_get, timeout)
 
     def async_reset_send(
         self,
@@ -1380,47 +1373,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> TensorDictBase:
         if env_index is not None:
-            if self._slot_exchange is None:
-                return _receive_batch(
-                    self._per_env_reset_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0].clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_reset_queues[env_index],
-                track_action=False,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_reset_queues[env_index], track_action=False
             )
-            try:
-                return self._slot_exchange.read_one(descriptor)
-            finally:
-                self._release_envs((descriptor[0],))
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_reset:
-            raise RuntimeError(
-                f"Cannot await {min_get} reset when only {self._current_reset} are being reset."
-            )
-        r = self._receive_items(
-            self.reset_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=False,
-        )
-        with self._lock:
-            self._current_reset -= len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            try:
-                return self._slot_exchange.read(r, self._stack_func)
-            finally:
-                self._release_envs(idx)
-        r, idx = self._sort_results(r)
-        self._release_envs(idx)
-        return self._stack_queue_results(r)
+        return self._recv_batch("reset", min_get, max_get, timeout)
 
     def _async_private_reset_send(
         self,
@@ -1809,6 +1765,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         self._per_env_reset_futures: dict[int, object] = {}
         self._current_step = 0
         self._current_step_reset = 0
+        self._busy = set()
         self._current_reset = 0
 
         # get specs

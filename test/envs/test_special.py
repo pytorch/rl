@@ -11,6 +11,7 @@ import pickle
 import sys
 import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from unittest.mock import patch
 
@@ -1295,6 +1296,7 @@ class TestAsyncEnvPool:
             assert "observation" in message
             assert "fixed exchange schema" in message
             assert "action" in message
+            assert (env.reset()["observation"] == 0).all()
         finally:
             env._maybe_shutdown()
 
@@ -1399,9 +1401,7 @@ class TestAsyncEnvPool:
             pool.async_step_and_maybe_reset_send(child, env_index=1)
             with pytest.raises(RuntimeError, match="busy"):
                 pool.async_reset_send(env_index=[0, 1])
-            # Rejecting the overlapping batch must leave child 0 available.
             pool.async_reset_send(env_index=0)
-            # Receiving through a negative queue index releases the actual child.
             assert pool.async_reset_recv(env_index=-2)["observation"].item() == 0
             _, second = pool.async_step_and_maybe_reset_recv(env_index=-1)
             assert second["observation"].item() == 2
@@ -1412,6 +1412,43 @@ class TestAsyncEnvPool:
                 [0],
                 [0],
             ]
+
+    def test_concurrent_receivers_share_one_pending_reset(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(_DelayedCountingEnv, delay=0.5)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool, ThreadPoolExecutor(2) as readers:
+            pool.async_reset_send(env_index=[0])
+            calls = [
+                readers.submit(pool.async_reset_recv, min_get=1, max_get=1, timeout=3)
+                for _ in range(2)
+            ]
+            success, failure = sorted(
+                calls, key=lambda call: call.exception() is not None
+            )
+            assert success.result()["observation"].item() == 0
+            with pytest.raises(RuntimeError, match="only 0"):
+                failure.result()
+
+    def test_partial_dispatch_preserves_only_sent_requests(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, start_val=i) for i in (1, 2)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            with patch.object(
+                pool.input_queue[1], "put", side_effect=OSError("queue closed")
+            ):
+                with pytest.raises(OSError, match="queue closed"):
+                    pool.async_reset_send(env_index=[0, 1])
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 1
+            pool.async_reset_send(env_index=[1])
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 2
 
     @set_capture_non_tensor_stack(False)
     def test_shared_slots_released_after_stacking_error(self):
