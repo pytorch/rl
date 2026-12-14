@@ -8,9 +8,8 @@ import bisect
 from collections.abc import Callable, Sequence
 
 import torch
-from tensordict import TensorDictBase
-from tensordict.tensorclass import NonTensorData, NonTensorStack
-from tensordict.utils import NestedKey
+from tensordict import is_leaf_nontensor, TensorDictBase
+from tensordict.utils import NestedKey, unravel_key
 
 
 __all__ = ["FixedBatchedInference"]
@@ -76,12 +75,11 @@ class FixedBatchedInference:
             *device* is CPU.
 
     .. note::
-        The returned tensordict carries the policy outputs and the non-tensor
-        metadata of the input batch (e.g. ``"env_index"``, which is routed
-        around the staging buffers and reattached). Staged input keys are not
-        echoed back: on the CUDA path they are views of a reused device
-        buffer, so echoing them would hand the caller rows that a later call
-        overwrites.
+        The returned tensordict carries the policy outputs and the input batch's
+        non-tensor metadata, including nested entries and routing keys such as
+        ``"env_index"``. Staged inputs are only returned when declared in
+        ``policy.out_keys``. Outputs that alias a reusable CUDA input buffer are
+        copied so they remain valid across calls.
 
     .. note::
         In the synchronous ``recv -> helper -> send`` loop the caller
@@ -151,6 +149,7 @@ class FixedBatchedInference:
         self._dirty_rows: dict[int, list[int]] = {}
         self._buf_idx: dict[int, int] = {}
         self._staging_keys: list[NestedKey] = []
+        self._exclude_keys: list[NestedKey] = []
 
         if self.device.type == "cuda":
             self._copy_stream = torch.cuda.Stream(device=self.device)
@@ -161,29 +160,26 @@ class FixedBatchedInference:
 
         self._initialized = False
 
-    @staticmethod
-    def _non_tensor_keys(batch: TensorDictBase) -> list[str]:
-        return [
-            key
-            for key in batch.keys()
-            if isinstance(batch.get(key), (NonTensorStack, NonTensorData))
-        ]
-
-    def _resolve_staging_keys(self, batch: TensorDictBase) -> list[NestedKey]:
-        if self._select_keys is not None:
-            keys = self._select_keys
-        else:
-            keys = getattr(self.policy, "in_keys", None)
-            if keys is None:
-                non_tensor_keys = self._non_tensor_keys(batch)
-                keys = [key for key in batch.keys() if key not in non_tensor_keys]
-        # Deduplicate while preserving order; the mask is staged separately.
-        return [key for key in dict.fromkeys(keys) if key != self._MASK_KEY]
-
     def _init_from_batch(self, batch: TensorDictBase) -> None:
         """Allocate staging and device buffers per bucket size from the first batch."""
-        self._staging_keys = self._resolve_staging_keys(batch)
-        tensor_template = batch.select(*self._staging_keys)[:1]
+        keys = self._select_keys
+        if keys is None:
+            keys = getattr(self.policy, "in_keys", None)
+        if keys is None:
+            keys = batch.keys(include_nested=True, leaves_only=True)
+        keys = [key for key in keys if key != self._MASK_KEY]
+        tensor_template = batch.select(*keys)[:1]
+        # A selected subtree can persist while one of its inputs disappears.
+        self._staging_keys = list(
+            tensor_template.keys(True, True, is_leaf=is_leaf_nontensor)
+        )
+        out_keys = getattr(self.policy, "out_keys", None) or ()
+        input_only = tensor_template.exclude(*out_keys)
+        self._exclude_keys = list(
+            input_only.keys(True, True, is_leaf=is_leaf_nontensor)
+        )
+        if self.add_valid_mask:
+            self._exclude_keys.append(self._MASK_KEY)
         for bucket in self.bucket_sizes:
             template = tensor_template.expand(bucket).clone()
             if self.add_valid_mask:
@@ -258,7 +254,7 @@ class FixedBatchedInference:
         if not self._initialized:
             self._init_from_batch(batch)
 
-        batch_keys = set(batch.keys(True))
+        batch_keys = set(batch.keys(True, True, is_leaf=is_leaf_nontensor))
         missing = [key for key in self._staging_keys if key not in batch_keys]
         if missing:
             raise ValueError(
@@ -303,7 +299,9 @@ class FixedBatchedInference:
 
             self._compute_stream.wait_stream(self._copy_stream)
             with torch.cuda.stream(self._compute_stream):
-                output = self.policy(device_batch)
+                # A policy may replace an input key or add outputs in place.
+                # Keep the persistent buffer's tensor bindings intact.
+                output = self.policy(device_batch.copy())
         else:
             if self.device.type == "cpu":
                 device_batch = staging.clone()
@@ -314,11 +312,11 @@ class FixedBatchedInference:
         self._buf_idx[bucket] = (buf_idx + 1) % self._num_buffers
 
         result = output[:B]
-        exclude_keys = [key for key in self._staging_keys if key in result.keys(True)]
-        if self.add_valid_mask and self._MASK_KEY in result.keys():
-            exclude_keys.append(self._MASK_KEY)
-        if exclude_keys:
-            result = result.exclude(*exclude_keys)
+        result_leaves = set(result.keys(True, True, is_leaf=is_leaf_nontensor))
+        exclude = [key for key in self._exclude_keys if key in result_leaves]
+        if exclude:
+            result = result.exclude(*exclude)
+            result_leaves.difference_update(exclude)
         if self._copy_stream is not None:
             device_storage_ptrs = {
                 value.untyped_storage().data_ptr()
@@ -344,8 +342,17 @@ class FixedBatchedInference:
             caller_stream.wait_stream(self._compute_stream)
             result.record_stream(caller_stream)
 
-        for key in self._non_tensor_keys(batch):
-            result.set(key, batch.get(key))
+        for key, value in batch.non_tensor_items(include_nested=True):
+            # Keep policy outputs when their nesting is incompatible with a
+            # metadata path. At matching leaves, restore the input routing ID.
+            if key in result.keys(True) and key not in result_leaves:
+                continue
+            if isinstance(key, tuple) and any(
+                unravel_key(key[:depth]) in result_leaves
+                for depth in range(1, len(key))
+            ):
+                continue
+            result.set(key, value)
 
         return result
 
@@ -371,4 +378,5 @@ class FixedBatchedInference:
         self._dirty_rows.clear()
         self._buf_idx.clear()
         self._staging_keys = []
+        self._exclude_keys = []
         self._initialized = False
