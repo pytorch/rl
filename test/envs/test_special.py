@@ -977,6 +977,115 @@ class TestAsyncEnvPool:
         finally:
             env._maybe_shutdown()
 
+    @pytest.mark.parametrize(
+        ("backend", "exchange"),
+        [
+            ("threading", "queue"),
+            ("multiprocessing", "queue"),
+            ("multiprocessing", "shm"),
+        ],
+    )
+    @set_capture_non_tensor_stack(False)
+    def test_route_batched_children(self, backend, exchange):
+        makers = [
+            partial(CountingEnv, batch_size=(2, 3), start_val=i, max_steps=100)
+            for i in range(3)
+        ]
+        with contextlib.closing(
+            AsyncEnvPool(makers, backend=backend, exchange=exchange)
+        ) as pool:
+            rollout = pool.rollout(3, policy=CountingEnvCountPolicy(pool.action_spec))
+            expected = torch.arange(3).view(3, 1, 1, 1) + torch.arange(1, 4)
+            assert (rollout["next", "observation"].squeeze(-1) == expected).all()
+
+            pool.async_reset_send(env_index=[0, 2])
+            subset = pool.async_reset_recv(min_get=2)[[1, 0]]
+            subset["action"] = subset["observation"] + 1
+            pool.async_step_send(subset)
+            steps = pool.async_step_recv(min_get=2)
+            assert (steps["next", "observation"][0] == 1).all()
+            assert (steps["next", "observation"][1] == 5).all()
+
+            pool.async_reset_send(env_index=np.int64(1))
+            child = pool.async_reset_recv(env_index=np.int64(1))
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            step = pool.async_step_recv()
+            assert (step["next", "observation"] == 2).all()
+
+    def test_invalid_child_routes_leave_workers_available(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, batch_size=(2,))] * 2, backend="threading"
+            )
+        ) as pool:
+            batch = pool.reset()
+            for ids in ([0], [0, 0], [0, 2], [-1, 0], [0.0, 1.0]):
+                with pytest.raises(ValueError):
+                    pool.async_reset_send(batch, env_index=ids)
+            with pytest.raises(ValueError, match="child batch shape"):
+                pool.async_reset_send(batch[:, :1], env_index=[0, 1])
+            mixed = [[0, 1], [1, 1]]
+            for routes in (torch.tensor(mixed), NonTensorStack.from_list(mixed)):
+                with pytest.raises(ValueError, match="same"):
+                    pool.async_reset_send(batch.set("env_index", routes))
+            pool.async_reset_send(batch, env_index=[0, 1])
+            assert (pool.async_reset_recv(min_get=2)["observation"] == 0).all()
+
+    @pytest.mark.parametrize(
+        ("backend", "stack"), [("threading", "dense"), ("multiprocessing", "lazy")]
+    )
+    @set_capture_non_tensor_stack(True)
+    def test_dynamic_child_round_trip(self, backend, stack):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [MockBatchedLockedEnv, MockBatchedUnLockedEnv],
+                backend=backend,
+                exchange="queue",
+                stack=stack,
+            )
+        ) as pool:
+            child = (
+                TensorDict.lazy_stack([TensorDict({}, [])])
+                if stack == "lazy"
+                else TensorDict({}, [1])
+            )
+            with pytest.raises(ValueError, match="child batch shape"):
+                pool.async_reset_send(child, env_index=0)
+            pool.async_reset_send(child, env_index=1)
+            child = pool.async_reset_recv(env_index=1)
+            child.refine_names("env_index")
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            batch = pool.async_step_recv()
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.ones(1, 1, 1)
+            )
+            batch = batch.exclude("next").rename("pool", "lane")
+            pool.async_step_send(batch)
+            batch = pool.async_step_recv()
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.full((1, 1, 1), 2.0)
+            )
+            pool.async_step_send(batch[0].exclude("next"))
+            torch.testing.assert_close(
+                pool.async_step_recv()["next", "observation"],
+                torch.full((1, 1, 1), 3.0),
+            )
+
+    @set_capture_non_tensor_stack(False)
+    def test_route_broadcast_over_empty_child_dimension(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, batch_size=(2, 0))] * 2, backend="threading"
+            )
+        ) as pool:
+            batch = pool.reset()
+            pool.async_reset_send(batch)
+            result = pool.async_reset_recv(min_get=2)
+            assert result.batch_size == (2, 2, 0)
+            assert [row.data for row in result.get("env_index").unbind(0)] == [0, 1]
+
     @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
     def test_heterogeneous_child_specs_unbatched_raises(self, backend):
         env = AsyncEnvPool(
