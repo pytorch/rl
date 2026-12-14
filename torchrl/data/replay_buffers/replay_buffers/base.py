@@ -1974,6 +1974,13 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                     "queue": queue,
                 }
 
+    def _discard_prefetched_samples(self) -> None:
+        """Drop batches sampled before stored rewards were corrected."""
+        if self._prefetch:
+            with self._futures_lock:
+                self._synchronize_futures_locked()
+                self._prefetch_queue.clear()
+
     def _clear_prefetch_queue_locked(self) -> None:
         futures = tuple(self._prefetch_queue)
         for future in futures:
