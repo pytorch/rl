@@ -1446,6 +1446,10 @@ class TestAsyncEnvPool:
             ):
                 with pytest.raises(OSError, match="queue closed"):
                     pool.async_reset_send(env_index=[0, 1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=0)
+            with pytest.raises(RuntimeError, match="only 1"):
+                pool.async_reset_recv(min_get=2, timeout=0)
             assert pool.async_reset_recv(min_get=1)["observation"].item() == 1
             pool.async_reset_send(env_index=[1])
             assert pool.async_reset_recv(min_get=1)["observation"].item() == 2
