@@ -38,6 +38,12 @@ from torchrl.envs._async_exchange import (
 from torchrl.envs.common import _EnvPostInit, EnvBase
 
 
+class _DynamicChildIndex(int):
+    """An integer route carrying the unpooled rank of a batch-unlocked child result."""
+
+    child_ndim: int
+
+
 def _is_integer_id(value) -> bool:
     return type(value) is int or (
         isinstance(value, Integral) and not isinstance(value, bool)
@@ -47,7 +53,6 @@ def _is_integer_id(value) -> bool:
 def _child_route_id(route: MetaData | NonTensorData | NonTensorStack) -> int:
     if isinstance(route, (NonTensorData, MetaData)):
         return route.data
-    # Walk the stored IDs, including scalar IDs broadcast over empty dimensions.
     indices = map(_child_route_id, route.tensordicts)
     index = next(indices, None)
     if _is_integer_id(index) and all(
@@ -137,9 +142,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         backend (Literal["threading", "multiprocessing", "asyncio"], optional):
             The backend to use for parallel execution. Defaults to `"threading"`.
         stack (Literal["dense", "maybe_dense", "lazy"], optional):
-            The method to use for stacking environment outputs. A lazy stack of
-            lazy child results names its pool dimension ``"env_index"``. Defaults
-            to `"dense"`.
+            The method to use for stacking environment outputs. Defaults to `"dense"`.
         exchange (Literal["queue", "shm", "auto"], optional): Data exchange
             used by the multiprocessing backend. ``"queue"`` supports dynamic
             data and copies received tensors out of multiprocessing shared
@@ -574,58 +577,35 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         return tensordict
 
     def _set_env_index(self, tensordict: TensorDictBase) -> None:
-        """Writes the pool-wide ``"env_index"`` entry into ``tensordict`` in place.
-
-        The entry is a :class:`~tensordict.NonTensorStack` matching the
-        ``NonTensor`` spec registered in :attr:`full_state_spec`, so that the
-        data written by :meth:`reset`, :meth:`step` and
-        :meth:`step_and_maybe_reset` all share one type and can be stacked
-        together (e.g. by a collector writing into a preallocated rollout).
-
-        The stack is built fresh on each call, so the caller owns the entry
-        and may modify it, with its items created directly on the
-        tensordict's device: moving a stack to a device while ``set``
-        validates it costs more than the step of a light environment.
-        """
+        """Broadcast each child ID across its own batch."""
         tensordict.set(
             self._env_idx_key,
             _stack_env_indices(range(tensordict.shape[0]), tensordict),
         )
 
     @classmethod
-    def _label_child_result(cls, result: TensorDictBase, index: int) -> TensorDictBase:
-        # MetaData keeps a lazy child's ID scalar across its lanes, regardless
-        # of whether TensorDict captures identical non-tensor values on stack.
+    def _label_child_result(
+        cls, result: TensorDictBase, index: int, env: EnvBase
+    ) -> TensorDictBase:
+        if not env.batch_locked and not env.batch_size:
+            index = _DynamicChildIndex(index)
+            index.child_ndim = result.batch_dims
         label = MetaData if isinstance(result, LazyStackedTensorDict) else NonTensorData
         return result.set(cls._env_idx_key, label(index, device=result.device))
 
     def _stack_queue_results(self, results) -> TensorDictBase:
         batch = self._stack_func(results)
-        if isinstance(batch, LazyStackedTensorDict) and any(
-            isinstance(row, LazyStackedTensorDict) for row in results
-        ):
-            # Lazy children keep scalar routing metadata when stacked. Name the
-            # pool axis so indexing a child removes the aggregate marker too.
-            batch.refine_names(self._env_idx_key, ...)
-        elif len(results) == 1 and not isinstance(batch, LazyStackedTensorDict):
-            # A dense stack can collapse a singleton's route into NonTensorData,
-            # losing the distinction between the pool axis and a child axis.
+        if len(results) == 1 and not isinstance(batch, LazyStackedTensorDict):
+            # A captured singleton can inherit the child's dimension names.
             index = results[0].get(self._env_idx_key).data
             batch.set(self._env_idx_key, _stack_env_indices([index], batch))
         return batch
 
     def _sort_results(self, results, *other_results):
-        # Each worker attaches its scalar ID to the whole child batch.
         idx = [r.get(self._env_idx_key).data for r in results]
-        argsort = sorted(range(len(idx)), key=idx.__getitem__)
-        idx = [idx[i] for i in argsort]
-        results = [results[i] for i in argsort]
-        if other_results:
-            other_results = [
-                [other_results[i] for i in argsort] for other_results in other_results
-            ]
-            return results, *other_results, idx
-        return results, idx
+        order = sorted(range(len(idx)), key=idx.__getitem__)
+        groups = [[group[i] for i in order] for group in (results, *other_results)]
+        return (*groups, [idx[i] for i in order])
 
     def _set_seed(self, seed: int | None) -> None:
         raise NotImplementedError
@@ -639,26 +619,16 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         if env_index is None:
             single_child = tensordict.batch_dims == self.batch_dims - 1
             if single_child:
-                # A single child result omits the pool dimension.
                 tensordict = tensordict.unsqueeze(0)
             routes = tensordict.get(self._env_idx_key)
-            if isinstance(routes, MetaData):
-                env_idx = routes.data
-                if tensordict.names[0] == self._env_idx_key:
-                    env_idx = [env_idx]
-            elif isinstance(routes, NonTensorData):
-                # A caller may also wrap a list or tensor of IDs in one entry.
+            if isinstance(routes, (MetaData, NonTensorData)):
                 env_idx = routes.data
                 if (
-                    isinstance(tensordict, LazyStackedTensorDict)
-                    and tensordict.stack_dim == 0
-                    and tensordict.shape[0] == 1
-                    and _is_integer_id(env_idx)
+                    isinstance(env_idx, _DynamicChildIndex)
+                    and tensordict.batch_dims > env_idx.child_ndim
                 ):
-                    # Looking up this lazy stack's only row collapsed its route.
-                    env_idx = [env_idx]
+                    env_idx = [int(env_idx)]
             elif isinstance(routes, NonTensorStack):
-                # Each child's ID is broadcast over its internal batch.
                 env_idx = [_child_route_id(route) for route in routes.unbind(0)]
             else:
                 env_idx = routes
@@ -674,7 +644,6 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                     env_idx = lanes[:, 0]
                 env_idx = env_idx.tolist()
             if isinstance(env_idx, Integral):
-                # A scalar ID can label an entire dynamic batch from one child.
                 if (
                     not single_child
                     and self.batch_dims == 1
@@ -1744,7 +1713,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     data = env.reset(data)
                     target = per_env_reset_queue if per_env else reset_queue
                     if shared_slots is None:
-                        cls._label_child_result(data, i)
+                        cls._label_child_result(data, i, env)
                         target.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1756,7 +1725,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                         data = shared_slots[0].select(*data, strict=True)
                     data = env._reset(data)
                     if shared_slots is None:
-                        cls._label_child_result(data, i)
+                        cls._label_child_result(data, i, env)
                         reset_queue.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1769,8 +1738,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     data, data_ = env.step_and_maybe_reset(data)
                     target = per_env_step_reset_queue if per_env else step_reset_queue
                     if shared_slots is None:
-                        cls._label_child_result(data, i)
-                        cls._label_child_result(data_, i)
+                        cls._label_child_result(data, i, env)
+                        cls._label_child_result(data_, i, env)
                         target.put((data, data_))
                     else:
                         (
@@ -1791,7 +1760,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     data = env.step(data)
                     target = per_env_step_queue if per_env else step_queue
                     if shared_slots is None:
-                        cls._label_child_result(data, i)
+                        cls._label_child_result(data, i, env)
                         target.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1803,7 +1772,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                         data = shared_slots[0].select(*data, strict=True)
                     data = env._step(data)
                     if shared_slots is None:
-                        cls._label_child_result(data, i)
+                        cls._label_child_result(data, i, env)
                         step_queue.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1891,28 +1860,30 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     @classmethod
     def _step_func(cls, env_td: tuple[EnvBase, TensorDictBase, int]):
         env, td, idx = env_td
-        return cls._label_child_result(env.step(td), idx)
+        return cls._label_child_result(env.step(td), idx, env)
 
     @classmethod
     def _private_step_func(cls, env_td: tuple[EnvBase, TensorDictBase, int]):
         env, td, idx = env_td
-        return cls._label_child_result(env._step(td), idx)
+        return cls._label_child_result(env._step(td), idx, env)
 
     @classmethod
     def _reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
         env, td, idx = env_td
-        return cls._label_child_result(env.reset(td), idx)
+        return cls._label_child_result(env.reset(td), idx, env)
 
     @classmethod
     def _private_reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
         env, td, idx = env_td
-        return cls._label_child_result(env._reset(td), idx)
+        return cls._label_child_result(env._reset(td), idx, env)
 
     @classmethod
     def _step_and_maybe_reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
         env, td, idx = env_td
         td, td_ = env.step_and_maybe_reset(td)
-        return cls._label_child_result(td, idx), cls._label_child_result(td_, idx)
+        return cls._label_child_result(td, idx, env), cls._label_child_result(
+            td_, idx, env
+        )
 
     @staticmethod
     def _receive_futures(futures, min_get, max_get, timeout):
