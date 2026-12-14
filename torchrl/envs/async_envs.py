@@ -25,7 +25,7 @@ from tensordict import (
     TensorDict,
     TensorDictBase,
 )
-from tensordict.tensorclass import NonTensorData, NonTensorStack
+from tensordict.tensorclass import MetaData, NonTensorData, NonTensorStack
 from tensordict.utils import NestedKey
 
 from torchrl._utils import _replace_last, logger as torchrl_logger, timeit
@@ -44,8 +44,8 @@ def _is_integer_id(value) -> bool:
     )
 
 
-def _child_route_id(route: NonTensorData | NonTensorStack) -> int:
-    if isinstance(route, NonTensorData):
+def _child_route_id(route: MetaData | NonTensorData | NonTensorStack) -> int:
+    if isinstance(route, (NonTensorData, MetaData)):
         return route.data
     # Walk the stored IDs, including scalar IDs broadcast over empty dimensions.
     indices = map(_child_route_id, route.tensordicts)
@@ -590,6 +590,15 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
             _stack_env_indices(range(tensordict.shape[0]), tensordict),
         )
 
+    @classmethod
+    def _per_env_result(cls, result: TensorDictBase) -> TensorDictBase:
+        if isinstance(result, LazyStackedTensorDict):
+            # A lazy child re-stacks its routing entry on lookup. MetaData keeps
+            # the ID scalar across its lanes, under either capture setting.
+            index = result.get(cls._env_idx_key).data
+            result.set(cls._env_idx_key, MetaData(index, device=result.device))
+        return result
+
     def _stack_queue_results(self, results) -> TensorDictBase:
         batch = self._stack_func(results)
         if len(results) == 1 and not isinstance(batch, LazyStackedTensorDict):
@@ -627,7 +636,9 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 # A single child result omits the pool dimension.
                 tensordict = tensordict.unsqueeze(0)
             routes = tensordict.get(self._env_idx_key)
-            if isinstance(routes, NonTensorData):
+            if isinstance(routes, MetaData):
+                env_idx = routes.data
+            elif isinstance(routes, NonTensorData):
                 # A caller may also wrap a list or tensor of IDs in one entry.
                 env_idx = routes.data
                 if (
@@ -1220,13 +1231,14 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     ) -> TensorDictBase:
         if env_index is not None:
             if self._slot_exchange is None:
-                return _receive_batch(
+                result = _receive_batch(
                     self._per_env_step_queues[env_index],
                     1,
                     1,
                     None,
                     check_worker_errors=self._check_worker_errors,
                 )[0].clone()
+                return self._per_env_result(result)
             descriptor = self._slot_exchange.receive_one(
                 self._per_env_step_queues[env_index],
                 track_action=True,
@@ -1350,7 +1362,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     None,
                     check_worker_errors=self._check_worker_errors,
                 )[0]
-                return result.clone(), next_result.clone()
+                return self._per_env_result(result.clone()), self._per_env_result(
+                    next_result.clone()
+                )
             descriptor = self._slot_exchange.receive_one(
                 self._per_env_step_reset_queues[env_index],
                 track_action=True,
@@ -1417,13 +1431,14 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     ) -> TensorDictBase:
         if env_index is not None:
             if self._slot_exchange is None:
-                return _receive_batch(
+                result = _receive_batch(
                     self._per_env_reset_queues[env_index],
                     1,
                     1,
                     None,
                     check_worker_errors=self._check_worker_errors,
                 )[0].clone()
+                return self._per_env_result(result)
             descriptor = self._slot_exchange.receive_one(
                 self._per_env_reset_queues[env_index],
                 track_action=False,
@@ -1990,7 +2005,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     ) -> TensorDictBase:
         if env_index is not None:
             future = self._per_env_step_futures.pop(env_index)
-            return future.result()
+            return self._per_env_result(future.result())
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_step:
@@ -2089,7 +2104,8 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     ) -> tuple[TensorDictBase, TensorDictBase]:
         if env_index is not None:
             future = self._per_env_step_reset_futures.pop(env_index)
-            return future.result()
+            result, next_result = future.result()
+            return self._per_env_result(result), self._per_env_result(next_result)
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_step_reset:
@@ -2146,7 +2162,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     ) -> TensorDictBase:
         if env_index is not None:
             future = self._per_env_reset_futures.pop(env_index)
-            return future.result()
+            return self._per_env_result(future.result())
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_reset:

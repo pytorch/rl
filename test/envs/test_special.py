@@ -1065,7 +1065,12 @@ class TestAsyncEnvPool:
                 [MockBatchedUnLockedEnv], backend=backend, exchange="queue", stack=stack
             )
         ) as pool:
-            pool.async_reset_send(TensorDict({}, [1]), env_index=0)
+            child = (
+                TensorDict.lazy_stack([TensorDict({}, [])])
+                if stack == "lazy"
+                else TensorDict({}, [1])
+            )
+            pool.async_reset_send(child, env_index=0)
             child = pool.async_reset_recv(env_index=0)
             child["action"] = torch.ones_like(child["observation"])
             pool.async_step_send(child)
