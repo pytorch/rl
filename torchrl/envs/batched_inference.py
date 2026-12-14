@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 
 import torch
-from tensordict import TensorDictBase
-from tensordict.tensorclass import NonTensorData, NonTensorStack
-from tensordict.utils import NestedKey
+from tensordict import is_leaf_nontensor, is_non_tensor, pad, TensorDictBase
+from tensordict.tensorclass import NonTensorStack
+from tensordict.utils import NestedKey, unravel_key
 
 
 __all__ = ["FixedBatchedInference"]
@@ -32,7 +33,9 @@ class FixedBatchedInference:
     Only the keys the policy reads are staged and transferred: the keys are
     taken from ``select_keys`` when provided, from ``policy.in_keys`` when the
     policy exposes it (e.g. :class:`~tensordict.nn.TensorDictModule`), and
-    fall back to every tensor key of the first batch otherwise.
+    fall back to every tensor key of the first batch otherwise. Tensor padding
+    is zero. For explicitly selected metadata, broadcast values apply to the
+    whole bucket and row-specific values are padded with ``None``.
 
     The helper retains reusable staging buffers but no episode-specific state,
     so it is safe to reuse across collection loops.
@@ -76,12 +79,14 @@ class FixedBatchedInference:
             *device* is CPU.
 
     .. note::
-        The returned tensordict carries the policy outputs and the non-tensor
-        metadata of the input batch (e.g. ``"env_index"``, which is routed
-        around the staging buffers and reattached). Staged input keys are not
-        echoed back: on the CUDA path they are views of a reused device
-        buffer, so echoing them would hand the caller rows that a later call
-        overwrites.
+        The returned tensordict carries the policy outputs and the input batch's
+        non-tensor metadata, including nested entries and routing keys such as
+        ``"env_index"``. Policy outputs take precedence over conflicting metadata
+        except for the input routing ID. Nested metadata is restored where its
+        batch dimensions match the output group's leading dimensions and cover
+        all of its batch axes. Staged inputs are only returned when declared in
+        ``policy.out_keys``. Outputs that alias a reusable CUDA input buffer are
+        copied so they remain valid across calls.
 
     .. note::
         In the synchronous ``recv -> helper -> send`` loop the caller
@@ -151,6 +156,8 @@ class FixedBatchedInference:
         self._dirty_rows: dict[int, list[int]] = {}
         self._buf_idx: dict[int, int] = {}
         self._staging_keys: list[NestedKey] = []
+        self._metadata_keys: list[NestedKey] = []
+        self._exclude_keys: list[NestedKey] = []
 
         if self.device.type == "cuda":
             self._copy_stream = torch.cuda.Stream(device=self.device)
@@ -161,29 +168,31 @@ class FixedBatchedInference:
 
         self._initialized = False
 
-    @staticmethod
-    def _non_tensor_keys(batch: TensorDictBase) -> list[str]:
-        return [
-            key
-            for key in batch.keys()
-            if isinstance(batch.get(key), (NonTensorStack, NonTensorData))
-        ]
-
-    def _resolve_staging_keys(self, batch: TensorDictBase) -> list[NestedKey]:
-        if self._select_keys is not None:
-            keys = self._select_keys
-        else:
-            keys = getattr(self.policy, "in_keys", None)
-            if keys is None:
-                non_tensor_keys = self._non_tensor_keys(batch)
-                keys = [key for key in batch.keys() if key not in non_tensor_keys]
-        # Deduplicate while preserving order; the mask is staged separately.
-        return [key for key in dict.fromkeys(keys) if key != self._MASK_KEY]
-
     def _init_from_batch(self, batch: TensorDictBase) -> None:
         """Allocate staging and device buffers per bucket size from the first batch."""
-        self._staging_keys = self._resolve_staging_keys(batch)
-        tensor_template = batch.select(*self._staging_keys)[:1]
+        keys = (
+            self._select_keys
+            if self._select_keys is not None
+            else getattr(self.policy, "in_keys", None)
+        )
+        if keys is None:
+            keys = batch.keys(include_nested=True, leaves_only=True)
+        if self.add_valid_mask:
+            keys = [key for key in keys if key != self._MASK_KEY]
+        selected = batch.select(*keys)
+        # Exclusive leaves of one lazy-stack member are not shared policy inputs.
+        self._staging_keys = list(selected.keys(include_nested=True, leaves_only=True))
+        self._metadata_keys = [
+            key for key, _ in selected.non_tensor_items(include_nested=True)
+        ]
+        out_keys = getattr(self.policy, "out_keys", None) or ()
+        input_only = selected.exclude(*out_keys)
+        self._exclude_keys = list(
+            input_only.keys(True, True, is_leaf=is_leaf_nontensor)
+        )
+        if self.add_valid_mask:
+            self._exclude_keys.append(self._MASK_KEY)
+        tensor_template = selected.select(*self._staging_keys)[:1]
         for bucket in self.bucket_sizes:
             template = tensor_template.expand(bucket).clone()
             if self.add_valid_mask:
@@ -234,6 +243,18 @@ class FixedBatchedInference:
             )
         return self.bucket_sizes[idx]
 
+    def _padded_metadata(self, batch: TensorDictBase, bucket: int) -> TensorDictBase:
+        metadata = batch.select(*self._metadata_keys)
+        padding = bucket - batch.size(0)
+        if not padding:
+            return metadata
+        # Scalar metadata broadcasts. Only per-row stacks need padding values.
+        padded = metadata[:1].expand(bucket).to_tensordict()
+        for key, value in metadata.non_tensor_items(include_nested=True):
+            if isinstance(value, NonTensorStack):
+                padded.set(key, pad(value, (0, padding)))
+        return padded
+
     @torch.no_grad()
     def __call__(self, batch: TensorDictBase) -> TensorDictBase:
         """Pad *batch*, copy to device asynchronously, run the policy.
@@ -258,12 +279,18 @@ class FixedBatchedInference:
         if not self._initialized:
             self._init_from_batch(batch)
 
-        batch_keys = set(batch.keys(True))
+        batch_keys = set(batch.keys(include_nested=True, leaves_only=True))
         missing = [key for key in self._staging_keys if key not in batch_keys]
+        missing.extend(
+            key
+            for key in self._metadata_keys
+            if not is_non_tensor(batch.get(key, None))
+        )
         if missing:
+            staged_keys = (*self._staging_keys, *self._metadata_keys)
             raise ValueError(
                 f"Tensor keys changed after staging initialisation: the staged "
-                f"keys {sorted(map(str, self._staging_keys))} are no longer all "
+                f"keys {sorted(map(str, staged_keys))} are no longer all "
                 f"present (missing {sorted(map(str, missing))})."
             )
 
@@ -277,7 +304,12 @@ class FixedBatchedInference:
             # buffer must have completed before the CPU overwrites it.
             copy_event.synchronize()
 
-        staging[:B].update_(batch.select(*self._staging_keys))
+        try:
+            staging[:B].update_(batch.select(*self._staging_keys))
+        except Exception:
+            # A partial copy may have written beyond the previous valid rows.
+            self._dirty_rows[bucket][buf_idx] = bucket
+            raise
 
         dirty = self._dirty_rows[bucket][buf_idx]
         if B < dirty:
@@ -302,23 +334,30 @@ class FixedBatchedInference:
             copy_event.record(self._copy_stream)
 
             self._compute_stream.wait_stream(self._copy_stream)
-            with torch.cuda.stream(self._compute_stream):
-                output = self.policy(device_batch)
+            # The policy can replace a key without rebinding persistent storage.
+            inputs = device_batch.copy()
+            policy_stream = torch.cuda.stream(self._compute_stream)
         else:
-            if self.device.type == "cpu":
-                device_batch = staging.clone()
-            else:
-                device_batch = staging.to(self.device)
-            output = self.policy(device_batch)
+            inputs = (
+                staging.clone()
+                if self.device.type == "cpu"
+                else staging.to(self.device)
+            )
+            policy_stream = nullcontext()
+
+        with policy_stream:
+            if self._metadata_keys:
+                inputs.update(self._padded_metadata(batch, bucket))
+            output = self.policy(inputs)
 
         self._buf_idx[bucket] = (buf_idx + 1) % self._num_buffers
 
         result = output[:B]
-        exclude_keys = [key for key in self._staging_keys if key in result.keys(True)]
-        if self.add_valid_mask and self._MASK_KEY in result.keys():
-            exclude_keys.append(self._MASK_KEY)
-        if exclude_keys:
-            result = result.exclude(*exclude_keys)
+        result_leaves = set(result.keys(True, True, is_leaf=is_leaf_nontensor))
+        exclude = [key for key in self._exclude_keys if key in result_leaves]
+        if exclude:
+            result = result.exclude(*exclude)
+            result_leaves.difference_update(exclude)
         if self._copy_stream is not None:
             device_storage_ptrs = {
                 value.untyped_storage().data_ptr()
@@ -344,8 +383,27 @@ class FixedBatchedInference:
             caller_stream.wait_stream(self._compute_stream)
             result.record_stream(caller_stream)
 
-        for key in self._non_tensor_keys(batch):
-            result.set(key, batch.get(key))
+        nested_metadata = []
+        for key, value in batch.non_tensor_items(include_nested=True):
+            if key != "env_index" and key in result.keys(True):
+                continue
+            if isinstance(key, str):
+                result.set(key, value)
+            else:
+                for depth in range(1, len(key)):
+                    parent = unravel_key(key[:depth])
+                    if parent in result_leaves:
+                        break
+                    target = result.get(parent, None)
+                    if target is not None:
+                        source = batch.get(parent)
+                        if source.batch_size[: target.batch_dims] != target.batch_size:
+                            break
+                else:
+                    nested_metadata.append(key)
+        if nested_metadata:
+            # Selecting subtrees preserves extra batch dimensions such as agents.
+            result.update(batch.select(*nested_metadata))
 
         return result
 
@@ -371,4 +429,6 @@ class FixedBatchedInference:
         self._dirty_rows.clear()
         self._buf_idx.clear()
         self._staging_keys = []
+        self._metadata_keys = []
+        self._exclude_keys = []
         self._initialized = False
