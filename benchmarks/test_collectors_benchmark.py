@@ -6,6 +6,7 @@ import argparse
 import functools
 import gc
 import inspect
+import os
 import time
 
 import psutil
@@ -747,39 +748,38 @@ def test_parallel_env_compact_obs(benchmark, payload_size):
         collector.shutdown()
 
 
+_ROLLOUT_VARIANTS = ("eager", "separate", "rollout")
+
+
 @pytest.mark.parametrize(
-    "device",
-    [
-        "cpu",
+    "device,variant",
+    [("cpu", variant) for variant in _ROLLOUT_VARIANTS]
+    + [
         pytest.param(
             "mps",
+            variant,
             marks=pytest.mark.skipif(
                 not torch.backends.mps.is_available(), reason="requires MPS"
             ),
-        ),
+        )
+        for variant in _ROLLOUT_VARIANTS
+    ]
+    + [
         pytest.param(
             "cuda:0",
+            variant,
             marks=[
                 pytest.mark.gpu,
                 pytest.mark.skipif(
                     not torch.cuda.is_available(), reason="requires CUDA"
                 ),
             ],
-        ),
+        )
+        for variant in (*_ROLLOUT_VARIANTS, "rollout-cudagraph")
     ],
 )
-@pytest.mark.parametrize(
-    "variant,chunk_size",
-    [("eager", None), ("separate", None)]
-    + [
-        (variant, size)
-        for variant in ("rollout", "rollout-cudagraph")
-        for size in (1, 2, 4, 8)
-    ],
-)
-def test_compile_rollout(benchmark, device, variant, chunk_size):
-    if variant == "rollout-cudagraph" and device != "cuda:0":
-        pytest.skip("CUDA graph replay requires CUDA")
+def test_compile_rollout(benchmark, device, variant):
+    """Compare four-step chunks by default. Set TORCHRL_BENCH_ROLLOUT_CHUNK_SIZE for tuning."""
     torch.compiler.reset()
     lanes, horizon = 256, 16
     limits = torch.arange(lanes, device=device).remainder(7).add(2).unsqueeze(-1)
@@ -787,7 +787,7 @@ def test_compile_rollout(benchmark, device, variant, chunk_size):
     policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
     compiler_options = {}
     if device == "mps":
-        # The eight-step graph otherwise exceeds the M1 Metal kernel buffer limit.
+        # Limit fused kernel arguments on Metal, including for larger tuning runs.
         compiler_options["max_fusion_unique_io_buffers"] = 24
     elif device == "cuda:0":
         compiler_options["triton.cudagraphs"] = variant == "rollout-cudagraph"
@@ -797,6 +797,8 @@ def test_compile_rollout(benchmark, device, variant, chunk_size):
         env.compile(fullgraph=True, options=compiler_options)
     options = False
     if variant.startswith("rollout"):
+        chunk_size = int(os.environ.get("TORCHRL_BENCH_ROLLOUT_CHUNK_SIZE", 4))
+        benchmark.extra_info["chunk_size"] = chunk_size
         options = {
             "fullgraph": True,
             "chunk_size": chunk_size,

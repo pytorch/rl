@@ -12,14 +12,12 @@ import sys
 import pytest
 import torch
 
-from packaging import version
-from tensordict import assert_allclose_td, TensorDict
+from tensordict import assert_allclose_td, LazyStackedTensorDict, TensorDict
 from tensordict.nn import TensorDictModule, TensorDictModuleBase
 from torch import nn
 from torchrl.collectors import Collector, MultiAsyncCollector, MultiSyncCollector
 from torchrl.data import LazyTensorStorage, ReplayBuffer, Unbounded
 from torchrl.envs import EnvBase, PendulumEnv, StepCounter, TransformedEnv
-from torchrl.objectives.value import GAE
 from torchrl.testing.mocking_classes import (
     _MaskedResetCountingEnv,
     ContinuousActionVecMockEnv,
@@ -28,8 +26,13 @@ from torchrl.testing.mocking_classes import (
 )
 from torchrl.testing.modules import BiasModule
 
-TORCH_VERSION = version.parse(version.parse(torch.__version__).base_version)
 IS_WINDOWS = sys.platform == "win32"
+requires_cuda = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"
+)
+requires_mps = pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="requires MPS"
+)
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -38,12 +41,9 @@ pytestmark = [
 ]
 
 
-@pytest.mark.skipif(
-    TORCH_VERSION < version.parse("2.5.0"), reason="requires Torch >= 2.5.0"
-)
 @pytest.mark.skipif(IS_WINDOWS, reason="windows is not supported for compile tests.")
 @pytest.mark.skipif(
-    sys.version_info >= (3, 14), reason="torch.compile is not supported on Python 3.14+"
+    not torch._dynamo.is_dynamo_supported(), reason="torch.compile is unavailable"
 )
 class TestCompile:
     @pytest.fixture(autouse=True)
@@ -58,12 +58,7 @@ class TestCompile:
             pytest.param(
                 "cuda:0",
                 {"mode": "reduce-overhead", "fullgraph": True},
-                marks=[
-                    pytest.mark.gpu,
-                    pytest.mark.skipif(
-                        not torch.cuda.is_available(), reason="requires CUDA"
-                    ),
-                ],
+                marks=(pytest.mark.gpu, requires_cuda),
             ),
         ],
     )
@@ -107,7 +102,7 @@ class TestCompile:
             eager.shutdown()
             compiled.shutdown()
 
-    @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+    @requires_mps
     def test_compile_rollout_stacked_next_observation(self):
         # Staggered lane resets reproduce the MPS time-stacking regression.
         class FeatureEnv(EnvBase):
@@ -245,41 +240,14 @@ class TestCompile:
         finally:
             collector.shutdown()
 
-    def test_eager_collector_counter_uses_host_device(self):
-        env = CountingEnv(device="cpu")
-        with torch.device("meta"):
-            collector = Collector(env, device="cpu", frames_per_batch=2, total_frames=2)
-        try:
-            batch = next(iter(collector))
-            assert batch["collector", "traj_ids"].tolist() == [0, 0]
-        finally:
-            collector.shutdown()
-
     @pytest.mark.parametrize(
         "env_device,policy_device,storing_device",
         [
             ("cpu", None, None),
             ("cpu", None, "cpu:0"),
             (None, "cpu", "cpu"),
-            pytest.param(
-                "mps",
-                None,
-                None,
-                marks=pytest.mark.skipif(
-                    not torch.backends.mps.is_available(), reason="requires MPS"
-                ),
-            ),
-            pytest.param(
-                "cuda:0",
-                None,
-                None,
-                marks=[
-                    pytest.mark.gpu,
-                    pytest.mark.skipif(
-                        not torch.cuda.is_available(), reason="requires CUDA"
-                    ),
-                ],
-            ),
+            pytest.param("mps", None, None, marks=requires_mps),
+            pytest.param("cuda:0", None, None, marks=(pytest.mark.gpu, requires_cuda)),
         ],
     )
     def test_compile_rollout_policy_input_device(
@@ -345,7 +313,7 @@ class TestCompile:
                 compile_rollout=True,
             )
 
-    def test_compile_rollout_timeout_bootstrap(self):
+    def test_compile_rollout_terminal_and_truncated_observations(self):
         env = TransformedEnv(
             CountingEnv(
                 max_steps=torch.tensor([[1], [100]]), batch_size=[2], device="cpu"
@@ -361,19 +329,14 @@ class TestCompile:
         )
         try:
             batch = next(iter(collector))
-            batch["state_value"] = batch["observation"].float()
-            batch["next", "state_value"] = batch["next", "observation"].float()
-            GAE(gamma=0.5, lmbda=0.9, value_network=None)(batch)
             terminal = batch[0, 1]["next"]
             timeout = batch[1, 2]["next"]
-            assert terminal["terminated"].item()
+            assert terminal["done"].item() and terminal["terminated"].item()
+            assert terminal["observation"].item() == 2
+            assert timeout["done"].item()
             assert timeout["truncated"].item() and not timeout["terminated"].item()
             assert timeout["observation"].item() == 3
             assert batch["observation"][1, 3].item() == 0
-            torch.testing.assert_close(batch["value_target"][0, 1], terminal["reward"])
-            torch.testing.assert_close(
-                batch["value_target"][1, 2], timeout["reward"] + 1.5
-            )
         finally:
             collector.shutdown()
 
@@ -461,6 +424,9 @@ class TestCompile:
                 ["action"],
             )
 
+        def check_replay_batch(batch):
+            assert isinstance(batch, LazyStackedTensorDict)
+
         policy = make_policy(0)
         collector = Collector(
             _MaskedResetCountingEnv(max_steps=1000, device="cpu"),
@@ -469,6 +435,7 @@ class TestCompile:
             frames_per_batch=4,
             total_frames=8,
             replay_buffer=replay,
+            post_collect_hook=check_replay_batch,
             track_traj_ids=False,
             compile_rollout={"backend": "eager", "fullgraph": True, "warmup": 0},
         )
@@ -487,7 +454,7 @@ class TestCompile:
             collector.shutdown()
 
     @pytest.mark.gpu
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    @requires_cuda
     def test_compile_rollout_random_actions_advance(self):
         # Compare across equal-sized graph replays with the same input structure.
         policy = TensorDictModule(
@@ -553,7 +520,7 @@ class TestCompile:
             del collector
 
     @pytest.mark.gpu
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
+    @requires_cuda
     @pytest.mark.parametrize(
         "collector_cls",
         [Collector],

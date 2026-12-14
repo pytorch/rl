@@ -191,6 +191,13 @@ Use fixed environment specs and keep the policy, environment and storage on one
 device. Policy-only compilation, per-step replay writes and a configured
 ``interruptor`` are incompatible with this option.
 
+To capture a whole chunk with ``fullgraph=True``, the policy, environment step
+and reset must all be traceable. The default :meth:`~torchrl.envs.EnvBase.maybe_reset`
+branches in Python on the done tensor. For example, an unmodified
+:class:`~torchrl.envs.PendulumEnv` can run with graph breaks under the default
+compiler settings. A tensor-based environment can implement a fixed-shape
+masked reset to keep that operation in the graph.
+
 .. code-block:: python
 
     collector = Collector(env, policy, device=device, frames_per_batch=1024,

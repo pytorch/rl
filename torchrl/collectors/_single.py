@@ -2244,7 +2244,11 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         if self._use_buffers:
             result = self._final_rollout
         else:
-            result = TensorDict.maybe_dense_stack(transitions, dim=-1)
+            if self.replay_buffer is not None and not self._ignore_rb:
+                # Batch replay writes can stack directly into the destination storage.
+                result = LazyStackedTensorDict.lazy_stack(transitions, dim=-1)
+            else:
+                result = TensorDict.maybe_dense_stack(transitions, dim=-1)
             if self.storing_device is not None and result.device != self.storing_device:
                 result = result.to(self.storing_device)
         return self._maybe_set_truncated(result.refine_names(..., "time"))

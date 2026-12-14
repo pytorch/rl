@@ -565,11 +565,11 @@ class _TrajectoryPool:
 
     def get_traj_and_increment(self, n=1, device=None):
         with self.lock:
-            v = self._traj_id.item()
-            # IDs exposed to the policy default to CPU, even when the compiled
-            # collector keeps its counter on the environment device.
-            out = torch.arange(v, v + n, device="cpu" if device is None else device)
-            self._traj_id.copy_(1 + out[-1].item())
+            start = self._traj_id.item()
+            end = start + int(n)
+            # Without a storage device, policy-visible IDs follow the default device.
+            out = torch.arange(start, end, device=device)
+            self._traj_id.fill_(end)
         return out
 
     def state_dict(self) -> dict[str, torch.Tensor]:
