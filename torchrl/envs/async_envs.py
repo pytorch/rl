@@ -14,8 +14,9 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import as_completed, FIRST_COMPLETED, ThreadPoolExecutor, wait
 from multiprocessing import Queue
+from multiprocessing.reduction import ForkingPickler
 from numbers import Integral
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from tensordict import (
@@ -32,6 +33,7 @@ from torchrl._utils import _replace_last, logger as torchrl_logger, timeit
 from torchrl.data.tensor_specs import Composite, NonTensor, TensorSpec
 from torchrl.envs._async_exchange import _receive_batch, _SharedSlotExchange
 from torchrl.envs.common import _EnvPostInit, EnvBase
+from torchrl.envs.utils import _update_during_reset
 
 
 class _ValidatedCPUAffinity(tuple):
@@ -493,7 +495,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                     batch_size=(self.num_envs,) + self.env_batch_sizes[0]
                 )
         self._set_env_index(tensordict)
-        self._async_private_reset_send(tensordict, **kwargs)
+        self._async_private_reset_send(tensordict, reset_kwargs=kwargs)
         tensordict = self._async_private_reset_recv(min_get=self.num_envs)
         return tensordict
 
@@ -558,6 +560,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         if set_state is not None:
             kwargs["set_state"] = set_state
 
+        orig_tensordict = tensordict
         if select_reset_only and tensordict is not None:
             tensordict = tensordict.select(*self.reset_keys, strict=False)
 
@@ -574,9 +577,13 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                     batch_size=(self.num_envs,) + self.env_batch_sizes[0]
                 )
         self._set_env_index(tensordict)
-        self.async_reset_send(tensordict, **kwargs)
-        tensordict = self.async_reset_recv(min_get=self.num_envs)
-        return tensordict
+        self.async_reset_send(tensordict, reset_kwargs=kwargs)
+        tensordict_reset = self.async_reset_recv(min_get=self.num_envs)
+        if select_reset_only and orig_tensordict is not None:
+            return _update_during_reset(
+                tensordict_reset, orig_tensordict, self.reset_keys
+            )
+        return tensordict_reset
 
     def _set_env_index(self, tensordict: TensorDictBase) -> None:
         """Writes the pool-wide ``"env_index"`` entry into ``tensordict`` in place.
@@ -751,6 +758,8 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
         """Dispatches reset commands to child environment workers.
@@ -760,6 +769,8 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
             env_index (int or list of int, optional): environment indices to reset.
 
         Keyword Args:
+            reset_kwargs (dict[str, Any], optional): keyword arguments to forward
+                to child environment resets.
             **kwargs: additional keyword arguments to forward to child environment resets.
         """
         raise NotImplementedError
@@ -1087,8 +1098,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         per_env: bool,
         record_action: bool,
         keep_extra_inputs: bool,
-        **kwargs,
+        reset_kwargs: dict[str, Any] | None = None,
     ) -> None:
+        if reset_kwargs:
+            ForkingPickler.dumps(reset_kwargs)
         requests = [[] for _ in range(self.num_workers)]
         for env_index, local_td in zip(env_idx, local_tds, strict=True):
             data = self._prepare_worker_data(
@@ -1097,7 +1110,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 record_action=record_action,
                 keep_extra_inputs=keep_extra_inputs,
             )
-            requests[self._env_to_worker[env_index]].append((env_index, data, kwargs))
+            request = (
+                (env_index, data, reset_kwargs) if reset_kwargs else (env_index, data)
+            )
+            requests[self._env_to_worker[env_index]].append(request)
         for worker_index, worker_requests in enumerate(requests):
             if worker_requests:
                 self.input_queue[worker_index].put((msg, worker_requests, per_env))
@@ -1370,8 +1386,11 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
         _per_env = isinstance(env_index, int)
 
@@ -1380,9 +1399,6 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 raise RuntimeError(
                     f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
                 )
-            self._busy.update(env_idx)
-        if not _per_env:
-            self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "reset",
             env_idx,
@@ -1390,8 +1406,11 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             per_env=_per_env,
             record_action=False,
             keep_extra_inputs=True,
-            **kwargs,
+            reset_kwargs=merged_kwargs,
         )
+        if not _per_env:
+            self._busy.update(env_idx)
+            self._current_reset = self._current_reset + len(env_idx)
 
     def async_reset_recv(
         self,
@@ -1443,16 +1462,17 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
                 f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
             )
-        self._busy.update(env_idx)
-        self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "_reset",
             env_idx,
@@ -1460,8 +1480,10 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             per_env=False,
             record_action=False,
             keep_extra_inputs=False,
-            **kwargs,
+            reset_kwargs=merged_kwargs,
         )
+        self._busy.update(env_idx)
+        self._current_reset = self._current_reset + len(env_idx)
 
     _async_private_reset_recv = async_reset_recv
 
@@ -2125,8 +2147,11 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
         _per_env = isinstance(env_index, int)
 
@@ -2140,7 +2165,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tds = tensordict.unbind(0)
         envs = [self.envs[idx] for idx in env_idx]
         futures = [
-            self._pool.submit(self._reset_func, (env, td, idx, kwargs))
+            self._pool.submit(self._reset_func, (env, td, idx, merged_kwargs))
             for env, td, idx in zip(envs, tds, env_idx)
         ]
         if _per_env:
@@ -2181,8 +2206,11 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
         tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
 
         if self._busy.intersection(env_idx):
@@ -2194,7 +2222,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tds = tensordict.unbind(0)
         envs = [self.envs[idx] for idx in env_idx]
         futures = [
-            self._pool.submit(self._private_reset_func, (env, td, idx, kwargs))
+            self._pool.submit(self._private_reset_func, (env, td, idx, merged_kwargs))
             for env, td, idx in zip(envs, tds, env_idx)
         ]
         self._current_reset = self._current_reset + len(futures)
