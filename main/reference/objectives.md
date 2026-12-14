@@ -85,6 +85,7 @@ total_loss = sum(v for k, v in loss_vals.items() if k.startswith("loss_"))
 - [Other Loss Modules](objectives_other.html)
 
 - [ACTLoss](generated/torchrl.objectives.ACTLoss.html)
+- [AMPLoss](generated/torchrl.objectives.AMPLoss.html)
 - [BCLoss](generated/torchrl.objectives.BCLoss.html)
 - [DiffusionBCLoss](generated/torchrl.objectives.DiffusionBCLoss.html)
 - [GAILLoss](generated/torchrl.objectives.GAILLoss.html)

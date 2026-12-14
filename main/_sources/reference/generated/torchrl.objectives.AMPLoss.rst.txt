@@ -1,0 +1,8 @@
+﻿.. currentmodule:: torchrl.objectives
+
+
+AMPLoss
+=======
+
+.. autoclass:: AMPLoss
+    :members:

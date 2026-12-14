@@ -4,6 +4,7 @@ Additional loss modules for specialized algorithms.
 
 | [`ACTLoss`](generated/torchrl.objectives.ACTLoss.html#torchrl.objectives.ACTLoss)(*args, **kwargs) | Loss module for Action Chunking with Transformers (ACT). |
 | --- | --- |
+| [`AMPLoss`](generated/torchrl.objectives.AMPLoss.html#torchrl.objectives.AMPLoss)(*args, **kwargs) | Adversarial Motion Priors discriminator loss. |
 | [`BCLoss`](generated/torchrl.objectives.BCLoss.html#torchrl.objectives.BCLoss)(*args, **kwargs) | Behavior Cloning Loss Module. |
 | [`DiffusionBCLoss`](generated/torchrl.objectives.DiffusionBCLoss.html#torchrl.objectives.DiffusionBCLoss)(*args, **kwargs) | Behavioural Cloning loss for diffusion-based policies. |
 | [`GAILLoss`](generated/torchrl.objectives.GAILLoss.html#torchrl.objectives.GAILLoss)(*args, **kwargs) | TorchRL implementation of the Generative Adversarial Imitation Learning (GAIL) loss. |
