@@ -185,10 +185,10 @@ Key Features
 Compiling a rollout
 -------------------
 
-Pass ``compile_rollout=True`` to a direct :class:`Collector` to run the policy
-and environment together in chunks of four steps per environment. The first
-chunk runs eagerly and its transitions count toward the first batch. The last
-chunk can be shorter so the batch ends at the usual boundary.
+Pass ``compile_rollout=True`` to a direct :class:`Collector` to compile the
+policy and environment step together. By default, a chunk contains up to four
+steps per environment. The collector includes the first chunk in the first
+batch and calls :func:`torch.compile` when the second chunk starts.
 
 .. code-block:: python
 
@@ -212,13 +212,17 @@ place the policy, environment and storage on one CPU or CUDA device. If you
 attach a replay buffer, keep batch writes enabled (``extend_buffer=True``).
 Leave ``compile_policy``, ``cudagraph_policy`` and ``interruptor`` at their defaults.
 
-To change the defaults, pass a dictionary such as
-``compile_rollout={"chunk_size": 8, "warmup": 2}``. Here the first two chunks
-run eagerly. Other entries go to :func:`torch.compile`, including
-``mode="reduce-overhead"`` for eligible CUDA graphs. With ``fullgraph=True``,
-the reset must also be traceable. The default :meth:`~torchrl.envs.EnvBase.maybe_reset`
-branches on the done tensor, so environments such as :class:`~torchrl.envs.PendulumEnv`
-use graph breaks. A fixed-shape masked reset can keep the whole chunk in one graph.
+``chunk_size`` sets the maximum number of steps per environment in a chunk.
+``warmup`` sets how many chunks the collector records before compilation.
+For example, ``compile_rollout={"chunk_size": 8, "warmup": 0}`` starts
+compilation on the first chunk and collects up to eight steps per environment
+at a time.
+
+Other options go to :func:`torch.compile`. On CUDA, ``mode="reduce-overhead"``
+requests CUDA graph replay for eligible workloads. The default compiler settings
+allow graph breaks, such as the branch on the done tensor in
+:meth:`~torchrl.envs.EnvBase.maybe_reset`. To use ``fullgraph=True``, the policy,
+environment step and reset must all be traceable in one graph.
 
 Collection hooks
 ----------------

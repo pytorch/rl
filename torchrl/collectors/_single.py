@@ -531,8 +531,9 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             and ``False`` otherwise.
         compile_rollout (bool or dict[str, Any], optional): Compile the direct collector's
             policy, env step, resets and trajectory assembly on CPU or CUDA. Defaults to ``False``.
-            A dict sets ``chunk_size`` (steps per env, default 4), ``warmup`` (eager chunks,
-            default 1), and keyword arguments to :func:`torch.compile`.
+            ``chunk_size`` sets the maximum number of steps per environment in a chunk
+            (default 4). ``warmup`` sets how many chunks the collector records before
+            compilation (default 1). Other dictionary entries go to :func:`torch.compile`.
         compile_policy (bool or Dict[str, Any], optional): if ``True``, the policy will be compiled
             using :func:`~torch.compile` default behaviour. If a dictionary of kwargs is passed, it
             will be used to compile the policy.
