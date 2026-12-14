@@ -453,16 +453,22 @@ def test_async_env_pool_rollout(benchmark, exchange):
 
 
 @pytest.mark.parametrize(
-    ("backend", "exchange"),
-    [("threading", "queue"), ("multiprocessing", "queue"), ("multiprocessing", "shm")],
+    ("backend", "exchange", "stack"),
+    [
+        ("threading", "queue", "dense"),
+        ("multiprocessing", "queue", "dense"),
+        ("multiprocessing", "shm", "dense"),
+        ("multiprocessing", "shm", "lazy"),
+    ],
 )
-def test_async_env_pool_batched_child_rollout(benchmark, backend, exchange):
+def test_async_env_pool_batched_child_rollout(benchmark, backend, exchange, stack):
     """Full-batch rollouts when each child runs eight simulators."""
     with set_capture_non_tensor_stack(False):
         pool = AsyncEnvPool(
             [partial(CountingEnv, batch_size=(8,), max_steps=10_000)] * 4,
             backend=backend,
             exchange=exchange,
+            stack=stack,
         )
         try:
             benchmark.pedantic(pool.rollout, args=(32,), rounds=5, warmup_rounds=1)

@@ -1642,6 +1642,25 @@ class TestAsyncEnvPool:
             env._maybe_shutdown()
 
     @set_capture_non_tensor_stack(False)
+    def test_lazy_shm_results_survive_slot_reuse(self):
+        makers = [partial(CountingEnv, start_val=i, max_steps=100) for i in range(2)]
+        with contextlib.closing(
+            AsyncEnvPool(
+                makers, backend="multiprocessing", exchange="shm", stack="lazy"
+            )
+        ) as pool:
+            reset = pool.reset()
+            reset.set("action", torch.ones_like(reset["observation"]))
+            step, next_td = pool.step_and_maybe_reset(reset)
+            next_td.set("action", torch.ones_like(next_td["observation"]))
+            pool.step_and_maybe_reset(next_td)
+
+            initial = torch.arange(2, dtype=torch.int32).unsqueeze(-1)
+            torch.testing.assert_close(reset["observation"], initial)
+            torch.testing.assert_close(step["next", "observation"], initial + 1)
+            torch.testing.assert_close(next_td["observation"], initial + 1)
+
+    @set_capture_non_tensor_stack(False)
     def test_exchange_auto_resolves_to_shm(self, make_envs):
         env = AsyncEnvPool(make_envs, backend="multiprocessing", exchange="auto")
         try:

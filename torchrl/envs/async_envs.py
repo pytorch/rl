@@ -1100,13 +1100,12 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             check_worker_errors=self._check_worker_errors,
         )
 
-    def _stack_queue_results(self, results) -> TensorDictBase:
+    def _stack_owned_results(self, results) -> TensorDictBase:
         result = self._stack_func(results)
         if isinstance(result, LazyStackedTensorDict):
-            # A lazy stack retains the individual TensorDicts reconstructed by
-            # multiprocessing.Queue, and therefore one shared-memory mapping
-            # per tensor. Clone its constituents into process-private storage;
-            # dense stacks already own their newly allocated tensor storage.
+            # A lazy stack keeps references to the transport tensors. Queue
+            # results would retain shared mappings, and shared slots would
+            # change on the next request. Dense stacks already own their data.
             result = result.clone()
         return result
 
@@ -1188,12 +1187,14 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self._current_step = self._current_step - len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func, slot_key=slot_key)
+            result = self._slot_exchange.read(
+                r, self._stack_owned_results, slot_key=slot_key
+            )
             self._busy.difference_update(idx)
             return result
         r, idx = self._sort_results(r)
         self._busy.difference_update(idx)
-        return self._stack_queue_results(r)
+        return self._stack_owned_results(r)
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
@@ -1294,13 +1295,13 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self._current_step_reset = self._current_step_reset - len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read_pair(r, self._stack_func)
+            result = self._slot_exchange.read_pair(r, self._stack_owned_results)
             self._busy.difference_update(idx)
             return result
         r, r_ = zip(*r)
         r, r_, idx = self._sort_results(r, r_)
         self._busy.difference_update(idx)
-        return self._stack_queue_results(r), self._stack_queue_results(r_)
+        return self._stack_owned_results(r), self._stack_owned_results(r_)
 
     def async_reset_send(
         self,
@@ -1366,12 +1367,12 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self._current_reset = self._current_reset - len(r)
         if self._slot_exchange is not None:
             idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func)
+            result = self._slot_exchange.read(r, self._stack_owned_results)
             self._busy.difference_update(idx)
             return result
         r, idx = self._sort_results(r)
         self._busy.difference_update(idx)
-        return self._stack_queue_results(r)
+        return self._stack_owned_results(r)
 
     def _async_private_reset_send(
         self,
