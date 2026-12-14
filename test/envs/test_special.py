@@ -1383,6 +1383,10 @@ class TestAsyncEnvPool:
                 exchange="shm",
             )
         ) as pool:
+            with pytest.raises(ValueError, match="only once"):
+                pool.async_reset_send(env_index=[1, 1])
+            with pytest.raises(ValueError, match="Environment IDs"):
+                pool.async_reset_send(env_index=-1)
             batch = pool.reset()[[1]]
             batch["action"] = torch.ones_like(batch["observation"])
             child = batch[0]
@@ -1397,9 +1401,12 @@ class TestAsyncEnvPool:
                 pool.async_reset_send(env_index=[0, 1])
             # Rejecting the overlapping batch must leave child 0 available.
             pool.async_reset_send(env_index=0)
-            assert pool.async_reset_recv(env_index=0)["observation"].item() == 0
-            _, second = pool.async_step_and_maybe_reset_recv(env_index=1)
+            # Receiving through a negative queue index releases the actual child.
+            assert pool.async_reset_recv(env_index=-2)["observation"].item() == 0
+            _, second = pool.async_step_and_maybe_reset_recv(env_index=-1)
             assert second["observation"].item() == 2
+            pool.async_step_send(child, env_index=1)
+            assert pool.async_step_recv(env_index=-1)["next", "observation"].item() == 3
             pool.async_reset_send(env_index=[0, 1])
             assert pool.async_reset_recv(min_get=2)["observation"].tolist() == [
                 [0],

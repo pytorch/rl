@@ -1205,7 +1205,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             try:
                 return self._slot_exchange.read_one(descriptor)
             finally:
-                self._release_envs((env_index,))
+                self._release_envs((descriptor[0],))
         return self._recv_step_batch(min_get, max_get, timeout, slot_key=None)
 
     def _recv_step_batch(
@@ -1316,7 +1316,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             try:
                 return self._slot_exchange.read_pair_one(descriptor)
             finally:
-                self._release_envs((env_index,))
+                self._release_envs((descriptor[0],))
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_step_reset:
@@ -1385,7 +1385,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             try:
                 return self._slot_exchange.read_one(descriptor)
             finally:
-                self._release_envs((env_index,))
+                self._release_envs((descriptor[0],))
         if min_get is None:
             min_get = self.min_get
         if min_get > self._current_reset:
