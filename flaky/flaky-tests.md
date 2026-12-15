@@ -1,11 +1,11 @@
-# Flaky Test Report - 2026-12-14
+# Flaky Test Report - 2026-12-15
 
 ## Summary
 
 - **Flaky tests**: 2
 - **Newly flaky** (last 7 days): 2
 - **Resolved**: 0
-- **Total tests analyzed**: 33310
+- **Total tests analyzed**: 33353
 - **CI runs analyzed**: 60
 
 ---
@@ -14,8 +14,8 @@
 
 | Test | Failure Rate | Failures | Flaky Score | Last Failed |
 |------|--------------|----------|-------------|-------------|
-| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` 🆕 | 14.9% (27/181) | 27 | 0.30 | 2026-12-14 |
-| `...t_fractions_change_during_prefetch_keeps_labels[ensemble]` 🆕 | 13.8% (25/181) | 25 | 0.28 | 2026-12-14 |
+| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` 🆕 | 18.2% (33/181) | 33 | 0.36 | 2026-12-14 |
+| `...t_fractions_change_during_prefetch_keeps_labels[ensemble]` 🆕 | 12.2% (22/181) | 22 | 0.24 | 2026-12-14 |
 
 
 ### Newly Flaky Tests
@@ -34,4 +34,4 @@
 
 ---
 
-*Generated at 2026-12-14T06:32:10.670719+00:00*
+*Generated at 2026-12-15T06:23:51.274057+00:00*
