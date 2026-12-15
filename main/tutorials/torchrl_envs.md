@@ -128,7 +128,7 @@ print("random action: \n", env.action_spec.rand())
 
 ```
 random action:
- tensor([-1.3729])
+ tensor([0.4063])
 ```
 
 Out of these specs, the `done_spec` deserves a special attention. In TorchRL,
@@ -391,7 +391,7 @@ plt.imshow(data.get("pixels").numpy())
 ![torchrl envs](../_images/sphx_glr_torchrl_envs_001.png)
 
 ```
-<matplotlib.image.AxesImage object at 0x7f7ceee82a50>
+<matplotlib.image.AxesImage object at 0x7fc1e9529850>
 ```
 
 Let's have a look at what the tensordict contains:
@@ -909,7 +909,7 @@ env.foo
 ```
 
 ```
-'bar_8211bd32-f7ff-11f1-8f90-f6bda0e7e9f6'
+'bar_2601d55e-f877-11f1-889d-0e3e4a9cc7c6'
 ```
 
 ```
@@ -937,7 +937,7 @@ foo_list # needs to be instantiated, for instance using list
 ```
 
 ```
-<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f7cd16200d0>
+<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7fc1e9155190>
 ```
 
 ```
@@ -945,7 +945,7 @@ list(foo_list)
 ```
 
 ```
-['bar_83c66bbe-f7ff-11f1-94eb-f6bda0e7e9f6', 'bar_83ccd602-f7ff-11f1-8118-f6bda0e7e9f6', 'bar_83c65ba6-f7ff-11f1-a8c0-f6bda0e7e9f6']
+['bar_27c186a0-f877-11f1-8585-0e3e4a9cc7c6', 'bar_27c9d242-f877-11f1-bb9f-0e3e4a9cc7c6', 'bar_27c186a0-f877-11f1-86bf-0e3e4a9cc7c6']
 ```
 
 Similarly, methods can also be accessed:
@@ -1087,8 +1087,8 @@ print("std: :", data.get("observation").std(0)) # Approx 1
 ```
 
 ```
-mean: : tensor([0.0319, 0.1145, 0.5653])
-std: : tensor([1.1248, 1.1296, 1.0464])
+mean: : tensor([-0.1963, 0.0869, 0.2147])
+std: : tensor([1.0128, 1.1838, 1.1706])
 ```
 
 In **parallel envs** things are slightly more complicated, as we need to
@@ -1140,8 +1140,8 @@ data: TensorDict(batch_size=[3,5], fields={
  observation: f32[4],
  terminated: bool[1],
  truncated: bool[1]})
-mean: : tensor([ 0.0059, -0.0835, 0.0061])
-std: : tensor([1.1716, 1.2654, 1.1680])
+mean: : tensor([-0.3127, 0.0708, 0.0719])
+std: : tensor([1.1109, 1.1803, 1.1043])
 ```
 
 The count is slightly higher than the number of steps (since we
@@ -1164,7 +1164,7 @@ del env
 update counts: tensor([18.])
 ```
 
-**Total running time of the script:** (0 minutes 26.609 seconds)
+**Total running time of the script:** (0 minutes 27.085 seconds)
 
 [`Download Jupyter notebook: torchrl_envs.ipynb`](../_downloads/3cb02b3346194d0f8cfea19dd5243c89/torchrl_envs.ipynb)
 

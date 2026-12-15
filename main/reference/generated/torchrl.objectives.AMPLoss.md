@@ -4,12 +4,19 @@
 
 Adversarial Motion Priors discriminator loss.
 
-The discriminator scores state transitions: reference transitions are
-pushed to `1` and policy transitions to `-1` with a least-squares
-objective, and the squared input-gradient norm on reference transitions is
-penalized. The policy is then trained on the bounded style reward
-\(\max(0, 1 - \frac{1}{4} (D - 1)^2)\) returned by
-`style_reward()`, usually blended with a task reward.
+The discriminator scores state transitions and the squared input-gradient
+norm on reference transitions is penalized. `variant` picks the
+discriminator objective and the style reward returned by
+`style_reward()`, which the policy is trained on, usually blended
+with a task reward:
+
+- `"least_squares"` (the paper's): reference transitions are pushed to
+`1` and policy transitions to `-1`, and the reward is
+\(\max(0, 1 - \frac{1}{4} (D - 1)^2)\).
+- `"logistic"`: a logistic loss with reference transitions labelled
+`1` and policy transitions `0`, and the reward is
+\(-\log(1 - \sigma(D))\), capped at \(-\log(10^{-4})\), as in
+the Isaac Gym and skrl AMP implementations.
 
 See [Peng et al. (2021), AMP: Adversarial Motion Priors for Stylized
 Physics-Based Character Control](https://arxiv.org/abs/2104.02180).
@@ -25,6 +32,8 @@ Keyword Arguments:
 - **gradient_penalty** ([*float*](torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float)*,**optional*) - weight \(w_{gp}\) of the
 penalty \(\frac{w_{gp}}{2} \|\nabla D\|^2\) on reference
 transitions. Defaults to `10.0`.
+- **variant** (*str**,**optional*) - `"least_squares"` or `"logistic"`.
+Defaults to `"least_squares"`.
 - **reduction** (*str**,**optional*) - `"none"`, `"mean"` or `"sum"`.
 Defaults to `"mean"`.
 
