@@ -8,6 +8,7 @@ import argparse
 import functools
 import gc
 import os
+import pickle
 import shutil
 import signal
 import subprocess
@@ -64,6 +65,7 @@ from torchrl.data.replay_buffers.storages import (
     ListStorage,
     TensorStorage,
 )
+from torchrl.data.replay_buffers.storages.base import _rand_indices_from_tensor_upper
 from torchrl.data.replay_buffers.utils import tree_iter
 from torchrl.data.replay_buffers.writers import RoundRobinWriter
 from torchrl.testing import capture_log_records, get_default_devices, make_tc
@@ -336,9 +338,6 @@ class TestStorages:
         storage = LazyTensorStorage(storage_size, compilable=True)
         sampler = RandomSampler()
 
-        # Override to avoid the `torch._dynamo.disable` wrapper
-        storage._rand_given_ndim = storage._rand_given_ndim_impl
-
         @torch.compile
         def extend_and_sample(data):
             storage.set(torch.arange(data_size) + len(storage), data)
@@ -390,6 +389,110 @@ class TestStorages:
         assert storage._mutation_revision == 3
         assert storage._last_cursor_index == 74
         torch.testing.assert_close(storage[:75], data.repeat(3, 1))
+
+    @pytest.mark.skipif(
+        sys.version_info >= (3, 14),
+        reason="torch.compile is not supported on Python 3.14+",
+    )
+    @pytest.mark.parametrize(
+        "storage_cls",
+        [LazyTensorStorage, LazyMemmapStorage],
+        ids=["tensor", "memmap"],
+    )
+    @pytest.mark.parametrize("ndim", [1, 2], ids=["1d", "2d"])
+    def test_compilable_storage_set_and_rand_zero_recompiles(
+        self, storage_cls, ndim, tmp_path
+    ):
+        torch._dynamo.reset_code_caches()
+        extra_kwargs = (
+            {"scratch_dir": tmp_path} if storage_cls is LazyMemmapStorage else {}
+        )
+
+        if ndim == 1:
+            storage = storage_cls(300, ndim=1, compilable=True, **extra_kwargs)
+            data = torch.arange(50).unsqueeze(-1)
+            storage.set(torch.arange(50), data)
+        else:
+            storage = storage_cls(100, ndim=2, compilable=True, **extra_kwargs)
+            data = torch.zeros(2, 5, 3)
+            storage.set(torch.arange(2), data)
+
+        @torch.compile(backend="eager", fullgraph=True)
+        def write_and_rand(cursor, value):
+            storage.set(cursor, value)
+            return storage._rand_given_ndim(6)
+
+        try:
+            torch._logging.set_logs(recompiles=True)
+            records = []
+            capture_log_records(records, "torch._dynamo", "recompiles")
+
+            for i in range(1, 5):
+                if ndim == 1:
+                    idx = write_and_rand(torch.arange(i * 50, (i + 1) * 50), data)
+                    assert idx.shape == (6,)
+                    assert idx.dtype == torch.long
+                    assert (idx >= 0).all() and (idx < (i + 1) * 50).all()
+                else:
+                    idx0, idx1 = write_and_rand(torch.arange(i * 2, (i + 1) * 2), data)
+                    assert idx0.shape == (6,) and idx1.shape == (6,)
+                    assert (idx0 >= 0).all() and (idx0 < (i + 1) * 2).all()
+                    assert (idx1 >= 0).all() and (idx1 < 5).all()
+        finally:
+            torch._logging.set_logs()
+
+        assert len(records) == 0
+
+    def test_rand_indices_from_tensor_upper_large_capacity(self):
+        upper = torch.tensor(2**25, dtype=torch.int64)
+        idx = _rand_indices_from_tensor_upper(upper, 10000)
+        assert idx.dtype == torch.int64
+        assert (idx >= 0).all() and (idx < upper).all()
+        large_idx = idx[idx > 2**24]
+        assert large_idx.numel() > 0
+        assert (large_idx % 2 == 1).any()
+
+    def test_list_storage_compilable_rand_given_ndim(self):
+        storage = ListStorage(10, compilable=True)
+        storage.set(0, torch.zeros(1))
+        storage.set(1, torch.ones(1))
+        idx = torch.compile(lambda: storage._rand_given_ndim(4), backend="eager")()
+        assert idx.shape == (4,)
+        assert (idx >= 0).all() and (idx < 2).all()
+
+    def test_preinitialized_tensor_storage_2d_zero_recompiles(self):
+        torch._dynamo.reset_code_caches()
+        storage = TensorStorage(torch.zeros(5, 4, 3), ndim=2, compilable=True)
+
+        @torch.compile(backend="eager", fullgraph=True)
+        def rand_2d():
+            return storage._rand_given_ndim(4)
+
+        try:
+            torch._logging.set_logs(recompiles=True)
+            records = []
+            capture_log_records(records, "torch._dynamo", "recompiles")
+            idx0, idx1 = rand_2d()
+            assert idx0.shape == (4,) and idx1.shape == (4,)
+            idx0, idx1 = rand_2d()
+            assert idx0.shape == (4,) and idx1.shape == (4,)
+        finally:
+            torch._logging.set_logs()
+
+        assert len(records) == 0
+
+    def test_unpickled_uninitialized_compilable_storage_defers_len(self):
+        storage = LazyTensorStorage(100, device="auto", compilable=True)
+        restored = pickle.loads(pickle.dumps(storage))
+        assert restored._len_value is None
+        assert len(restored) == 0
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_compilable_storage_device_auto_cuda_len_placement(self):
+        storage = LazyTensorStorage(100, device="auto", compilable=True)
+        storage.set(torch.arange(10), torch.zeros(10, 1, device="cuda"))
+        assert storage._len_value.device.type == "cuda"
 
     @pytest.mark.parametrize("storage_type", [LazyMemmapStorage, LazyTensorStorage])
     def test_set_slice_cursor(self, storage_type):
