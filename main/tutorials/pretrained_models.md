@@ -204,10 +204,10 @@ data after sampling: TensorDict(batch_size=[32], device=cpu, fields={
  r3m_vec: f32[2048],
  terminated: bool[1],
  truncated: bool[1]})
-Directory '/tmp/tmpatw6f4x9' deleted successfully.
+Directory '/tmp/tmptg5q378h' deleted successfully.
 ```
 
-**Total running time of the script:** (0 minutes 11.321 seconds)
+**Total running time of the script:** (0 minutes 9.378 seconds)
 
 [`Download Jupyter notebook: pretrained_models.ipynb`](../_downloads/3ba23a9a93590a43a3046afd5406df88/pretrained_models.ipynb)
 

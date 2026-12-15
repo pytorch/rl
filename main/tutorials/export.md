@@ -651,7 +651,7 @@ print(compiled_module(pixels=pixels))
 ```
 
 ```
-pkg_path /tmp/tmptgqr07zk/model.pt2
+pkg_path /tmp/tmp0dqltc8k/model.pt2
 tensor(1)
 ```
 
@@ -781,8 +781,8 @@ with TemporaryDirectory() as tmpdir:
 [torch.onnx] Translate the graph into ONNX... [OK]
 [torch.onnx] Optimize the ONNX graph...
 [torch.onnx] Optimize the ONNX graph... [OK]
-ONNX rollout took 5859.5452 msec (total = 5.8595 sec since last reset).
-TorchRL version took 1953.3974 msec (total = 1.9534 sec since last reset).
+ONNX rollout took 1552.6287 msec (total = 1.5526 sec since last reset).
+TorchRL version took 1787.3462 msec (total = 1.7873 sec since last reset).
 ```
 
 Note that ONNX also offers the possibility of optimizing models directly, but this is beyond the scope of this
@@ -810,7 +810,7 @@ information.
 - Experiment with deploying exported models on different devices.
 - Explore optimization techniques for ONNX models to improve performance.
 
-**Total running time of the script:** (0 minutes 30.096 seconds)
+**Total running time of the script:** (0 minutes 24.586 seconds)
 
 [`Download Jupyter notebook: export.ipynb`](../_downloads/4e8ac58ef63f1e596d49d1b7366ef9bc/export.ipynb)
 
