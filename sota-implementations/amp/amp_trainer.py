@@ -110,9 +110,12 @@ def main(cfg: DictConfig):
         test_env, actor, num_trajectories=cfg.logger.num_test_episodes
     )
 
-    def evaluate(batch: TensorDictBase) -> dict | None:
-        if trainer.collected_frames % cfg.logger.test_interval < batch.numel():
-            return evaluator.evaluate(step=trainer.collected_frames)
+    def evaluate(batch: TensorDictBase) -> None:
+        frames = trainer.collected_frames
+        if frames % cfg.logger.test_interval < batch.numel():
+            metrics = evaluator.evaluate(step=frames)
+            if logger is not None:
+                logger.log_metrics(metrics, step=frames)
 
     trainer.register_op("batch_process", amp_reward)
     trainer.register_op("process_optim_batch", add_expert)
