@@ -126,7 +126,7 @@ class TestAMP:
     @pytest.mark.parametrize(
         "variant, score, reward",
         [
-            ("least_squares", [1.0, 0.0, 3.0, -1.0], [1.0, 0.75, 0.0, 0.0]),
+            ("least_squares", [1.0, 0.0, 4.0, -1.0], [1.0, 0.75, 0.0, 0.0]),
             ("logistic", [0.0, 20.0], [math.log(2), -math.log(1e-4)]),
         ],
     )

@@ -164,22 +164,36 @@ def main(cfg: DictConfig):
             )
             data["next", "amp_obs"] = amp_norm.normalize(policy_amp)
             with timeit("style_reward"):
-                style_reward = amp_loss.style_reward(data)["style_reward"].nan_to_num()
+                style_reward = torch.zeros_like(task_reward)
+                if amp_valid.any():
+                    valid_amp = data.select(("next", "amp_obs"))[amp_valid]
+                    style_reward[amp_valid] = amp_loss.style_reward(valid_amp)[
+                        "style_reward"
+                    ]
             data["next", "reward"] = (
                 cfg.amp.task_reward_weight * task_reward
                 + cfg.amp.style_reward_weight * style_reward
             )
+            discriminator_loss = None
             with timeit("update"):
                 for _ in range(cfg.loss.ppo_epochs):
                     with torch.no_grad():
                         advantage(data)
                     data_buffer.extend(data.reshape(-1))
                     for batch in data_buffer:
-                        batch["expert", "next", "amp_obs"] = amp_norm.normalize(
-                            sample_motion(batch.numel())
-                        )
+                        losses = ppo_loss(batch)
                         amp_valid = ~batch["next", "amp_obs"].isnan().any(-1)
-                        losses = ppo_loss(batch).update(amp_loss(batch[amp_valid]))
+                        amp_batch = batch[amp_valid]
+                        n_valid = amp_batch.batch_size[0]
+                        if n_valid > 0:
+                            amp_batch["expert", "next", "amp_obs"] = amp_norm.normalize(
+                                sample_motion(n_valid)
+                            )
+                            amp_losses = amp_loss(amp_batch)
+                            losses.update(amp_losses)
+                            discriminator_loss = amp_losses[
+                                "loss_discriminator"
+                            ].detach()
                         sum(
                             v for k, v in losses.items() if k.startswith("loss_")
                         ).backward()
@@ -187,10 +201,9 @@ def main(cfg: DictConfig):
                         optim.zero_grad(set_to_none=True)
 
             done = data["next", "done"].squeeze(-1)
-            metrics = {
-                "train/style_reward": style_reward.mean(),
-                "train/loss_discriminator": losses["loss_discriminator"].detach(),
-            }
+            metrics = {"train/style_reward": style_reward.mean()}
+            if discriminator_loss is not None:
+                metrics["train/loss_discriminator"] = discriminator_loss
             if done.any():
                 metrics["train/episode_length"] = (
                     data["step_count"][done].float().mean() + 1
