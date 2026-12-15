@@ -4,6 +4,8 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 from tensordict import TensorDict
@@ -41,17 +43,28 @@ class TestAMP:
     weight = torch.tensor([[1.0, -2.0, 0.5, 3.0]])
 
     @pytest.mark.parametrize("out_features", [1, torch.Size([])])
-    def test_objective(self, out_features):
+    @pytest.mark.parametrize(
+        "variant, expected",
+        [
+            ("least_squares", (2 - 1) ** 2 + (4 + 1) ** 2),
+            ("logistic", math.log1p(math.exp(-2)) + math.log1p(math.exp(4))),
+        ],
+    )
+    def test_objective(self, out_features, variant, expected):
         loss = make_loss(
-            self.weight, out_features, gradient_penalty=4.0, reduction="none"
+            self.weight,
+            out_features,
+            gradient_penalty=4.0,
+            variant=variant,
+            reduction="none",
         )
         policy = transitions(torch.tensor([[1.0, 0.0]]), torch.tensor([[0.0, 1.0]]))
         policy["expert"] = transitions(
-            torch.tensor([[2.0, 1.0]]), torch.tensor([[0.0, 0.0]])
+            torch.tensor([[2.0, 0.0]]), torch.tensor([[0.0, 0.0]])
         )
         losses = loss(policy)
         torch.testing.assert_close(
-            losses["loss_discriminator"], torch.tensor([(0 - 1) ** 2 + (4 + 1) ** 2.0])
+            losses["loss_discriminator"], torch.tensor([float(expected)])
         )
         torch.testing.assert_close(
             losses["loss_gradient_penalty"], torch.tensor([4.0 / 2 * 14.25])
@@ -111,13 +124,20 @@ class TestAMP:
         assert reward.mean() < 0.2 < 0.8 < expert_reward.mean()
 
     @pytest.mark.parametrize(
-        "score, reward", [(1.0, 1.0), (0.0, 0.75), (3.0, 0.0), (-1.0, 0.0)]
+        "variant, score, reward",
+        [
+            ("least_squares", [1.0, 0.0, 4.0, -1.0], [1.0, 0.75, 0.0, 0.0]),
+            ("logistic", [0.0, 20.0], [math.log(2), -math.log(1e-4)]),
+        ],
     )
-    def test_style_reward(self, score, reward):
-        loss = make_loss(torch.tensor([[score, 0.0, 0.0, 0.0]]))
+    def test_style_reward(self, variant, score, reward):
+        loss = make_loss(torch.tensor([[1.0, 0.0, 0.0, 0.0]]), variant=variant)
         loss.set_keys(style_reward=("style", "reward"))
-        data = transitions(torch.tensor([[1.0, 0.0]]), torch.zeros(1, 2))
-        assert loss.style_reward(data)["style", "reward"].item() == reward
+        score = torch.tensor(score).unsqueeze(-1)
+        data = transitions(score.expand(-1, 2), torch.zeros(len(score), 2))
+        torch.testing.assert_close(
+            loss.style_reward(data)["style", "reward"], torch.tensor(reward)[:, None]
+        )
 
     def test_nested_expert_key(self):
         loss = make_loss(self.weight)

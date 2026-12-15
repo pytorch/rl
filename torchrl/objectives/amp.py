@@ -4,10 +4,12 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
 import torch
+import torch.nn.functional as F
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import dispatch, TensorDictModule
 from tensordict.utils import NestedKey, unravel_key
@@ -18,12 +20,19 @@ from torchrl.objectives.common import LossModule
 class AMPLoss(LossModule):
     r"""Adversarial Motion Priors discriminator loss.
 
-    The discriminator scores state transitions: reference transitions are
-    pushed to ``1`` and policy transitions to ``-1`` with a least-squares
-    objective, and the squared input-gradient norm on reference transitions is
-    penalized. The policy is then trained on the bounded style reward
-    :math:`\max(0, 1 - \frac{1}{4} (D - 1)^2)` returned by
-    :meth:`style_reward`, usually blended with a task reward.
+    The discriminator scores state transitions and the squared input-gradient
+    norm on reference transitions is penalized. ``variant`` picks the
+    discriminator objective and the style reward returned by
+    :meth:`style_reward`, which the policy is trained on, usually blended
+    with a task reward:
+
+    - ``"least_squares"`` (the paper's): reference transitions are pushed to
+      ``1`` and policy transitions to ``-1``, and the reward is
+      :math:`\max(0, 1 - \frac{1}{4} (D - 1)^2)`.
+    - ``"logistic"``: a logistic loss with reference transitions labelled
+      ``1`` and policy transitions ``0``, and the reward is
+      :math:`-\log(1 - \sigma(D))`, capped at :math:`-\log(10^{-4})`, as in
+      the Isaac Gym and skrl AMP implementations.
 
     See `Peng et al. (2021), AMP: Adversarial Motion Priors for Stylized
     Physics-Based Character Control <https://arxiv.org/abs/2104.02180>`_.
@@ -37,6 +46,8 @@ class AMPLoss(LossModule):
         gradient_penalty (float, optional): weight :math:`w_{gp}` of the
             penalty :math:`\frac{w_{gp}}{2} \|\nabla D\|^2` on reference
             transitions. Defaults to ``10.0``.
+        variant (str, optional): ``"least_squares"`` or ``"logistic"``.
+            Defaults to ``"least_squares"``.
         reduction (str, optional): ``"none"``, ``"mean"`` or ``"sum"``.
             Defaults to ``"mean"``.
 
@@ -96,11 +107,15 @@ class AMPLoss(LossModule):
         discriminator_network: TensorDictModule,
         *,
         gradient_penalty: float = 10.0,
+        variant: Literal["least_squares", "logistic"] = "least_squares",
         reduction: Literal["mean", "sum", "none"] | None = None,
     ) -> None:
         super().__init__()
         self.discriminator_network = discriminator_network
         self.gradient_penalty = gradient_penalty
+        if variant not in ("least_squares", "logistic"):
+            raise ValueError(f"Unknown AMPLoss variant {variant!r}.")
+        self.variant = variant
         self.reduction = "mean" if reduction is None else reduction
 
     def _forward_value_estimator_keys(self, **kwargs) -> None:
@@ -133,9 +148,15 @@ class AMPLoss(LossModule):
             g.unsqueeze(-1).flatten(grads.ndim).pow(2).sum(-1)
             for g in grads.select(*keys).values(True, True)
         )
+        if self.variant == "logistic":
+            expert_loss = F.softplus(-expert_score)
+            policy_loss = F.softplus(policy_score)
+        else:
+            expert_loss = (expert_score - 1).pow(2)
+            policy_loss = (policy_score + 1).pow(2)
         return TensorDict(
-            loss_discriminator=self._reduce_loss((expert_score - 1).pow(2), expert)
-            + self._reduce_loss((policy_score + 1).pow(2), tensordict),
+            loss_discriminator=self._reduce_loss(expert_loss, expert)
+            + self._reduce_loss(policy_loss, tensordict),
             loss_gradient_penalty=self._reduce_loss(
                 self.gradient_penalty / 2 * penalty, expert
             ),
@@ -154,7 +175,8 @@ class AMPLoss(LossModule):
             ``tensor_keys.style_reward``.
         """
         score = self._score(tensordict.select(*self.discriminator_network.in_keys))
-        return tensordict.set(
-            self.tensor_keys.style_reward,
-            (1 - (score - 1).pow(2) / 4).clamp_min(0).unsqueeze(-1),
-        )
+        if self.variant == "logistic":
+            reward = F.softplus(score).clamp_max(-math.log(1e-4))
+        else:
+            reward = (1 - (score - 1).pow(2) / 4).clamp_min(0)
+        return tensordict.set(self.tensor_keys.style_reward, reward.unsqueeze(-1))
