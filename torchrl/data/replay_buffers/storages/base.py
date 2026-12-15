@@ -16,9 +16,31 @@ from torchrl.data.replay_buffers.checkpointers import StorageCheckpointerBase
 from torchrl.data.replay_buffers.dataloader import StorageDataset
 
 try:
-    from torch.compiler import disable as compile_disable, is_compiling
+    from torch.compiler import is_compiling
 except ImportError:
-    from torch._dynamo import disable as compile_disable, is_compiling
+    from torch._dynamo import is_compiling
+
+
+def _rand_indices_from_tensor_upper(
+    upper: torch.Tensor,
+    batch_size: int,
+    *,
+    generator: torch.Generator | None = None,
+    device: torch.device | str | None = None,
+) -> torch.Tensor:
+    target_device = None if device == "auto" else device
+    upper_t = upper.to(device=target_device) if target_device is not None else upper
+    return (
+        torch.randint(
+            0,
+            2**62 - 1,
+            (batch_size,),
+            dtype=torch.int64,
+            generator=generator,
+            device=target_device,
+        )
+        % upper_t
+    )
 
 
 class Storage:
@@ -285,17 +307,25 @@ class Storage:
     def _empty(self):
         ...
 
-    # TODO: Without this disable, compiler recompiles due to changing len(self) guards.
-    @compile_disable()
     def _rand_given_ndim(self, batch_size):
         # a method to return random indices given the storage ndim
         if self.ndim == 1:
+            device = getattr(self, "device", None)
+            if is_compiling() and getattr(self, "_compilable", False):
+                length = getattr(self, "_len", None)
+                if isinstance(length, torch.Tensor):
+                    return _rand_indices_from_tensor_upper(
+                        length,
+                        batch_size,
+                        generator=self._rng,
+                        device=device,
+                    )
             return torch.randint(
                 0,
                 len(self),
                 (batch_size,),
                 generator=self._rng,
-                device=getattr(self, "device", None),
+                device=None if device == "auto" else device,
             )
         raise RuntimeError(
             f"Random number generation is not implemented for storage of type {type(self)} with ndim {self.ndim}. "
