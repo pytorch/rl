@@ -17,6 +17,7 @@ the ``pre_optim_steps`` hook when ``cfg.noisy`` is set.
 
     AdditiveGaussianModule
     ConsistentDropoutModule
+    DAggerIntervener
     EGreedyModule
     InterventionModule
     NoisyLazyLinear
