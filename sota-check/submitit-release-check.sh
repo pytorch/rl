@@ -48,6 +48,7 @@ scripts=(
     run_a2c_mujoco.sh
     run_cql_offline.sh
     run_cql_online.sh
+    run_dagger.sh
     run_ddpg.sh
     run_discrete_sac.sh
     run_dqn_atari.sh
