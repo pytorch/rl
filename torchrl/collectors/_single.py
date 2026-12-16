@@ -49,6 +49,7 @@ from torchrl.collectors.weight_update import WeightUpdaterBase
 from torchrl.data import ReplayBuffer
 from torchrl.data.utils import DEVICE_TYPING
 from torchrl.envs import EnvBase, EnvCreator, StepCounter, TransformedEnv
+from torchrl.envs.batched_envs import BatchedEnvBase
 from torchrl.envs.common import _do_nothing
 from torchrl.envs.transforms import PolicyVersion
 from torchrl.envs.utils import (
@@ -903,8 +904,6 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         create_env_kwargs: dict[str, Any] | None,
     ) -> EnvBase:
         """Initialize and configure the environment."""
-        from torchrl.envs.batched_envs import BatchedEnvBase
-
         if create_env_kwargs is None:
             create_env_kwargs = {}
 
@@ -1046,8 +1045,6 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         """Set up policy version tracking if requested."""
         self.policy_version_tracker = track_policy_version
         if isinstance(track_policy_version, bool) and track_policy_version:
-            from torchrl.envs.batched_envs import BatchedEnvBase
-
             if isinstance(self.env, BatchedEnvBase):
                 raise RuntimeError(
                     "BatchedEnvBase is not supported for policy version tracking. Please add the PolicyVersion transform to the environment manually, "
@@ -2512,8 +2509,6 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             `"env_state_dict"`.
 
         """
-        from torchrl.envs.batched_envs import BatchedEnvBase
-
         if isinstance(self.env, TransformedEnv):
             env_state_dict = self.env.transform.state_dict()
         elif isinstance(self.env, BatchedEnvBase):
@@ -2554,8 +2549,14 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         """
         strict = kwargs.get("strict", True)
         if strict or "env_state_dict" in state_dict:
-            self.env.load_state_dict(state_dict["env_state_dict"], **kwargs)
-        if strict or "policy_state_dict" in state_dict:
+            env_state = state_dict["env_state_dict"]
+            # Plain environments have no saved simulator state. Their runtime
+            # buffers belong to the fresh trajectory created on restore.
+            if env_state or isinstance(self.env, (TransformedEnv, BatchedEnvBase)):
+                self.env.load_state_dict(env_state, **kwargs)
+        if "policy_state_dict" in state_dict or (
+            strict and hasattr(self, "_policy_w_state_dict")
+        ):
             if not hasattr(self, "_policy_w_state_dict"):
                 raise ValueError(
                     "Underlying policy does not have state_dict to load policy_state_dict into."
