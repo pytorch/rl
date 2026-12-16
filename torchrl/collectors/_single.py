@@ -2276,15 +2276,21 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                     # Indexed assignment also updates non-tensor leaves on the parent.
                     self._final_rollout[..., start : start + steps] = chunk
                 else:
-                    transitions.extend(step.clone() for step in chunk)
+                    # Lazy stacking requires a common device even when only the
+                    # initial reset TensorDict has no device metadata.
+                    for step in chunk:
+                        if (
+                            self.storing_device is not None
+                            and step.device != self.storing_device
+                        ):
+                            step = step.to(self.storing_device)
+                        transitions.append(step.clone())
                 self._record_stepped_frames(steps * self.n_env)
                 start += steps
         if self._use_buffers:
             result = self._final_rollout
         else:
             result = self._stack_unbuffered_rollout(transitions, name_time=False)
-            if self.storing_device is not None and result.device != self.storing_device:
-                result = result.to(self.storing_device)
         return self._maybe_set_truncated(result.refine_names(..., "time"))
 
     @torch.no_grad()

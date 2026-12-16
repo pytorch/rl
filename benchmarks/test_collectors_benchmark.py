@@ -34,10 +34,12 @@ from torchrl.data import (
 )
 from torchrl.data.utils import CloudpickleWrapper
 from torchrl.envs import (
+    BatchSizeTransform,
     EnvBase,
     EnvCreator,
     GymEnv,
     ParallelEnv,
+    PendulumEnv,
     StepCounter,
     TransformedEnv,
 )
@@ -748,9 +750,22 @@ def test_parallel_env_compact_obs(benchmark, payload_size):
         collector.shutdown()
 
 
+class _ContinuingPendulum(TransformedEnv):
+    """Pendulum never terminates, so avoid a tensor-dependent reset branch."""
+
+    def maybe_reset(self, tensordict):
+        return tensordict
+
+
+class _PendulumActor(MLP):
+    def forward(self, th, thdot):
+        return super().forward(torch.stack((th, thdot), dim=-1))
+
+
 _ROLLOUT_VARIANTS = ("eager", "separate", "rollout")
 
 
+@pytest.mark.parametrize("workload", ["counting", "pendulum", "pendulum-replay"])
 @pytest.mark.parametrize(
     "device,variant",
     [("cpu", variant) for variant in _ROLLOUT_VARIANTS]
@@ -768,20 +783,39 @@ _ROLLOUT_VARIANTS = ("eager", "separate", "rollout")
         for variant in (*_ROLLOUT_VARIANTS, "rollout-cudagraph")
     ],
 )
-def test_compile_rollout(benchmark, device, variant):
+def test_compile_rollout(benchmark, device, variant, workload):
     """Compare four-step chunks by default. Set TORCHRL_BENCH_ROLLOUT_CHUNK_SIZE for tuning."""
     torch.compiler.reset()
     lanes, horizon = 256, 16
-    limits = torch.arange(lanes, device=device).remainder(7).add(2).unsqueeze(-1)
-    env = _MaskedResetCountingEnv(max_steps=limits, batch_size=[lanes], device=device)
-    policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
+    replay = None
+    if workload == "counting":
+        limits = torch.arange(lanes, device=device).remainder(7).add(2).unsqueeze(-1)
+        env = _MaskedResetCountingEnv(
+            max_steps=limits, batch_size=[lanes], device=device
+        )
+        policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
+    else:
+        env = _ContinuingPendulum(
+            PendulumEnv(device=device, seed=0), BatchSizeTransform(batch_size=[lanes])
+        )
+        with torch.random.fork_rng(devices=[] if device == "cpu" else [device]):
+            torch.manual_seed(0)
+            policy = TensorDictModule(
+                _PendulumActor(2, 1, num_cells=[64, 64], device=device),
+                ["th", "thdot"],
+                ["action"],
+            )
+        if workload == "pendulum-replay":
+            replay = ReplayBuffer(
+                storage=LazyTensorStorage(4 * lanes * horizon, ndim=2, device=device)
+            )
     compiler_options = {}
     if device == "cuda:0":
         compiler_options["triton.cudagraphs"] = variant == "rollout-cudagraph"
     if variant != "eager":
         benchmark.extra_info["compiler_options"] = compiler_options
     if variant == "separate":
-        env.compile(fullgraph=True, options=compiler_options)
+        env.compile(warmup=1, fullgraph=True, options=compiler_options)
     options = False
     if variant.startswith("rollout"):
         chunk_size = int(os.environ.get("TORCHRL_BENCH_ROLLOUT_CHUNK_SIZE", 4))
@@ -801,6 +835,7 @@ def test_compile_rollout(benchmark, device, variant):
             {"options": compiler_options} if variant == "separate" else False
         ),
         compile_rollout=options,
+        replay_buffer=replay,
         trust_policy=True,
         auto_register_policy_transforms=False,
     )
@@ -817,6 +852,8 @@ def test_compile_rollout(benchmark, device, variant):
         start = time.perf_counter()
         collect()
         benchmark.extra_info["first_batch_seconds"] = time.perf_counter() - start
+        if replay is not None:
+            assert len(replay) == lanes * horizon
         for _ in range(4):
             collect()
         benchmark.extra_info["transitions_per_batch"] = lanes * horizon

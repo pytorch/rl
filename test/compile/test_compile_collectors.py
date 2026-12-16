@@ -12,12 +12,12 @@ import sys
 import pytest
 import torch
 
-from tensordict import assert_allclose_td, LazyStackedTensorDict, TensorDict
+from tensordict import assert_allclose_td, TensorDict
 from tensordict.nn import TensorDictModule
 from torch import nn
 from torchrl.collectors import Collector, MultiAsyncCollector, MultiSyncCollector
 from torchrl.data import LazyTensorStorage, ReplayBuffer
-from torchrl.envs import StepCounter, TransformedEnv
+from torchrl.envs import PendulumEnv, StepCounter, TransformedEnv
 from torchrl.testing.mocking_classes import (
     _MaskedResetCountingEnv,
     ContinuousActionVecMockEnv,
@@ -43,7 +43,7 @@ pytestmark = [
 @pytest.mark.skipif(
     not torch._dynamo.is_dynamo_supported(), reason="torch.compile is unavailable"
 )
-class TestCompile:
+class TestCompileRollout:
     @pytest.fixture(autouse=True)
     def reset_compiler(self):
         # Different policies and envs specialize the same collector code objects.
@@ -112,20 +112,61 @@ class TestCompile:
         collector = make_collector(
             _MaskedResetCountingEnv(device="cpu"),
             TensorDictModule(Policy(), ["observation"], ["action", "compiled"]),
-            frames_per_batch=5,
-            total_frames=5,
-            compile_rollout={"backend": "eager", "chunk_size": 2, "fullgraph": True},
+            frames_per_batch=8,
+            total_frames=8,
+            compile_rollout=True,
         )
         batch = next(iter(collector))
-        assert batch["compiled"].flatten().tolist() == [0, 0, 1, 1, 1]
+        assert batch["compiled"].flatten().tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
         actions = batch["action"].flatten()
         assert (actions[1:] != actions[:-1]).all()
 
-    def test_compile_rollout_zero_chunk_size(self):
-        with pytest.raises(ValueError, match="chunk_size"):
-            Collector(
-                CountingEnv(), frames_per_batch=4, compile_rollout={"chunk_size": 0}
-            )
+    def test_compile_rollout_graph_reuse(self, make_collector):
+        compilations = calls = 0
+
+        def backend(graph, example_inputs):
+            nonlocal compilations
+            compilations += 1
+
+            def run(*args):
+                nonlocal calls
+                calls += 1
+                return graph(*args)
+
+            return run
+
+        collector = make_collector(
+            _MaskedResetCountingEnv(device="cpu", max_steps=2),
+            TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+            frames_per_batch=4,
+            total_frames=12,
+            compile_rollout={"backend": backend, "fullgraph": True, "chunk_size": 2},
+        )
+        batch = torch.cat(list(collector))
+        # Resets move across chunk boundaries as the trajectory IDs change.
+        torch.testing.assert_close(
+            batch["collector", "traj_ids"], torch.arange(4).repeat_interleave(3)
+        )
+        assert compilations == 1
+        assert calls == 5  # Six chunks including one eager warmup.
+
+    @pytest.mark.parametrize(
+        "kwargs,match",
+        [
+            ({"compile_rollout": {"chunk_size": 0}}, "chunk_size"),
+            ({"compile_rollout": {"warmup": -1}}, "warmup"),
+            ({"compile_policy": True}, "compile_policy"),
+            ({"cudagraph_policy": True}, "cudagraph_policy"),
+            ({"backend": "process"}, "backend='direct'"),
+            ({"extend_buffer": False}, "extend_buffer=False"),
+        ],
+    )
+    def test_compile_rollout_invalid_options(self, kwargs, match):
+        options = {"compile_rollout": True, **kwargs}
+        if "extend_buffer" in options:
+            options["replay_buffer"] = ReplayBuffer()
+        with pytest.raises(ValueError, match=match):
+            Collector(CountingEnv(), frames_per_batch=4, **options)
 
     def test_compile_rollout_buffered_timeout(self, make_collector):
         class LabeledCountingEnv(CountingEnvWithString):
@@ -229,46 +270,73 @@ class TestCompile:
         )
         assert collector.rollout()["action"].flatten().tolist() == [0, 1, 1, 1]
 
-    def test_compile_rollout_weight_update_and_replay_storage(self, make_collector):
-        replay = ReplayBuffer(storage=LazyTensorStorage(16))
+    def test_compile_rollout_replay_device(self, make_collector):
+        # Pendulum resets with an unbound TensorDict, then steps on the explicit device.
+        replay = ReplayBuffer(storage=LazyTensorStorage(6, device="cpu"))
+        collector = make_collector(
+            PendulumEnv(device="cpu", seed=0),
+            None,
+            device="cpu",
+            frames_per_batch=6,
+            total_frames=6,
+            replay_buffer=replay,
+            compile_rollout={"backend": "eager", "chunk_size": 2},
+        )
+        next(iter(collector))
+        stored = replay[:]
+        assert len(stored) == 6
+        torch.testing.assert_close(stored["next", "th"][:-1], stored["th"][1:])
+
+    @pytest.mark.parametrize(
+        "device",
+        ["cpu", pytest.param("cuda:0", marks=(pytest.mark.gpu, requires_cuda))],
+    )
+    def test_compile_rollout_weight_update_and_replay_storage(
+        self, make_collector, device
+    ):
+        replay = ReplayBuffer(storage=LazyTensorStorage(24, device=device))
 
         def make_policy(bias):
-            return TensorDictModule(
-                nn.Sequential(BiasModule(bias), nn.Hardtanh(0, 1)),
-                ["observation"],
-                ["action"],
-            )
+            with torch.device(device):
+                return TensorDictModule(
+                    nn.Sequential(BiasModule(bias), nn.Hardtanh(0, 1)),
+                    ["observation"],
+                    ["action"],
+                )
 
-        def check_replay_batch(batch):
-            assert isinstance(batch, LazyStackedTensorDict)
-
-        policy = make_policy(0)
+        options = {"fullgraph": True}
+        if device == "cuda:0":
+            options["mode"] = "reduce-overhead"
         collector = make_collector(
-            _MaskedResetCountingEnv(max_steps=1000, device="cpu"),
-            policy,
-            device="cpu",
+            _MaskedResetCountingEnv(max_steps=0, device=device),
+            make_policy(0),
+            device=device,
             frames_per_batch=4,
-            total_frames=8,
+            total_frames=24,
             replay_buffer=replay,
-            post_collect_hook=check_replay_batch,
             track_traj_ids=False,
-            compile_rollout={"backend": "eager", "fullgraph": True, "warmup": 0},
+            compile_rollout=options,
         )
         iterator = iter(collector)
-        next(iterator)
-        collector.update_policy_weights_(TensorDict.from_module(make_policy(1)))
-        next(iterator)
+        # Let Inductor warm up and capture eligible CUDA graphs before publishing weights.
+        for _ in range(4):
+            next(iterator)
+        with torch.compiler.set_stance("fail_on_recompile"):
+            for bias in (1, 0):
+                collector.update_policy_weights_(
+                    TensorDict.from_module(make_policy(bias))
+                )
+                next(iterator)
         stored = replay[:]
         torch.testing.assert_close(
             stored["action"].squeeze(-1),
-            torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+            torch.tensor([0.0] * 16 + [1.0] * 4 + [0.0] * 4, device=device),
         )
         assert ("collector", "traj_ids") not in stored.keys(True)
 
     @pytest.mark.gpu
     @requires_cuda
-    def test_compile_rollout_random_actions_advance(self, make_collector):
-        # Compare across equal-sized graph replays with the same input structure.
+    def test_compile_rollout_random_actions_advance(self, make_collector, monkeypatch):
         policy = TensorDictModule(
             functools.partial(torch.randint_like, high=2), ["observation"], ["action"]
         )
@@ -281,10 +349,34 @@ class TestCompile:
             compile_rollout={"mode": "reduce-overhead", "fullgraph": True},
             trust_policy=True,
         )
-        actions = [batch["action"] for batch in collector]
-        assert not torch.equal(actions[-2], actions[-1])
-        assert (actions[-1] == 0).any() and (actions[-1] == 1).any()
+        iterator = iter(collector)
+        for _ in range(4):
+            next(iterator)
 
+        # Verify both samples come from actual replays of the same CUDA graph.
+        replay = torch.cuda.CUDAGraph.replay
+        replayed = []
+
+        def record_replay(graph):
+            replayed.append(graph)
+            return replay(graph)
+
+        monkeypatch.setattr(torch.cuda.CUDAGraph, "replay", record_replay)
+        first = next(iterator)["action"]
+        assert replayed
+        graph = replayed[-1]
+        replayed.clear()
+        second = next(iterator)["action"]
+        assert graph in replayed
+        assert not torch.equal(first, second)
+        assert (second == 0).any() and (second == 1).any()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="windows is not supported for compile tests.")
+@pytest.mark.skipif(
+    not torch._dynamo.is_dynamo_supported(), reason="torch.compile is unavailable"
+)
+class TestCompile:
     @pytest.mark.parametrize(
         "collector_cls",
         # Clearing compiled policies causes segfault on machines with cuda
@@ -293,20 +385,33 @@ class TestCompile:
         else [Collector],
     )
     @pytest.mark.parametrize("compile_policy", [True, {}, {"mode": "default"}])
-    def test_compiled_policy(self, collector_cls, compile_policy):
-        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    @pytest.mark.parametrize(
+        "device", [torch.device("cuda:0" if torch.cuda.is_available() else "cpu")]
+    )
+    def test_compiled_policy(self, collector_cls, compile_policy, device):
         policy = TensorDictModule(
             nn.Linear(7, 7, device=device), in_keys=["observation"], out_keys=["action"]
         )
         make_env = functools.partial(ContinuousActionVecMockEnv, device=device)
-        collector = collector_cls(
-            make_env() if collector_cls is Collector else [make_env] * 2,
-            policy,
-            frames_per_batch=10,
-            total_frames=30,
-            compile_policy=compile_policy,
-        )
-        assert collector.compiled_policy
+        if collector_cls is Collector:
+            torch._dynamo.reset_code_caches()
+            collector = Collector(
+                make_env(),
+                policy,
+                frames_per_batch=10,
+                total_frames=30,
+                compile_policy=compile_policy,
+            )
+            assert collector.compiled_policy
+        else:
+            collector = collector_cls(
+                [make_env] * 2,
+                policy,
+                frames_per_batch=10,
+                total_frames=30,
+                compile_policy=compile_policy,
+            )
+            assert collector.compiled_policy
         try:
             for data in collector:
                 assert data is not None
@@ -315,24 +420,44 @@ class TestCompile:
             del collector
 
     @pytest.mark.gpu
-    @requires_cuda
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
+    @pytest.mark.parametrize(
+        "collector_cls",
+        [Collector],
+    )
     @pytest.mark.parametrize("cudagraph_policy", [True, {}, {"warmup": 10}])
-    def test_cudagraph_policy(self, make_collector, cudagraph_policy):
+    def test_cudagraph_policy(self, collector_cls, cudagraph_policy):
         device = torch.device("cuda:0")
         policy = TensorDictModule(
             nn.Linear(7, 7, device=device), in_keys=["observation"], out_keys=["action"]
         )
-        collector = make_collector(
-            ContinuousActionVecMockEnv(device=device),
-            policy,
-            frames_per_batch=30,
-            total_frames=120,
-            cudagraph_policy=cudagraph_policy,
-            device=device,
-        )
-        assert collector.cudagraphed_policy
-        for data in collector:
-            assert data is not None
+        make_env = functools.partial(ContinuousActionVecMockEnv, device=device)
+        if collector_cls is Collector:
+            collector = Collector(
+                make_env(),
+                policy,
+                frames_per_batch=30,
+                total_frames=120,
+                cudagraph_policy=cudagraph_policy,
+                device=device,
+            )
+            assert collector.cudagraphed_policy
+        else:
+            collector = collector_cls(
+                [make_env] * 2,
+                policy,
+                frames_per_batch=30,
+                total_frames=120,
+                cudagraph_policy=cudagraph_policy,
+                device=device,
+            )
+            assert collector.cudagraphed_policy
+        try:
+            for data in collector:
+                assert data is not None
+        finally:
+            collector.shutdown()
+            del collector
 
 
 if __name__ == "__main__":
