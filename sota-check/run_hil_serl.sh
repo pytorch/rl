@@ -1,12 +1,13 @@
 #!/bin/bash
 
 #SBATCH --job-name=hil_serl
-#SBATCH --ntasks=32
+#SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --gres=gpu:1
 #SBATCH --output=slurm_logs/hil_serl_%j.txt
 #SBATCH --error=slurm_errors/hil_serl_%j.txt
 
+seed=${1:-0}
 current_commit=$(git rev-parse --short HEAD)
 project_name="torchrl-example-check-$current_commit"
 group_name="hil_serl"
@@ -15,8 +16,8 @@ export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
 export MUJOCO_GL=disabled OMP_NUM_THREADS=1
 recipe="$repo_root/sota-implementations/hil_serl"
 classifier="classifier_${SLURM_JOB_ID}.pt"
-python "$recipe/train_reward_classifier.py" classifier.out="$classifier" && \
-python "$recipe/hil_serl.py" reward.classifier_path="$classifier" \
+python "$recipe/train_reward_classifier.py" classifier.seed="$seed" classifier.out="$classifier" && \
+python "$recipe/hil_serl.py" env.seed="$seed" reward.classifier_path="$classifier" \
   demos.path="${HIL_SERL_DEMOS:-null}" \
   logger.backend=wandb \
   logger.project="$project_name" \

@@ -29,16 +29,18 @@ slurm_partition=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --n_runs)
+      [[ $2 =~ ^[1-9][0-9]*$ ]] || display_usage
       n_runs="$2"
       shift 2
       ;;
     --partition)
+      [[ -n $2 && $2 != --* ]] || display_usage
       slurm_partition="$2"
       shift 2
       ;;
     *)
       echo "$1 is not a valid argument. See './submitit-release-check.sh --help'."
-      return 0
+      exit 1
       ;;
   esac
 done
@@ -84,17 +86,17 @@ mkdir -p "slurm_logs"
 # remove the previous report
 rm -f report.log
 
-# Submit jobs with the specified partition the specified number of times
-if [ -z "$slurm_partition" ]; then
-    for script in "${scripts[@]}"; do
-        for ((i=1; i<=$n_runs; i++)); do
-            sbatch "$script"
-        done
-    done
-else
-  for script in "${scripts[@]}"; do
-      for ((i=1; i<=$n_runs; i++)); do
-          sbatch --partition="$slurm_partition" "$script"
-      done
-  done
+partition_args=()
+if [[ -n "$slurm_partition" ]]; then
+    partition_args=(--partition="$slurm_partition")
 fi
+for script in "${scripts[@]}"; do
+    for ((seed=0; seed<n_runs; seed++)); do
+        case "$script" in
+            run_hil_serl.sh|run_hil_serl_review.sh)
+                sbatch "${partition_args[@]}" "$script" "$seed" ;;
+            *)
+                sbatch "${partition_args[@]}" "$script" ;;
+        esac
+    done
+done

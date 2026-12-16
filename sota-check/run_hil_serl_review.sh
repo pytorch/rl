@@ -1,12 +1,13 @@
 #!/bin/bash
 
 #SBATCH --job-name=hil_serl_review
-#SBATCH --ntasks=32
+#SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --gres=gpu:1
 #SBATCH --output=slurm_logs/hil_serl_review_%j.txt
 #SBATCH --error=slurm_errors/hil_serl_review_%j.txt
 
+seed=${1:-0}
 current_commit=$(git rev-parse --short HEAD)
 project_name="torchrl-example-check-$current_commit"
 group_name="hil_serl_review"
@@ -22,13 +23,13 @@ questions=0
 false_positives=0
 seconds=0
 for round in 0 1 2 3 4 5; do
-  python "$recipe/train_reward_classifier.py" \
+  python "$recipe/train_reward_classifier.py" classifier.seed="$seed" \
     classifier.input=pixels \
     env.camera=agentview \
     "classifier.extra_negatives=[$negatives]" \
     classifier.out=$out/classifier_$round.pt \
     hydra.run.dir=$out/classifier_$round || { exit_status=$?; break; }
-  python "$recipe/hil_serl.py" \
+  python "$recipe/hil_serl.py" env.seed="$seed" \
     method=hil_serl_review \
     env.camera=agentview \
     replay.online_capacity=40000 \

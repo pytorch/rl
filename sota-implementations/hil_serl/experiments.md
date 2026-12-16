@@ -10,6 +10,10 @@ VICE-RAQ also uses a simulator label for **every retained demo transition** at r
 
 For review *between* runs, `method=hil_serl_review` checks every online claim. The policy trains from scratch each round. The classifier is retrained with all false positives collected so far. A round ends after 100 false positives or 40,000 frames. The release-check script allows up to six rounds and runs the last round to its frame limit. A round with at least one reviewed claim and no observed false positives is reported alongside its question count. A classifier that rarely predicts success can meet that condition with very little evidence. [Multi-round runner](../../sota-check/run_hil_serl_review.sh)
 
+The release launcher assigns seeds starting at zero. Each replicate uses its seed for classifier training and policy training across all review rounds.
+
+When resuming a fixed-classifier run with `checkpoint.resume=true`, supply the original classifier file. The checkpoint records its SHA-256 digest, so a byte-identical copy can be used at another path. Older checkpoints have no digest and require the original file to reproduce their rewards.
+
 For example, from the recipe directory:
 
 ```bash
