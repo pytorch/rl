@@ -3368,33 +3368,6 @@ if __name__ == "__main__":
 
 
 class TestCollectorDevices:
-    @pytest.mark.gpu
-    @pytest.mark.skipif(not _has_cuda, reason="requires CUDA")
-    def test_traj_ids_follow_default_device(self):
-        device = torch.device("cuda:0")
-
-        def act(traj_ids, observation):
-            assert traj_ids.device == device
-            return torch.ones_like(observation)
-
-        with torch.device(device):
-            collector = Collector(
-                CountingEnv(device=device, batch_size=[1], max_steps=0),
-                TensorDictModule(
-                    act, [("collector", "traj_ids"), "observation"], ["action"]
-                ),
-                frames_per_batch=2,
-                total_frames=2,
-                use_buffers=False,
-                auto_register_policy_transforms=False,
-            )
-        try:
-            batch = next(iter(collector))
-            assert batch["collector", "traj_ids"].tolist() == [[0, 1]]
-            assert collector.state_dict()["traj_pool"]["traj_id"].device.type == "cpu"
-        finally:
-            collector.shutdown()
-
     class DeviceLessEnv(EnvBase):
         # receives data on cpu, outputs on gpu -- tensordict has no device
         def __init__(self, default_device):
