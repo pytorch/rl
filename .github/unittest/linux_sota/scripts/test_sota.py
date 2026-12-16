@@ -2,6 +2,7 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
+import hashlib
 import importlib.util
 import json
 import os
@@ -777,6 +778,37 @@ def test_hil_serl_resume_requires_checkpoint(tmp_path, path, error):
     assert result.returncode != 0
     assert error in result.stderr
     assert not (tmp_path / "missing").exists()
+
+
+def test_hil_serl_resume_rejects_replaced_classifier(tmp_path):
+    directory, _ = _recipe_utils("hil_serl")
+    artifact = tmp_path / "classifier.pt"
+    checkpoint = tmp_path / "checkpoint"
+    classifier = torch.nn.Linear(1, 1)
+    classifier.in_key = "observation"
+    torch.save(classifier, artifact)
+    Checkpoint(reward_identity=hashlib.sha256(artifact.read_bytes()).hexdigest()).save(
+        checkpoint
+    )
+
+    with torch.no_grad():
+        classifier.bias.add_(1)
+    torch.save(classifier, artifact)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(directory / "hil_serl.py"),
+            "method=hil_serl",
+            "checkpoint.resume=true",
+            f"checkpoint.path={checkpoint}",
+            f"reward.classifier_path={artifact}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "classifier file differs from the checkpoint" in result.stderr
 
 
 def test_hil_serl_async_collector_seed():

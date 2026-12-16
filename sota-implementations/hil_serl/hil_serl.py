@@ -5,6 +5,7 @@
 """Train a Lift policy with demonstrations, scripted takeovers and a success reward."""
 from __future__ import annotations
 
+import hashlib
 import pathlib
 
 import hydra
@@ -13,7 +14,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 from reward_review import register_reward_review
 from torchrl._utils import get_available_device, logger as torchrl_logger
-from torchrl.checkpoint import Checkpoint
+from torchrl.checkpoint import Checkpoint, resolve_checkpoint_path
 from torchrl.record.loggers import generate_exp_name, get_logger
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.sac import SACOptimizationStepper
@@ -65,16 +66,38 @@ def main(cfg: DictConfig):
     torch.manual_seed(cfg.env.seed)
     np.random.seed(cfg.env.seed)
 
+    refits = cfg.reward_model.refit_every > 0
+    reward_identity = cfg.reward.source
     classifier = None
     if cfg.reward.source == "classifier":
-        classifier = torch.load(cfg.reward.classifier_path, weights_only=False)
+        with open(cfg.reward.classifier_path, "rb") as file:
+            if checkpoint_path and not refits:
+                digest = hashlib.sha256()
+                for block in iter(lambda: file.read(1024 * 1024), b""):
+                    digest.update(block)
+                reward_identity = digest.hexdigest()
+                file.seek(0)
+            classifier = torch.load(file, weights_only=False)
         classifier.eval()
         if classifier.in_key == "pixels":
             classifier.to(device)
     elif cfg.reward.source != "oracle":
         raise ValueError(f"Unknown reward source {cfg.reward.source!r}.")
+    if cfg.checkpoint.resume:
+        saved_identity = Checkpoint.read_component(
+            resolve_checkpoint_path(checkpoint_path), "reward_identity", default=None
+        )
+        if saved_identity is None:
+            torchrl_logger.warning(
+                "This checkpoint predates reward identity tracking. "
+                "Use the original reward source and classifier file to resume."
+            )
+        elif saved_identity != reward_identity:
+            raise ValueError(
+                "The reward source or classifier file differs from the checkpoint. "
+                "Resume with the original reward source and classifier file."
+            )
     asks = cfg.feedback.query_rule != "none"
-    refits = cfg.reward_model.refit_every > 0
     if (asks or refits) and classifier is None:
         raise ValueError("Questions and refits need reward.source=classifier.")
     if refits and cfg.collector.async_collection:
@@ -192,6 +215,9 @@ def main(cfg: DictConfig):
                 f"resumed at {trainer.collected_frames} frames, "
                 f"{trainer.completed_steps} updates"
             )
+        if checkpoint is not None:
+            # Register after loading so older checkpoints can acquire an identity.
+            checkpoint.register("reward_identity", reward_identity)
         trainer.train()
     finally:
         eval_env.close()
