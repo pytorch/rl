@@ -44,10 +44,7 @@ class BaseCollectorConfig(ConfigBase):
 
 @dataclass
 class CollectorConfig(BaseCollectorConfig):
-    """Hydra configuration for :class:`~torchrl.collectors.Collector`.
-
-    Every kwarg accepted by ``Collector.__init__`` is exposed as a field here.
-    """
+    """Hydra configuration for :class:`~torchrl.collectors.Collector`."""
 
     create_env_fn: ConfigBase = MISSING
     policy: Any = None
@@ -78,6 +75,7 @@ class CollectorConfig(BaseCollectorConfig):
     replay_buffer: Any = None
     extend_buffer: bool = True
     trust_policy: bool | None = None
+    compile_rollout: Any = False
     compile_policy: Any = None
     cudagraph_policy: Any = None
     no_cuda_sync: bool = False

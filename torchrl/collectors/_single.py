@@ -7,7 +7,7 @@ import threading
 import warnings
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from textwrap import indent
 from typing import Any, Literal
 
@@ -260,6 +260,8 @@ class _CollectorMeta(abc.ABCMeta):
             raise TypeError("sync must be a boolean or None.")
 
         kwargs.update(options)
+        if kwargs.pop("compile_rollout", False) is not False:
+            raise ValueError("compile_rollout requires backend='direct'.")
         args, kwargs, num_collectors = cls._normalize_env_fns(
             args, kwargs, num_collectors
         )
@@ -308,7 +310,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
     ``Collector`` as the target of an ``isinstance`` check that must accept
     every dispatched collector.
 
-    A collector requires an environment constructor and a policy.
+    A collector requires an environment constructor and a policy. For Hydra
+    configuration see :class:`~torchrl.trainers.algorithms.configs.CollectorConfig`.
 
     Args:
         create_env_fn (Callable or EnvBase): a callable that returns an instance of
@@ -526,6 +529,11 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         trust_policy (bool, optional): if ``True``, a non-TensorDictModule policy will be trusted to be
             assumed to be compatible with the collector. This defaults to ``True`` for CudaGraphModules
             and ``False`` otherwise.
+        compile_rollout (bool or dict[str, Any], optional): Compile the direct collector's
+            policy, env step, resets and trajectory assembly on CPU or CUDA. Defaults to ``False``.
+            ``chunk_size`` sets the maximum number of steps per environment in a chunk
+            (default 4). ``warmup`` sets how many chunks the collector records before
+            compilation (default 1). Other dictionary entries go to :func:`torch.compile`.
         compile_policy (bool or Dict[str, Any], optional): if ``True``, the policy will be compiled
             using :func:`~torch.compile` default behaviour. If a dictionary of kwargs is passed, it
             will be used to compile the policy.
@@ -716,6 +724,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         replay_buffer: ReplayBuffer | None = None,
         extend_buffer: bool = True,
         trust_policy: bool | None = None,
+        compile_rollout: bool | dict[str, Any] = False,
         compile_policy: bool | dict[str, Any] | None = None,
         cudagraph_policy: bool | dict[str, Any] | None = None,
         no_cuda_sync: bool = False,
@@ -811,6 +820,9 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             use_buffers=use_buffers,
         )
 
+        self.interruptor = interruptor
+        self.track_traj_ids = track_traj_ids
+        self._compiled_rollout = self._setup_compiled_rollout(compile_rollout)
         self.closed = False
 
         # Validate reset_when_done
@@ -877,7 +889,6 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 stacklevel=2,
             )
         self.split_trajs = split_trajs
-        self.track_traj_ids = track_traj_ids
         self._exclude_private_keys = True
 
         # Create carrier and rollout buffers
@@ -885,8 +896,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         self._maybe_make_final_rollout(make_rollout=self._use_buffers)
         self._set_truncated_keys()
 
-        # Set up interruptor and frame tracking
-        self.interruptor = interruptor
+        # Set up frame tracking
         self._frames = 0
         self._iter = -1
 
@@ -1404,17 +1414,75 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             pool = self._traj_pool_val = _TrajectoryPool()
         return pool
 
+    def _setup_compiled_rollout(self, options):
+        if options is False:
+            return None
+        if options is not True and not isinstance(options, Mapping):
+            raise TypeError("compile_rollout must be a bool or a mapping.")
+        conflicts = {
+            "compile_policy": self.compiled_policy,
+            "cudagraph_policy": self.cudagraphed_policy,
+            "dynamic specs": self.env._has_dynamic_specs,
+            "interruptor": self.interruptor is not None,
+            "extend_buffer=False": self.replay_buffer is not None
+            and not self.extend_buffer,
+            "shared traj_pool": self.track_traj_ids and self._traj_pool_val is not None,
+        }
+        incompatible = ", ".join(name for name, active in conflicts.items() if active)
+        if incompatible:
+            raise ValueError(f"compile_rollout is incompatible with {incompatible}.")
+        kwargs = {} if options is True else dict(options)
+        chunk_size = kwargs.pop("chunk_size", 4)
+        warmup = kwargs.get("warmup", 1)
+        if (
+            not isinstance(chunk_size, int)
+            or isinstance(chunk_size, bool)
+            or chunk_size < 1
+        ):
+            raise ValueError("compile_rollout chunk_size must be a positive integer.")
+        if not isinstance(warmup, int) or warmup < 0:
+            raise ValueError("compile_rollout warmup must be a nonnegative integer.")
+        self._rollout_chunk_size = chunk_size
+        return compile_with_warmup(self._rollout_chunk, **kwargs)
+
+    def _check_rollout_devices(self):
+        placements = [self.policy_device, self.storing_device, self.env_device]
+        if self.env_device is None:
+            placements.extend(
+                value.device
+                for value in self._carrier.values(True, True)
+                if isinstance(value, torch.Tensor)
+            )
+        # A CPU index does not select a different physical device.
+        devices = {
+            torch.device("cpu") if device.type == "cpu" else device
+            for device in placements
+            if device is not None
+        }
+        if len(devices) != 1 or any(
+            device.type not in ("cpu", "cuda") for device in devices
+        ):
+            raise ValueError(
+                "compile_rollout requires colocated policy, environment and storage on CPU or CUDA. "
+                f"Found devices {devices}."
+            )
+
     def _make_carrier(self):
         # The carrier holds rollout state across iterations and calls.
         with torch.no_grad():
             self._carrier = self.env.reset()
-        if self.policy_device != self.env_device or self.env_device is None:
-            self._carrier_has_no_device = True
+        if self._compiled_rollout is not None:
+            self._check_rollout_devices()
+        self._carrier_has_no_device = (
+            self.env_device is None or self.policy_device != self.env_device
+        )
+        if self._carrier_has_no_device:
             self._carrier.clear_device_()
-        else:
-            self._carrier_has_no_device = False
 
         if self.track_traj_ids:
+            if self._compiled_rollout is not None:
+                done = self._carrier.get(self.env.done_keys[0])
+                self._traj_pool_val = _TrajectoryPool(device=done.device)
             traj_ids = self._traj_pool.get_traj_and_increment(
                 self.n_env, device=self.storing_device
             ).view(self.env.batch_size)
@@ -1650,10 +1718,8 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 # _final_rollout which will be collected during rollout
                 self._final_rollout.set(
                     ("collector", "traj_ids"),
-                    torch.zeros(
-                        *self._final_rollout.batch_size,
-                        dtype=torch.int64,
-                        device=self.storing_device,
+                    self._carrier["collector", "traj_ids"].new_zeros(
+                        self._final_rollout.batch_size
                     ),
                 )
             self._final_rollout.refine_names(..., "time")
@@ -2083,6 +2149,150 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             )
             self._carrier.set(("collector", "traj_ids"), traj_ids)
 
+    def _to_rollout_device(self, carrier, device, sync):
+        if self._compiled_rollout is not None:
+            return carrier.to(device)
+        result = carrier.to(
+            device, non_blocking=not self.no_cuda_sync or device.type == "cuda"
+        )
+        if not self.no_cuda_sync:
+            sync()
+        return result
+
+    def _policy_output(self, policy_input):
+        if self._compiled_rollout is not None:
+            # The caller holds the weight lock for the entire chunk.
+            return self._wrapped_policy(policy_input)
+        if self.compiled_policy:
+            cudagraph_mark_step_begin()
+        elif self.cudagraphed_policy:
+            with contextlib.suppress(NotImplementedError):
+                cudagraph_mark_step_begin()
+        with self._weight_update_lock, _maybe_record_function("Collector.policy"):
+            output = self._wrapped_policy(policy_input)
+        if self.compiled_policy or self.cudagraphed_policy:
+            output = output.select(*self._policy_output_keys, strict=False).clone()
+        return output
+
+    def _step_and_advance(self, carrier, random_actions):
+        """Run one policy and env step, returning the transition and the next policy input."""
+        if random_actions:
+            self.env.rand_action(carrier)
+            if self.policy_device is not None and self.policy_device != self.env_device:
+                carrier.apply(
+                    lambda name, value: value.to(self.policy_device, non_blocking=True)
+                    if name in self._policy_output_keys
+                    else value,
+                    out=carrier,
+                    named=True,
+                    nested_keys=True,
+                )
+        else:
+            policy_input = carrier
+            if self._cast_to_policy_device and self.policy_device is not None:
+                policy_input = self._to_rollout_device(
+                    carrier, self.policy_device, self._sync_policy
+                )
+            output = self._policy_output(policy_input)
+            if output is not carrier:
+                carrier.update(output, keys_to_update=self._policy_output_keys)
+        env_input = carrier
+        if self._cast_to_env_device and self.env_device is not None:
+            env_input = self._to_rollout_device(
+                carrier, self.env_device, self._sync_env
+            )
+        transition, successor = self.env.step_and_maybe_reset(env_input)
+        if transition is not carrier:
+            next_data = transition.get("next")
+            if self._carrier_has_no_device:
+                next_data.clear_device_()
+            carrier.set("next", next_data)
+        if self._carrier_has_no_device:
+            successor.clear_device_()
+        if self.track_traj_ids:
+            successor.set("collector", carrier["collector"].copy())
+        if self._compact_next_keys:
+            carrier = carrier.exclude(*self._compact_next_keys)
+        return carrier, successor
+
+    def _rollout_chunk(self, carrier, steps, random_actions, next_id):
+        """Collect a fixed number of transitions and the state for the next chunk."""
+        transitions = []
+        for t in range(steps):
+            transition, successor = self._step_and_advance(carrier, random_actions)
+            if self.track_traj_ids:
+                done = _aggregate_end_of_traj(
+                    carrier["next"], done_keys=self.env.done_keys
+                )
+                metadata = successor["collector"]
+                ranks = done.reshape(-1).cumsum(0)
+                ids = metadata["traj_ids"]
+                metadata["traj_ids"] = torch.where(
+                    done, next_id + ranks.view_as(ids) - 1, ids.to(done.device)
+                ).to(ids.device)
+                next_id = next_id + ranks[-1]
+            # Policies and simulators can reuse output storage on the next step.
+            # Clone each leaf so Inductor can fuse the copies into the stack.
+            transitions.append(
+                transition.apply(torch.clone) if t + 1 < steps else transition
+            )
+            carrier = successor
+        # Unbuffered policies can return different keys or shapes on each step.
+        chunk = torch.stack(transitions, dim=-1) if self._use_buffers else transitions
+        return chunk, carrier, next_id
+
+    def _stack_unbuffered_rollout(self, transitions, *, name_time=True):
+        if self.replay_buffer is not None and not self._ignore_rb:
+            # Replay storage stacks transitions directly into its destination.
+            return LazyStackedTensorDict.lazy_stack(transitions, dim=-1)
+        result = TensorDict.maybe_dense_stack(transitions, dim=-1)
+        if name_time:
+            result.refine_names(..., "time")
+        return result
+
+    def _collect_compiled(self):
+        transitions = []
+        cursor = self._traj_pool.next_id if self.track_traj_ids else None
+        with set_exploration_type(self.exploration_type):
+            chunk_size = self._rollout_chunk_size
+            start = 0
+            while start < self.frames_per_batch:
+                random_actions = self._should_use_random_frames()
+                # Other producers can finish replay warm-up during an environment step.
+                if random_actions and self.replay_buffer is not None:
+                    steps = 1
+                else:
+                    steps = min(chunk_size, self.frames_per_batch - start)
+                with self._weight_update_lock:
+                    cudagraph_mark_step_begin()
+                    chunk, carrier, next_id = self._compiled_rollout(
+                        self._carrier, steps, random_actions, cursor
+                    )
+                # A subsequent CUDA graph replay may reuse every output address.
+                self._carrier = carrier.clone()
+                if cursor is not None:
+                    cursor.copy_(next_id)
+                if self._use_buffers:
+                    # Indexed assignment also updates non-tensor leaves on the parent.
+                    self._final_rollout[..., start : start + steps] = chunk
+                else:
+                    # Lazy stacking requires a common device even when only the
+                    # initial reset TensorDict has no device metadata.
+                    for step in chunk:
+                        if (
+                            self.storing_device is not None
+                            and step.device != self.storing_device
+                        ):
+                            step = step.to(self.storing_device)
+                        transitions.append(step.clone())
+                self._record_stepped_frames(steps * self.n_env)
+                start += steps
+        if self._use_buffers:
+            result = self._final_rollout
+        else:
+            result = self._stack_unbuffered_rollout(transitions, name_time=False)
+        return self._maybe_set_truncated(result.refine_names(..., "time"))
+
     @torch.no_grad()
     @_maybe_record_function_decorator("Collector.rollout")
     def rollout(self) -> TensorDictBase:
@@ -2124,157 +2334,49 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             self._carrier.update(self.env.reset())
             self._start_new_trajectories()
 
-        # self._carrier.fill_(("collector", "step_count"), 0)
+        if self._compiled_rollout is not None:
+            return self._collect_compiled()
+
         if self._use_buffers and self.track_traj_ids:
             self._final_rollout.fill_(("collector", "traj_ids"), -1)
-        else:
-            pass
+        write_each_step = (
+            self.replay_buffer is not None
+            and not self._ignore_rb
+            and not self.extend_buffer
+        )
         tensordicts = []
         with set_exploration_type(self.exploration_type):
             for t in range(self.frames_per_batch):
-                if self._should_use_random_frames():
-                    self.env.rand_action(self._carrier)
-                    if (
-                        self.policy_device is not None
-                        and self.policy_device != self.env_device
-                    ):
-                        # TODO: This may break with exclusive / ragged lazy stacks
-                        self._carrier.apply(
-                            lambda name, val: (
-                                val.to(device=self.policy_device, non_blocking=True)
-                                if name in self._policy_output_keys
-                                else val
-                            ),
-                            out=self._carrier,
-                            named=True,
-                            nested_keys=True,
-                        )
-                else:
-                    if self._cast_to_policy_device:
-                        if self.policy_device is not None:
-                            # This is unsafe if the carrier is in pin_memory;
-                            # otherwise CUDA will be happy with non_blocking.
-                            non_blocking = (
-                                not self.no_cuda_sync
-                                or self.policy_device.type == "cuda"
-                            )
-                            policy_input = self._carrier.to(
-                                self.policy_device,
-                                non_blocking=non_blocking,
-                            )
-                            if not self.no_cuda_sync:
-                                self._sync_policy()
-                        elif self.policy_device is None:
-                            # we know the tensordict has a device otherwise we would not be here
-                            # we can pass this, clear_device_ must have been called earlier
-                            # policy_input = self._carrier.clear_device_()
-                            policy_input = self._carrier
-                    else:
-                        policy_input = self._carrier
-                    # we still do the assignment for security
-                    if self.compiled_policy:
-                        cudagraph_mark_step_begin()
-                    elif self.cudagraphed_policy:
-                        try:
-                            cudagraph_mark_step_begin()
-                        except NotImplementedError:
-                            pass
-                    with self._weight_update_lock, _maybe_record_function(
-                        "Collector.policy"
-                    ):
-                        policy_output = self._wrapped_policy(policy_input)
-                    if self.compiled_policy or self.cudagraphed_policy:
-                        policy_output = policy_output.select(
-                            *self._policy_output_keys, strict=False
-                        ).clone()
-                    if self._carrier is not policy_output:
-                        # ad-hoc update carrier
-                        self._carrier.update(
-                            policy_output, keys_to_update=self._policy_output_keys
-                        )
-
-                if self._cast_to_env_device:
-                    if self.env_device is not None:
-                        non_blocking = (
-                            not self.no_cuda_sync or self.env_device.type == "cuda"
-                        )
-                        env_input = self._carrier.to(
-                            self.env_device, non_blocking=non_blocking
-                        )
-                        if not self.no_cuda_sync:
-                            self._sync_env()
-                    elif self.env_device is None:
-                        # we know the tensordict has a device otherwise we would not be here
-                        # we can pass this, clear_device_ must have been called earlier
-                        # env_input = self._carrier.clear_device_()
-                        env_input = self._carrier
-                else:
-                    env_input = self._carrier
-                env_output, env_next_output = self.env.step_and_maybe_reset(env_input)
-
-                if self._carrier is not env_output:
-                    # ad-hoc update carrier
-                    next_data = env_output.get("next")
-                    if self._carrier_has_no_device:
-                        # Make sure
-                        next_data.clear_device_()
-                    self._carrier.set("next", next_data)
-
-                # When compact_obs is enabled, drop the obs/state keys from
-                # ("next", ...) before persisting the per-step td. The dropped
-                # keys are recoverable from the root keys of the next step.
-                if self._compact_next_keys:
-                    carrier_for_out = self._carrier.exclude(*self._compact_next_keys)
-                else:
-                    carrier_for_out = self._carrier
+                carrier_for_out, env_next_output = self._step_and_advance(
+                    self._carrier, self._should_use_random_frames()
+                )
                 self._record_stepped_frames(carrier_for_out.numel())
 
-                if (
-                    self.replay_buffer is not None
-                    and not self._ignore_rb
-                    and not self.extend_buffer
-                ):
+                if write_each_step:
                     self.replay_buffer.add(carrier_for_out)
                     self._record_replay_write(carrier_for_out.numel())
                     if self._increment_frames(carrier_for_out.numel()):
                         return
                 else:
                     if self.storing_device is not None:
-                        non_blocking = (
-                            not self.no_cuda_sync or self.storing_device.type == "cuda"
+                        carrier_for_out = self._to_rollout_device(
+                            carrier_for_out, self.storing_device, self._sync_storage
                         )
-                        tensordicts.append(
-                            carrier_for_out.to(
-                                self.storing_device, non_blocking=non_blocking
-                            )
-                        )
-                        if not self.no_cuda_sync:
-                            self._sync_storage()
-                    else:
-                        tensordicts.append(carrier_for_out)
+                    tensordicts.append(carrier_for_out)
 
-                if self.track_traj_ids:
-                    # carry over collector data without messing up devices
-                    collector_data = self._carrier.get("collector").copy()
+                transition = self._carrier
                 self._carrier = env_next_output
-                if self._carrier_has_no_device:
-                    self._carrier.clear_device_()
                 if self.track_traj_ids:
-                    self._carrier.set("collector", collector_data)
-                    self._update_traj_ids(env_output)
+                    self._update_traj_ids(transition)
 
                 if (
                     self.interruptor is not None
                     and self.interruptor.collection_stopped()
                 ):
-                    if (
-                        self.replay_buffer is not None
-                        and not self._ignore_rb
-                        and not self.extend_buffer
-                    ):
+                    if write_each_step:
                         return
-                    result = self._final_rollout
                     if self._use_buffers:
+                        result = self._final_rollout
                         try:
                             torch.stack(
                                 tensordicts,
@@ -2288,15 +2390,10 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                                     self._final_rollout.ndim - 1,
                                     out=self._final_rollout[..., : t + 1],
                                 )
-                    elif (
-                        self.replay_buffer is not None
-                        and not self._ignore_rb
-                        and self.extend_buffer
-                    ):
-                        # Use lazy stack for direct storage write optimization
-                        result = LazyStackedTensorDict.lazy_stack(tensordicts, dim=-1)
                     else:
-                        result = TensorDict.maybe_dense_stack(tensordicts, dim=-1)
+                        result = self._stack_unbuffered_rollout(
+                            tensordicts, name_time=False
+                        )
                     break
             else:
                 if self._use_buffers:
@@ -2315,24 +2412,10 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                                 self._final_rollout.ndim - 1,
                                 out=self._final_rollout,
                             )
-                elif (
-                    self.replay_buffer is not None
-                    and not self._ignore_rb
-                    and not self.extend_buffer
-                ):
+                elif write_each_step:
                     return
-                elif (
-                    self.replay_buffer is not None
-                    and not self._ignore_rb
-                    and self.extend_buffer
-                ):
-                    # Use lazy stack for direct storage write optimization.
-                    # This avoids creating an intermediate contiguous copy -
-                    # the storage will stack directly into its buffer.
-                    result = LazyStackedTensorDict.lazy_stack(tensordicts, dim=-1)
                 else:
-                    result = TensorDict.maybe_dense_stack(tensordicts, dim=-1)
-                    result.refine_names(..., "time")
+                    result = self._stack_unbuffered_rollout(tensordicts)
 
         return self._maybe_set_truncated(result)
 

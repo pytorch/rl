@@ -16,6 +16,7 @@ from bench_collectors import PixelMockEnv, PolicyFactory
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModule
 
+from torchrl import timeit
 from torchrl.collectors import (
     AsyncBatchedCollector,
     Collector,
@@ -33,10 +34,12 @@ from torchrl.data import (
 )
 from torchrl.data.utils import CloudpickleWrapper
 from torchrl.envs import (
+    BatchSizeTransform,
     EnvBase,
     EnvCreator,
     GymEnv,
     ParallelEnv,
+    PendulumEnv,
     StepCounter,
     TransformedEnv,
 )
@@ -742,6 +745,82 @@ def test_parallel_env_compact_obs(benchmark, payload_size):
             iterations=2,
             rounds=10,
         )
+    finally:
+        collector.shutdown()
+
+
+class _PendulumActor(MLP):
+    def forward(self, th, thdot):
+        return super().forward(torch.stack((th, thdot), dim=-1))
+
+
+@pytest.mark.parametrize("with_replay", [False, True], ids=["batch", "replay"])
+@pytest.mark.parametrize(
+    "device,variant",
+    [("cpu", mode) for mode in ("eager", "separate", "rollout")]
+    + [
+        pytest.param(
+            "cuda:0",
+            mode,
+            marks=(
+                pytest.mark.gpu,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="requires CUDA"
+                ),
+            ),
+        )
+        for mode in ("eager", "separate", "rollout", "reduce-overhead")
+    ],
+)
+def test_compile_rollout(benchmark, device, variant, with_replay):
+    """Measure first-batch and steady-state latency on batched Pendulum."""
+    torch.compiler.reset()
+    lanes, frames = 256, 4096
+    env = TransformedEnv(
+        PendulumEnv(device=device, seed=0), BatchSizeTransform(batch_size=[lanes])
+    )
+    with torch.random.fork_rng(devices=[] if device == "cpu" else [device]):
+        torch.manual_seed(0)
+        policy = TensorDictModule(
+            _PendulumActor(2, 1, num_cells=[64, 64], device=device),
+            ["th", "thdot"],
+            ["action"],
+        )
+    if variant == "separate":
+        env.compile(warmup=1)
+    replay = None
+    if with_replay:
+        replay = ReplayBuffer(
+            storage=LazyTensorStorage(4 * frames, ndim=2, device=device)
+        )
+    collector = Collector(
+        env,
+        policy,
+        device=device,
+        frames_per_batch=frames,
+        auto_register_policy_transforms=False,
+        compile_policy=variant == "separate",
+        compile_rollout={"mode": variant}
+        if variant == "reduce-overhead"
+        else variant == "rollout",
+        replay_buffer=replay,
+    )
+    iterator = iter(collector)
+
+    def collect():
+        next(iterator)
+        if device != "cpu":
+            torch.cuda.synchronize(device)
+
+    try:
+        if device != "cpu":
+            torch.cuda.synchronize(device)
+        timer = timeit("rollout_first_batch").start()
+        collect()
+        benchmark.extra_info["first_batch_seconds"] = timer.elapsed()
+        if with_replay:
+            assert len(replay) == frames
+        benchmark.pedantic(collect, warmup_rounds=4, iterations=3, rounds=8)
     finally:
         collector.shutdown()
 

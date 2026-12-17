@@ -1238,9 +1238,11 @@ class CountingEnv(EnvBase):
             device = self.full_action_spec[self.action_key].device
         except KeyError:
             device = self.device
-        self.count += action.to(
-            dtype=torch.int,
-            device=device if self.device is None else self.device,
+        self.count.add_(
+            action.to(
+                dtype=torch.int,
+                device=device if self.device is None else self.device,
+            )
         )
         if self.reward_keys:
             reward_spec = self.full_reward_spec[self.reward_keys[0]]
@@ -1258,6 +1260,21 @@ class CountingEnv(EnvBase):
             device=self.device,
         )
         return tensordict
+
+
+class _MaskedResetCountingEnv(CountingEnv):
+    """Counting environment with a fixed-shape reset for compiled rollout tests."""
+
+    def maybe_reset(self, tensordict):
+        done = tensordict["done"]
+        self.count.masked_fill_(done, self.start_val)
+        return tensordict.update(
+            {
+                "observation": self.count.clone(),
+                "done": torch.zeros_like(done),
+                "terminated": torch.zeros_like(done),
+            }
+        )
 
 
 def get_random_string(min_size, max_size):
