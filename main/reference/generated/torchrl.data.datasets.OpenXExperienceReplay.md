@@ -28,7 +28,9 @@ size, otherwise a `ValueError` is raised. Defaults to `None`.
 - **replacement** (*bool**,**optional*) - Sample slices with replacement. Defaults to
 `None` (enabled for cached slices, disabled for streams).
 - **pad** (*bool**or*[*float*](torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float)*,**optional*) - Short streamed slices use zero for either boolean,
-or the given numeric value. `None` (default) raises on short slices.
+or the given numeric value. The value fills step data such as observations and actions;
+padding steps always get zero rewards and discounts and `False` flags.
+`None` (default) raises on short slices.
 - **strict_length** (*bool**,**optional*) - Require full-length cached slices. Defaults to `True`.
 - **sampler** ([*Sampler*](torchrl.data.replay_buffers.Sampler.html#torchrl.data.replay_buffers.Sampler)*,**optional*) - Custom sampler. `None` (default) selects one for the mode.
 - **writer** ([*Writer*](torchrl.data.replay_buffers.Writer.html#torchrl.data.replay_buffers.Writer)*,**optional*) - Replay writer. `None` (default) selects an immutable writer.
