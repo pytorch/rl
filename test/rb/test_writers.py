@@ -412,6 +412,46 @@ class TestMultiProc:
             self.exec_multiproc_rb(init=False)
 
 
+class TestRoundRobinExtend:
+    @pytest.mark.parametrize("tensordict", [False, True])
+    def test_contiguous_and_wrapping_writes(self, tensordict):
+        writer_cls = TensorDictRoundRobinWriter if tensordict else RoundRobinWriter
+        writer = writer_cls(track_generations=True)
+        capacity = 384
+        rb = ReplayBuffer(storage=LazyTensorStorage(capacity), writer=writer)
+        # Initial fill, exact end, contiguous overwrite, then a wrap.
+        for start, end in [(0, 256), (256, 384), (384, 640), (640, 896)]:
+            values = torch.arange(start, end)
+            data = (
+                TensorDict({("next", "obs"): values}, [len(values)])
+                if tensordict
+                else values
+            )
+            index = rb.extend(data)
+            torch.testing.assert_close(index, values % capacity)
+            torch.testing.assert_close(writer.generations_of(index), values // capacity)
+            assert len(rb) == min(end, capacity)
+            assert rb.write_count == end
+            stored = rb[:]
+            if tensordict:
+                torch.testing.assert_close(stored["index"], torch.arange(len(rb)))
+                stored = stored["next", "obs"]
+            torch.testing.assert_close(stored[index], values)
+        torch.testing.assert_close(stored, torch.arange(512, 896).roll(128))
+
+    def test_contiguous_write_rejects_dtype_change(self):
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(512))
+        rb.extend(TensorDict({("next", "obs"): torch.arange(256)}, [256]))
+        with pytest.raises(RuntimeError, match="dtypes match"):
+            rb.extend(TensorDict({("next", "obs"): torch.ones(256)}, [256]))
+
+    def test_contiguous_write_rejects_storage_view(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(512))
+        rb.extend(torch.arange(256))
+        with pytest.raises(RuntimeError, match="single memory location"):
+            rb.extend(rb[:])
+
+
 class TestWriterStateDict:
     def test_roundrobin_state_dict_restores_write_count(self):
         rb = ReplayBuffer(storage=LazyTensorStorage(10))

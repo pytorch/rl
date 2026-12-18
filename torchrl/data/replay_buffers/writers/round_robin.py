@@ -31,7 +31,11 @@ except ImportError:
         return tree_flat
 
 
-from torchrl.data.replay_buffers.storages import Storage
+from torchrl.data.replay_buffers.storages import (
+    LazyTensorStorage,
+    Storage,
+    TensorStorage,
+)
 from torchrl.data.replay_buffers.utils import _is_int
 
 # Generation buffers for storages up to this many slots are allocated in one
@@ -295,6 +299,20 @@ class RoundRobinWriter(Writer):
         self._mark_update_entities(index)
         return index
 
+    def _set_batch(self, index, data, start, capacity):
+        storage = self._storage
+        # For small batches the per-leaf checks cost more than indexed writes.
+        if (
+            not self._compilable
+            and len(index) >= 128
+            and type(storage) in (TensorStorage, LazyTensorStorage)
+            and storage.ndim == 1
+            and start + len(index) <= capacity
+        ):
+            storage._set(index, data, start=start)
+        else:
+            storage.set(index, data)
+
     def extend(self, data: Sequence) -> torch.Tensor:
         cur_size = self._cursor
         if is_tensor_collection(data) or isinstance(data, torch.Tensor):
@@ -318,7 +336,7 @@ class RoundRobinWriter(Writer):
         self._write_count += batch_size
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)
@@ -524,7 +542,7 @@ class TensorDictRoundRobinWriter(RoundRobinWriter):
             )
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along_dim0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)

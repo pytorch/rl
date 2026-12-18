@@ -10,6 +10,7 @@ particularly comparing lazy stacked tensordicts vs contiguous tensordicts.
 The lazy stack path is used when collectors write directly to a replay buffer,
 avoiding an intermediate contiguous buffer allocation.
 """
+
 import pytest
 import torch
 
@@ -74,6 +75,26 @@ def _create_initialized_storage(n_items, img_shape):
 
 class TestStorageWriteBenchmark:
     """Benchmarks for storage write operations."""
+
+    @pytest.mark.parametrize(
+        "shape,dtype",
+        [
+            ((8,), torch.float32),
+            ((3, 84, 84), torch.uint8),
+            ((3, 84, 84), torch.float32),
+        ],
+        ids=["vector", "pixels_uint8", "pixels_float32"],
+    )
+    def test_round_robin_extend(self, benchmark, shape, dtype):
+        """Measure repeated non-wrapping writes including writer bookkeeping."""
+        n = 512
+        data = TensorDict(
+            {"obs": torch.ones(n, *shape, dtype=dtype), "action": torch.randn(n, 4)},
+            batch_size=[n],
+        )
+        rb = ReplayBuffer(storage=LazyTensorStorage(2 * n))
+        rb.extend(data)
+        benchmark(rb.extend, data)
 
     @pytest.mark.parametrize("n_items,img_shape,desc", CONFIGS)
     def test_storage_write_lazystack(self, benchmark, n_items, img_shape, desc):

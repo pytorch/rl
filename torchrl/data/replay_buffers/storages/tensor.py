@@ -153,6 +153,23 @@ def _ensure_cleanup_handlers():
 from .base import Storage
 
 
+def _can_copy_slice(src, dst):
+    # A slice can silently cast data or allow a write from a view of storage
+    # that index_put_ would reject. Preserve indexed writes in those cases.
+    if type(src) is torch.Tensor and type(dst) is torch.Tensor:
+        return (
+            src.dtype == dst.dtype
+            and src.device == dst.device
+            and src.layout == dst.layout == torch.strided
+            and not (src.is_nested or dst.is_nested)
+            and src.shape[1:] == dst.shape[1:]
+            and src.untyped_storage() is not dst.untyped_storage()
+        )
+    if type(src) is TensorDict and type(dst) is TensorDict:
+        return all(_can_copy_slice(v, dst.get(k, None)) for k, v in src.items())
+    return False
+
+
 class TensorStorage(Storage):
     """A storage for tensors and tensordicts.
 
@@ -648,6 +665,9 @@ class TensorStorage(Storage):
         *,
         set_cursor: bool = True,
     ):
+        self._set(cursor, data, set_cursor=set_cursor)
+
+    def _set(self, cursor, data, *, set_cursor=True, start=None):
         if set_cursor:
             self._set_last_cursor(cursor)
 
@@ -677,6 +697,11 @@ class TensorStorage(Storage):
                     self._init(tree_map(lambda x: x[0], data))
             else:
                 self._init(data)
+
+        # The logical cursor stays a tensor for samplers and checkpoints.
+        # Only the physical assignment uses the writer's contiguous span.
+        if start is not None and _can_copy_slice(data, self._storage):
+            cursor = slice(start, start + len(cursor))
 
         if is_tensor_collection(data):
             # Filter data to only include keys present in storage.
