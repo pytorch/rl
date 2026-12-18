@@ -150,7 +150,7 @@ def _ensure_cleanup_handlers():
         _CLEANUP_HANDLERS_REGISTERED = True
 
 
-from .base import Storage
+from .base import _rand_indices_from_tensor_upper, Storage
 
 
 class TensorStorage(Storage):
@@ -259,10 +259,6 @@ class TensorStorage(Storage):
         self.ndim = ndim
         super().__init__(max_size, compilable=compilable)
         self.initialized = storage is not None
-        if self.initialized:
-            self._len = max_size
-        else:
-            self._len = 0
         self.device = (
             _make_ordinal_device(torch.device(device))
             if device != "auto"
@@ -270,9 +266,18 @@ class TensorStorage(Storage):
             if storage is not None
             else "auto"
         )
+        if self.initialized:
+            self._len = max_size
+        elif not self._compilable or self.device != "auto":
+            self._len = 0
+        else:
+            self._len_value = None
         self._storage = storage
         self._last_cursor = None
         self.__dict__["_storage_keys"] = None
+        self.__dict__["_total_shape_value"] = None
+        if self.initialized and not is_compiling():
+            _ = self._total_shape
 
     @property
     def _storage_keys(self) -> list | None:
@@ -309,31 +314,58 @@ class TensorStorage(Storage):
             return _len_value.value
         else:
             if _len_value is None:
-                _len_value = self._len_value = 0
-            return _len_value
+                device = getattr(self, "device", "auto")
+                if device == "auto":
+                    if is_compiling():
+                        raise RuntimeError(
+                            "Cannot read storage length while compiling before device is resolved."
+                        )
+                    return 0
+                _len_value = self._len_value = torch.zeros(
+                    (), dtype=torch.int64, device=device
+                )
+            return _len_value if is_compiling() else int(_len_value.item())
 
     @_len.setter
     def _len(self, value):
-        if not is_compiling() and not self._compilable:
+        if not self._compilable:
+            if not is_compiling():
+                _len_value = getattr(self, "_len_value", None)
+                if _len_value is None:
+                    _len_value = self._len_value = mp.Value("i", 0)
+                _len_value.value = value
+            else:
+                self._len_value = value
+        else:
             _len_value = getattr(self, "_len_value", None)
             if _len_value is None:
-                _len_value = self._len_value = mp.Value("i", 0)
-            _len_value.value = value
-        else:
-            self._len_value = value
+                device = getattr(self, "device", "auto")
+                target_device = None if device == "auto" else device
+                self._len_value = torch.as_tensor(
+                    value, dtype=torch.int64, device=target_device
+                ).reshape(())
+            elif isinstance(value, torch.Tensor):
+                _len_value.copy_(value)
+            else:
+                _len_value.fill_(value)
 
     @property
     def _total_shape(self):
         # Total shape, irrespective of how full the storage is
         _total_shape = getattr(self, "_total_shape_value", None)
         if _total_shape is None and self.initialized:
-            if is_tensor_collection(self._storage):
+            if is_tensor_collection(self._storage) or isinstance(
+                self._storage, torch.Tensor
+            ):
                 _total_shape = self._storage.shape[: self.ndim]
             else:
                 leaf = next(tree_iter(self._storage))
                 _total_shape = leaf.shape[: self.ndim]
             self.__dict__["_total_shape_value"] = _total_shape
-            self._len = torch.Size([self._len_along_dim0, *_total_shape[1:]]).numel()
+            if not is_compiling():
+                self._len = torch.Size(
+                    [self._len_along_dim0, *_total_shape[1:]]
+                ).numel()
         return _total_shape
 
     @property
@@ -387,18 +419,37 @@ class TensorStorage(Storage):
         if _total_shape is not None:
             return torch.Size([self._len_along_dim0] + list(_total_shape[1:]))
 
-    # TODO: Without this disable, compiler recompiles for back-to-back calls.
-    # Figuring out a way to avoid this disable would give better performance.
-    @compile_disable()
     def _rand_given_ndim(self, batch_size):
         return self._rand_given_ndim_impl(batch_size)
 
-    # At the moment, this is separated into its own function so that we can test
-    # it without the `disable` and detect if future updates to the
-    # compiler fix the recompile issue.
     def _rand_given_ndim_impl(self, batch_size):
         if self.ndim == 1:
             return super()._rand_given_ndim(batch_size)
+        if is_compiling() and self._compilable:
+            length = self._len
+            if isinstance(length, torch.Tensor):
+                total_shape = self._total_shape
+                if total_shape is not None:
+                    dim0_numel = total_shape[1:].numel()
+                    len_along_dim0 = torch.div(
+                        length + dim0_numel - 1, dim0_numel, rounding_mode="floor"
+                    )
+                    dim0_idx = _rand_indices_from_tensor_upper(
+                        len_along_dim0,
+                        batch_size,
+                        generator=self._rng,
+                        device=self.device,
+                    )
+                    other_idx = tuple(
+                        torch.randint(
+                            _dim,
+                            (batch_size,),
+                            generator=self._rng,
+                            device=self.device,
+                        )
+                        for _dim in total_shape[1:]
+                    )
+                    return (dim0_idx, *other_idx)
         shape = self.shape
         return tuple(
             torch.randint(_dim, (batch_size,), generator=self._rng, device=self.device)
@@ -553,13 +604,20 @@ class TensorStorage(Storage):
         return state
 
     def __setstate__(self, state):
-        len = state.pop("len__context", None)
-        if len is not None:
+        length = state.pop("len__context", None)
+        if length is not None:
             if not state["_compilable"]:
-                _len_value = mp.Value("i", len)
+                _len_value = mp.Value("i", length)
                 state["_len_value"] = _len_value
             else:
-                state["_len_value"] = len
+                device = state.get("device", "auto")
+                if not state.get("initialized", False) and device == "auto":
+                    state["_len_value"] = None
+                else:
+                    target_device = None if device == "auto" else device
+                    state["_len_value"] = torch.tensor(
+                        length, dtype=torch.int64, device=target_device
+                    )
         Storage.__setstate__(self, state)
 
     def state_dict(self) -> dict[str, Any]:
@@ -613,6 +671,8 @@ class TensorStorage(Storage):
         self.initialized = state_dict["initialized"]
         self._len = state_dict["_len"]
         self._bump_mutation_revision()
+        if self.initialized and not is_compiling():
+            _ = self._total_shape
 
     @implement_for("torch", "2.3", compilable=True)
     def _set_tree_map(self, cursor, data, storage):
@@ -638,7 +698,10 @@ class TensorStorage(Storage):
         else:
             leaf = next(tree_iter(data))
             numel = leaf.shape[:ndim].numel()
-        self._len = min(self._len + numel, self.max_size)
+        if self._compilable and is_compiling():
+            self._len = (self._len + numel).clamp_max(self.max_size)
+        else:
+            self._len = min(self._len + numel, self.max_size)
 
     @implement_for("torch", "2.0", None, compilable=True)
     def set(
@@ -666,9 +729,6 @@ class TensorStorage(Storage):
                     f"for per-item addition."
                 )
 
-        if set_cursor:
-            self._get_new_len(data, cursor)
-
         if not self.initialized:
             if not isinstance(cursor, INT_CLASSES):
                 if is_tensor_collection(data):
@@ -677,6 +737,9 @@ class TensorStorage(Storage):
                     self._init(tree_map(lambda x: x[0], data))
             else:
                 self._init(data)
+
+        if set_cursor:
+            self._get_new_len(data, cursor)
 
         if is_tensor_collection(data):
             # Filter data to only include keys present in storage.
@@ -880,7 +943,7 @@ class TensorStorage(Storage):
         else:
             return tree_map(lambda x: x[index], storage)
 
-    # TODO: Without this disable, compiler recompiles due to changing _len_value guards.
+    # Python __len__ must return an int; compiled internal paths read _len directly.
     @compile_disable()
     def __len__(self):
         return self._len
@@ -888,7 +951,12 @@ class TensorStorage(Storage):
     def _empty(self):
         # assuming that the data structure is the same, we don't need to to
         # anything if the cursor is reset to 0
-        self._len = 0
+        if (
+            not self._compilable
+            or self.device != "auto"
+            or getattr(self, "_len_value", None) is not None
+        ):
+            self._len = 0
         self._bump_mutation_revision()
 
     def _init(self):
@@ -1139,6 +1207,8 @@ class LazyTensorStorage(TensorStorage):
 
         self._storage = out
         self.initialized = True
+        if not is_compiling():
+            _ = self._total_shape
         if hasattr(self._storage, "shape"):
             torchrl_logger.info(
                 f"Initialized LazyTensorStorage with {self._storage.shape} shape"
@@ -1408,6 +1478,8 @@ class LazyMemmapStorage(LazyTensorStorage):
         self.initialized = state_dict["initialized"]
         self._len = state_dict["_len"]
         self._bump_mutation_revision()
+        if self.initialized and not is_compiling():
+            _ = self._total_shape
 
     def _init(
         self,
@@ -1473,11 +1545,13 @@ class LazyMemmapStorage(LazyTensorStorage):
         else:
             out = _init_pytree(self.scratch_dir, max_size_along_dim0, data)
         self._storage = out
+        self.initialized = True
         if hasattr(self._storage, "shape"):
             torchrl_logger.info(
                 f"Initialized LazyMemmapStorage with {self._storage.shape} shape"
             )
-        self.initialized = True
+        if not is_compiling():
+            _ = self._total_shape
 
     def get(self, index: int | Sequence[int] | slice) -> Any:
         if not self.initialized and self.shared_init:
