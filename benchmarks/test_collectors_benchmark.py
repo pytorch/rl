@@ -53,6 +53,7 @@ from torchrl.testing.mocking_classes import (
     ContinuousActionVecMockEnv,
     MockBatchedLockedEnv,
 )
+from torchrl.trainers import BatchSubSampler
 from torchrl.weight_update import MultiProcessWeightSyncScheme
 
 
@@ -71,6 +72,22 @@ def test_split_trajectories_many_short(benchmark):
     )
 
     benchmark(split_trajectories, rollout, trajectory_key="trajectory")
+
+
+@pytest.mark.parametrize(
+    "shape, dtype",
+    [((32,), torch.float32), ((3, 48, 48), torch.uint8)],
+    ids=["vector", "pixels"],
+)
+def test_batch_subsampler_short_windows(benchmark, shape, dtype):
+    rollout = TensorDict(
+        {
+            "observation": torch.zeros(16, 128, *shape, dtype=dtype),
+            ("next", "reward"): torch.zeros(16, 128, 1),
+        },
+        batch_size=[16, 128],
+    )
+    benchmark(BatchSubSampler(batch_size=128, sub_traj_len=8), rollout)
 
 
 class _ResetLatencyPixelEnv(PixelMockEnv):

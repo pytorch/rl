@@ -31,7 +31,7 @@ from torch import nn
 _has_tb = importlib.util.find_spec("tensorboard") is not None
 _has_hydra = importlib.util.find_spec("hydra") is not None
 
-from tensordict import TensorDict
+from tensordict import TensorDict, UnbatchedTensor
 from tensordict.nn import (
     NormalParamExtractor,
     ProbabilisticTensorDictModule,
@@ -1668,6 +1668,41 @@ class TestSubSampler:
         td_out = subsampler(td)
         expected_starts = {0, 1, 2} if use_mask else {0, 1, 2, 3}
         assert set(td_out["t"][:, 0].tolist()) == expected_starts
+
+    @pytest.mark.parametrize("window", [2, 5])
+    def test_subsampler_repeated_windows(self, window):
+        # Only the second trajectory has enough valid steps for a window.
+        obs = torch.arange(20.0).reshape(2, 2, 5).transpose(1, 2).requires_grad_()
+        td = TensorDict(
+            {
+                ("next", "observation"): obs,
+                "scale": UnbatchedTensor(torch.ones(2)),
+                ("collector", "mask"): torch.arange(5) < torch.tensor([[1], [window]]),
+            },
+            batch_size=[2, 5],
+            names=["env", "time"],
+        )
+        td.set_non_tensor("metadata", ["original"])
+        sampler = BatchSubSampler(
+            batch_size=3 * window, sub_traj_len=window, min_sub_traj_len=window
+        )
+        sample = sampler(td)
+        assert sample.names == [None, None]
+        result = sample["next", "observation"]
+        torch.testing.assert_close(result, obs[1, :window].expand(3, -1, -1))
+
+        result.sum().backward()
+        expected_grad = torch.zeros_like(obs)
+        expected_grad[1, :window] = 3
+        torch.testing.assert_close(obs.grad, expected_grad)
+
+        result[0].detach().zero_()
+        torch.testing.assert_close(result[1], obs[1, :window])
+        assert obs[1, 0, 0] == 10
+        sample["scale"].zero_()
+        torch.testing.assert_close(td["scale"], torch.ones(2))
+        sample["metadata"].append("sample")
+        assert td["metadata"] == ["original"]
 
     def test_subsampler_state_dict(self):
         trainer = mocking_trainer()
