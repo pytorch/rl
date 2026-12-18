@@ -796,6 +796,8 @@ def _slice_data(data: TensorDict, slice_len, pad_value):
         if pad_value is True:
             pad_value = 0
         padding = [0, slice_len - data.shape[-1]]
+        if pad_value == 0:
+            return pad(data, padding, value=0)
         # pad_value only fills the data; flags, rewards and discounts pad with zeros
         zero_padded = pad(data.select(*_ZERO_PAD_KEYS, strict=False), padding, value=0)
         return pad(data, padding, value=pad_value).update(zero_padded)
