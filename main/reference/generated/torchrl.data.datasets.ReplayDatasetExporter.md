@@ -40,7 +40,7 @@ See also
 conversion, and `StorageDataset` for a replay
 storage view accepted by `to_external()`.
 
-to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → _ExternalDatasetT_co[[source]](../../_modules/torchrl/data/datasets/adapters.html#ReplayDatasetExporter.to_external)
+to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → _ExternalDatasetT_co[[source]](../../_modules/torchrl/data/datasets/adapters.html#ReplayDatasetExporter.to_external)
 
 Convert a TorchRL map-style dataset to a native external dataset.
 

@@ -5,7 +5,7 @@
 Expose an external dataset as a TorchRL map-style dataset.
 
 Implement this protocol to make an external library's native dataset
-available as a finite [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) whose items are
+available as a finite [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) whose items are
 [`TensorDictBase`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase) instances. The result may be a lazy view
 or a materialized dataset.
 
@@ -33,7 +33,7 @@ See also
 conversion, and `StorageDataset` for the returned
 dataset interface.
 
-from_external(*dataset: _ExternalDatasetT_contra*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/adapters.html#ReplayDatasetImporter.from_external)
+from_external(*dataset: _ExternalDatasetT_contra*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/adapters.html#ReplayDatasetImporter.from_external)
 
 Create a TorchRL map-style dataset from a native dataset object.
 

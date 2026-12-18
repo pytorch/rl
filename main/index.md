@@ -130,6 +130,7 @@ and navigate to the previous ones whenever you want to learn more!
 - [Backend selection](reference/collectors.html#backend-selection)
 - [Process collection](reference/collectors.html#process-collection)
 - [Key Features](reference/collectors.html#key-features)
+- [Compiling a rollout](reference/collectors.html#compiling-a-rollout)
 - [Collection hooks](reference/collectors.html#collection-hooks)
 - [Quick Example](reference/collectors.html#quick-example)
 - [Removed legacy names](reference/collectors.html#removed-legacy-names)

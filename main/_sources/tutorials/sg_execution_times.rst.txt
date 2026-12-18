@@ -6,7 +6,7 @@
 
 Computation times
 =================
-**06:57.573** total execution time for 32 files **from tutorials**:
+**07:02.035** total execution time for 32 files **from tutorials**:
 
 .. container::
 
@@ -33,76 +33,76 @@ Computation times
      - Time
      - Mem (MB)
    * - :ref:`sphx_glr_tutorials_coding_dqn.py` (``coding_dqn.py``)
-     - 01:24.213
+     - 01:30.840
      - 0.0
    * - :ref:`sphx_glr_tutorials_mujoco_cube_bowl_macros.py` (``mujoco_cube_bowl_macros.py``)
-     - 00:56.732
-     - 0.0
-   * - :ref:`sphx_glr_tutorials_llm_wrappers.py` (``llm_wrappers.py``)
-     - 00:36.146
-     - 0.0
-   * - :ref:`sphx_glr_tutorials_coding_ddpg.py` (``coding_ddpg.py``)
-     - 00:30.012
+     - 00:57.457
      - 0.0
    * - :ref:`sphx_glr_tutorials_multiagent_ppo.py` (``multiagent_ppo.py``)
-     - 00:28.553
+     - 00:30.224
+     - 0.0
+   * - :ref:`sphx_glr_tutorials_llm_wrappers.py` (``llm_wrappers.py``)
+     - 00:30.006
+     - 0.0
+   * - :ref:`sphx_glr_tutorials_coding_ddpg.py` (``coding_ddpg.py``)
+     - 00:29.735
      - 0.0
    * - :ref:`sphx_glr_tutorials_lerobot_export.py` (``lerobot_export.py``)
-     - 00:28.216
+     - 00:28.117
      - 0.0
    * - :ref:`sphx_glr_tutorials_multiagent_competitive_ddpg.py` (``multiagent_competitive_ddpg.py``)
-     - 00:27.341
+     - 00:27.311
      - 0.0
    * - :ref:`sphx_glr_tutorials_torchrl_envs.py` (``torchrl_envs.py``)
-     - 00:26.998
-     - 0.0
-   * - :ref:`sphx_glr_tutorials_export.py` (``export.py``)
-     - 00:24.586
+     - 00:26.730
      - 0.0
    * - :ref:`sphx_glr_tutorials_coding_ppo.py` (``coding_ppo.py``)
-     - 00:23.962
+     - 00:24.102
+     - 0.0
+   * - :ref:`sphx_glr_tutorials_export.py` (``export.py``)
+     - 00:23.750
      - 0.0
    * - :ref:`sphx_glr_tutorials_pretrained_models.py` (``pretrained_models.py``)
-     - 00:09.378
+     - 00:10.853
      - 0.0
    * - :ref:`sphx_glr_tutorials_microduck.py` (``microduck.py``)
-     - 00:06.628
+     - 00:06.570
      - 0.0
    * - :ref:`sphx_glr_tutorials_evaluator.py` (``evaluator.py``)
-     - 00:06.470
+     - 00:06.507
      - 0.0
    * - :ref:`sphx_glr_tutorials_dqn_with_rnn.py` (``dqn_with_rnn.py``)
-     - 00:05.990
+     - 00:06.467
      - 0.0
    * - :ref:`sphx_glr_tutorials_torchrl_demo.py` (``torchrl_demo.py``)
-     - 00:05.438
+     - 00:05.412
      - 0.0
    * - :ref:`sphx_glr_tutorials_getting-started-5.py` (``getting-started-5.py``)
-     - 00:04.780
-     - 0.0
-   * - :ref:`sphx_glr_tutorials_multi_task.py` (``multi_task.py``)
-     - 00:04.400
+     - 00:05.069
      - 0.0
    * - :ref:`sphx_glr_tutorials_pendulum.py` (``pendulum.py``)
-     - 00:04.149
+     - 00:04.685
+     - 0.0
+   * - :ref:`sphx_glr_tutorials_multi_task.py` (``multi_task.py``)
+     - 00:04.500
      - 0.0
    * - :ref:`sphx_glr_tutorials_low_level_controller.py` (``low_level_controller.py``)
-     - 00:01.300
+     - 00:01.288
      - 0.0
    * - :ref:`sphx_glr_tutorials_rb_tutorial.py` (``rb_tutorial.py``)
-     - 00:00.894
+     - 00:00.921
      - 0.0
    * - :ref:`sphx_glr_tutorials_vla.py` (``vla.py``)
-     - 00:00.386
+     - 00:00.426
      - 0.0
    * - :ref:`sphx_glr_tutorials_collector_trajectory_assembly.py` (``collector_trajectory_assembly.py``)
-     - 00:00.335
+     - 00:00.332
      - 0.0
    * - :ref:`sphx_glr_tutorials_memory_efficient_rl.py` (``memory_efficient_rl.py``)
-     - 00:00.232
+     - 00:00.246
      - 0.0
    * - :ref:`sphx_glr_tutorials_recurrent_sequence_training.py` (``recurrent_sequence_training.py``)
-     - 00:00.116
+     - 00:00.161
      - 0.0
    * - :ref:`sphx_glr_tutorials_getting-started-3.py` (``getting-started-3.py``)
      - 00:00.076
@@ -111,20 +111,20 @@ Computation times
      - 00:00.069
      - 0.0
    * - :ref:`sphx_glr_tutorials_getting-started-1.py` (``getting-started-1.py``)
-     - 00:00.052
+     - 00:00.053
      - 0.0
    * - :ref:`sphx_glr_tutorials_getting-started-2.py` (``getting-started-2.py``)
-     - 00:00.047
-     - 0.0
-   * - :ref:`sphx_glr_tutorials_checkpointing.py` (``checkpointing.py``)
-     - 00:00.023
+     - 00:00.049
      - 0.0
    * - :ref:`sphx_glr_tutorials_getting-started-0.py` (``getting-started-0.py``)
-     - 00:00.022
+     - 00:00.025
+     - 0.0
+   * - :ref:`sphx_glr_tutorials_checkpointing.py` (``checkpointing.py``)
+     - 00:00.024
      - 0.0
    * - :ref:`sphx_glr_tutorials_trl_interop.py` (``trl_interop.py``)
-     - 00:00.015
+     - 00:00.016
      - 0.0
    * - :ref:`sphx_glr_tutorials_rlrender.py` (``rlrender.py``)
-     - 00:00.015
+     - 00:00.014
      - 0.0

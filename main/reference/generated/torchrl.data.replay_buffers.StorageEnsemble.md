@@ -32,7 +32,7 @@ See also
 
 as_dataset()[[source]](../../_modules/torchrl/data/replay_buffers/storages/ensemble.html#StorageEnsemble.as_dataset)
 
-Returns a map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) reading this storage.
+Returns a map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) reading this storage.
 
 See `StorageDataset` for the batched fetch and
 collation contract. Multi-dimensional storages are read through

@@ -2,13 +2,13 @@
 
 torchrl.data.tensordict_collate(*batch: Any*) → Any[[source]](../../_modules/torchrl/data/replay_buffers/dataloader.html#tensordict_collate)
 
-Collate function for a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) reading TorchRL storages or buffers.
+Collate function for a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) reading TorchRL storages or buffers.
 
 A batch that is already a tensor, a tensor collection or a tuple of them,
 as fetched by `StorageDataset` or yielded by
 [`ReplayBufferDataset`](torchrl.data.ReplayBufferDataset.html#torchrl.data.ReplayBufferDataset), is returned unchanged. A list of samples, as
 produced by per-item storages or by composing datasets with
-[`torch.utils.data.ConcatDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.ConcatDataset), is stacked: tensor collections
+[`torch.utils.data.ConcatDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.ConcatDataset), is stacked: tensor collections
 lazily when their shapes differ, tensors densely, and mappings or tuples
 element-wise. The default torch collation iterates a tensordict over its
 batch dimension and cannot be used.

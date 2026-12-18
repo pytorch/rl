@@ -2705,7 +2705,7 @@ from. This is not compatible with the <code class="docutils literal notranslate"
 if <code class="docutils literal notranslate"><span class="pre">sample_from_all=True</span></code>, this has no effect, as it defaults to the
 number of buffers. If <code class="docutils literal notranslate"><span class="pre">sample_from_all=False</span></code>, buffers will be
 sampled according to the probabilities <code class="docutils literal notranslate"><span class="pre">p</span></code>.</p></li>
-<li><p><strong>fractions</strong> (<em>sequence</em><em> of </em><a class="reference internal" href="torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float" title="torchrl.data.llm.TopKRewardSelector.float"><em>float</em></a><em> or </em><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.15)"><em>torch.Tensor</em></a><em>, </em><em>optional</em>) – fixed batch shares,
+<li><p><strong>fractions</strong> (<em>sequence</em><em> of </em><a class="reference internal" href="torchrl.data.llm.TopKRewardSelector.html#torchrl.data.llm.TopKRewardSelector.float" title="torchrl.data.llm.TopKRewardSelector.float"><em>float</em></a><em> or </em><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.16)"><em>torch.Tensor</em></a><em>, </em><em>optional</em>) – fixed batch shares,
 one nonnegative value per member, summing to 1. Counts use largest
 remainder rounding: floor each share, then assign remaining records
 by descending fractional remainder, breaking ties by member order.
@@ -2741,7 +2741,7 @@ since adding data would not make it sampleable.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="torchrl.data.replay_buffers.SamplerEnsemble.fractions">
-<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">fractions</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.15)"><span class="pre">Tensor</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></em><a class="headerlink" href="#torchrl.data.replay_buffers.SamplerEnsemble.fractions" title="Link to this definition">#</a></dt>
+<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">fractions</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor" title="(in PyTorch v2.16)"><span class="pre">Tensor</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></em><a class="headerlink" href="#torchrl.data.replay_buffers.SamplerEnsemble.fractions" title="Link to this definition">#</a></dt>
 <dd><p>The share of each batch taken from each member, or None.</p>
 <p>Returns a copy. Assign a new value to change the shares.</p>
 </dd></dl>

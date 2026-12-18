@@ -62,7 +62,7 @@ this drops the per-step gate buffers (`save_i/f/g/o/save_tanhc`)
 from the autograd save set and replays the forward kernel during
 backward. For `recurrent_backend="scan"` this swaps the
 `torch._higher_order_ops.scan` HOP for a python time-loop wrapped
-with [`torch.utils.checkpoint.checkpoint()`](https://docs.pytorch.org/docs/stable/checkpoint.html#torch.utils.checkpoint.checkpoint); gradients then
+with [`torch.utils.checkpoint.checkpoint()`](https://docs.pytorch.org/docs/stable/utils/checkpoint.html#torch.utils.checkpoint.checkpoint); gradients then
 match the `"pad"` (cuDNN) backend to float precision. Only
 `"none"` (default) and `"full"` are accepted today; the
 `"pad"` backend rejects non-`"none"` values because cuDNN

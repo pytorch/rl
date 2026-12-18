@@ -97,7 +97,7 @@ this tutorial. The ``lerobot`` extra requires Python 3.12 or newer.
 
  .. code-block:: none
 
-    /__w/_temp/lerobot-gallery-sLMCls/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
+    /__w/_temp/lerobot-gallery-ppBBq6/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
       warnings.warn(
 
 
@@ -200,11 +200,11 @@ the collector, replay buffer, and dataset adapter fit together.
 
  .. code-block:: none
 
-    2026-12-15 15:34:19,867 [torchrl][INFO]    Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
-    /__w/_temp/lerobot-gallery-sLMCls/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+    2026-12-17 23:39:54,221 [torchrl][INFO]    Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
+    /__w/_temp/lerobot-gallery-ppBBq6/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
       return super().__call__(*args, **kwargs)
-    2026-12-15 15:34:23,027 [torchrl][INFO]    Initialized LazyTensorStorage with torch.Size([250]) shape [END]
-    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 2471.97 examples/s]
+    2026-12-17 23:39:57,433 [torchrl][INFO]    Initialized LazyTensorStorage with torch.Size([250]) shape [END]
+    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 2718.22 examples/s]
 
 
 .. raw:: html
@@ -386,7 +386,7 @@ This example holds the whole recording in memory. For a larger collection,
 
  .. code-block:: none
 
-    /__w/_temp/lerobot-gallery-sLMCls/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+    /__w/_temp/lerobot-gallery-ppBBq6/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
       return super().__call__(*args, **kwargs)
 
 
@@ -497,7 +497,7 @@ we export the complete buffer instead of sampling it to update a policy.
 
  .. code-block:: none
 
-    2026-12-15 15:34:28,582 [torchrl][INFO]    Initialized LazyTensorStorage with torch.Size([500]) shape [END]
+    2026-12-17 23:40:02,748 [torchrl][INFO]    Initialized LazyTensorStorage with torch.Size([500]) shape [END]
 
 
 
@@ -839,9 +839,9 @@ transitions are not recreated.
 
  .. code-block:: none
 
-    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map:  74%|███████▎  | 184/250 [00:00<00:00, 1812.93 examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 1744.96 examples/s]
-    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map:  71%|███████   | 177/250 [00:00<00:00, 1745.67 examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 1705.08 examples/s]
-    2026-12-15 15:34:44,550 [torchrl][INFO]    Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-6tsv3am5/dataset [END]
+    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map:  82%|████████▏ | 204/250 [00:00<00:00, 2011.60 examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 1937.47 examples/s]
+    Map:   0%|          | 0/250 [00:00<?, ? examples/s]    Map:  80%|████████  | 200/250 [00:00<00:00, 1984.35 examples/s]    Map: 100%|██████████| 250/250 [00:00<00:00, 1909.71 examples/s]
+    2026-12-17 23:40:18,900 [torchrl][INFO]    Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-o9r8v4so/dataset [END]
 
 
 
@@ -1011,7 +1011,7 @@ Further reading
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 28.216 seconds)
+   **Total running time of the script:** (0 minutes 28.117 seconds)
 
 
 .. _sphx_glr_download_tutorials_lerobot_export.py:

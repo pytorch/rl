@@ -5,6 +5,7 @@
 - [Backend selection](collectors.html#backend-selection)
 - [Process collection](collectors.html#process-collection)
 - [Key Features](collectors.html#key-features)
+- [Compiling a rollout](collectors.html#compiling-a-rollout)
 - [Collection hooks](collectors.html#collection-hooks)
 - [Quick Example](collectors.html#quick-example)
 - [Removed legacy names](collectors.html#removed-legacy-names)

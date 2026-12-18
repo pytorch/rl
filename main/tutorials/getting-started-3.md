@@ -22,7 +22,7 @@ import tempfile
 ```
 
 There is no learning without data. In supervised learning, users are
-accustomed to using [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) and the like
+accustomed to using [`DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) and the like
 to integrate data in their training loop.
 Dataloaders are iterable objects that provide you with the data that you will
 be using to train your model.

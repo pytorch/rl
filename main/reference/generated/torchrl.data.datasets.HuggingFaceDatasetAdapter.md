@@ -71,7 +71,7 @@ tensor([0, 1])
 >>> hf_dataset.push_to_hub("organization/replay-data")
 ```
 
-from_external(*dataset: Any*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/huggingface.html#HuggingFaceDatasetAdapter.from_external)
+from_external(*dataset: Any*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/huggingface.html#HuggingFaceDatasetAdapter.from_external)
 
 Expose a Hugging Face dataset as a TorchRL map-style dataset.
 
@@ -92,7 +92,7 @@ Return type:
 
 Dataset[TensorDictBase]
 
-to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → Any[[source]](../../_modules/torchrl/data/datasets/huggingface.html#HuggingFaceDatasetAdapter.to_external)
+to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → Any[[source]](../../_modules/torchrl/data/datasets/huggingface.html#HuggingFaceDatasetAdapter.to_external)
 
 Convert a TorchRL map-style dataset to a Hugging Face dataset.
 

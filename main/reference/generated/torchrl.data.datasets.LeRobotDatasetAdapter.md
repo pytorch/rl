@@ -92,7 +92,7 @@ Examples
 >>> native.push_to_hub(private=True)
 ```
 
-from_external(*dataset: Any*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/lerobot_adapter.html#LeRobotDatasetAdapter.from_external)
+from_external(*dataset: Any*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)][[source]](../../_modules/torchrl/data/datasets/lerobot_adapter.html#LeRobotDatasetAdapter.from_external)
 
 Expose native LeRobot frames through a lazy TensorDict dataset.
 
@@ -112,7 +112,7 @@ Return type:
 
 Dataset[TensorDictBase]
 
-to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → Any[[source]](../../_modules/torchrl/data/datasets/lerobot_adapter.html#LeRobotDatasetAdapter.to_external)
+to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → Any[[source]](../../_modules/torchrl/data/datasets/lerobot_adapter.html#LeRobotDatasetAdapter.to_external)
 
 Write ordered TensorDict frames to a new finalized LeRobot dataset.
 

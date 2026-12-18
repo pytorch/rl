@@ -2,11 +2,11 @@
 
 *class*torchrl.data.ReplayBufferDataset(*replay_buffer: [ReplayBuffer](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer)*, ***, *num_batches: int | None = None*)[[source]](../../_modules/torchrl/data/replay_buffers/dataloader.html#ReplayBufferDataset)
 
-A [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset) streaming batches from a replay buffer.
+A [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset) streaming batches from a replay buffer.
 
 Iterating the dataset iterates the buffer: every item is one batch of
 `replay_buffer.batch_size` elements with the buffer transforms applied.
-Pass the dataset to a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) with
+Pass the dataset to a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) with
 `batch_size=None` and [`tensordict_collate()`](torchrl.data.tensordict_collate.html#torchrl.data.tensordict_collate) to sample in worker
 processes. Each worker holds its own copy of the buffer, so the sampler and
 the transforms run in the worker and `num_batches` is split between

@@ -54,7 +54,7 @@ this drops the per-step gate buffers (`save_r/z/n/save_gh_n`)
 from the autograd save set and replays the forward kernel during
 backward. For `recurrent_backend="scan"` this swaps the
 `torch._higher_order_ops.scan` HOP for a python time-loop wrapped
-with [`torch.utils.checkpoint.checkpoint()`](https://docs.pytorch.org/docs/stable/checkpoint.html#torch.utils.checkpoint.checkpoint). Only `"none"`
+with [`torch.utils.checkpoint.checkpoint()`](https://docs.pytorch.org/docs/stable/utils/checkpoint.html#torch.utils.checkpoint.checkpoint). Only `"none"`
 (default) and `"full"` are accepted; the `"pad"` backend rejects
 non-`"none"` values because cuDNN manages its own backward
 workspace. Default: `"none"`.

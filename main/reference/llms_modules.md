@@ -36,6 +36,6 @@ input/output formats across training and inference pipelines.
 Thin adapters enabling seamless interoperability between TorchRL and
 Hugging Face `trl`. See also [TRL Interoperability: Using TorchRL Buffers and HF Reward Models Together](../tutorials/trl_interop.html#trl-interop-tutorial).
 
-| [`TorchRLBufferDataset`](generated/torchrl.modules.llm.TorchRLBufferDataset.html#torchrl.modules.llm.TorchRLBufferDataset)(replay_buffer, ...[, ...]) | An [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset) backed by a TorchRL [`ReplayBuffer`](generated/torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer). |
+| [`TorchRLBufferDataset`](generated/torchrl.modules.llm.TorchRLBufferDataset.html#torchrl.modules.llm.TorchRLBufferDataset)(replay_buffer, ...[, ...]) | An [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset) backed by a TorchRL [`ReplayBuffer`](generated/torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer). |
 | --- | --- |
 | [`HFRewardModelWrapper`](generated/torchrl.modules.llm.HFRewardModelWrapper.html#torchrl.modules.llm.HFRewardModelWrapper)(*args, **kwargs) | A [`TensorDictModuleBase`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModuleBase.html#tensordict.nn.TensorDictModuleBase) that wraps a Hugging Face reward model. |

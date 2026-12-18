@@ -2,7 +2,7 @@
 
 *class*torchrl.modules.llm.TorchRLBufferDataset(*replay_buffer: [ReplayBuffer](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer)*, *batch_size: int*, ***, *keys: list[[NestedKey](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.NestedKey.html#tensordict.NestedKey)] | None = None*, *device: [device](https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device) | str | None = None*, *num_batches: int | None = 1*)[[source]](../../_modules/torchrl/modules/llm/trl_interop.html#TorchRLBufferDataset)
 
-An [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset) backed by a TorchRL [`ReplayBuffer`](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer).
+An [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset) backed by a TorchRL [`ReplayBuffer`](torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer).
 
 The PyTorch dataset can be consumed directly by
 `transformers.Trainer`. Trainers such as `trl.GRPOTrainer`
@@ -17,7 +17,7 @@ step limit.
 
 Note
 
-This class implements [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset) (no
+This class implements [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset) (no
 `__len__`), which is the safest choice for online / infinite replay
 buffers. If you need a finite dataset with a known length, iterate
 for a fixed number of steps yourself and collect the results.

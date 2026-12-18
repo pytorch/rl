@@ -2730,9 +2730,9 @@ the latent is carried from one imagined step to the next; its
 shape and dtype come from running the world model’s encoder once
 on a zero observation of <code class="docutils literal notranslate"><span class="pre">base_env</span></code>, so the world model must
 already be on <code class="docutils literal notranslate"><span class="pre">device</span></code>.</p></li>
-<li><p><strong>batch_size</strong> (<a class="reference external" href="https://docs.pytorch.org/docs/stable/size.html#torch.Size" title="(in PyTorch v2.15)"><em>torch.Size</em></a><em>, </em><em>optional</em>) – batch size for the env. Defaults
+<li><p><strong>batch_size</strong> (<a class="reference external" href="https://docs.pytorch.org/docs/stable/size.html#torch.Size" title="(in PyTorch v2.16)"><em>torch.Size</em></a><em>, </em><em>optional</em>) – batch size for the env. Defaults
 to <code class="docutils literal notranslate"><span class="pre">base_env.batch_size</span></code>.</p></li>
-<li><p><strong>device</strong> (<a class="reference external" href="https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device" title="(in PyTorch v2.15)"><em>torch.device</em></a><em>, </em><em>optional</em>) – device for the env. Defaults to
+<li><p><strong>device</strong> (<a class="reference external" href="https://docs.pytorch.org/docs/stable/tensor_attributes.html#torch.device" title="(in PyTorch v2.16)"><em>torch.device</em></a><em>, </em><em>optional</em>) – device for the env. Defaults to
 <code class="docutils literal notranslate"><span class="pre">base_env.device</span></code>.</p></li>
 <li><p><strong>latent_key</strong> (<em>NestedKey</em><em>, </em><em>optional</em>) – the key under which the latent
 state is stored. Defaults to <code class="docutils literal notranslate"><span class="pre">&quot;latent&quot;</span></code>.</p></li>

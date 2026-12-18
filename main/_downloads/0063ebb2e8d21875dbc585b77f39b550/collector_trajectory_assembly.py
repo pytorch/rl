@@ -78,7 +78,8 @@ print(data["collector", "traj_ids"])
 print(data["next", "done"].squeeze(-1))
 
 ######################################################################
-# We can count how many complete episodes fell within this batch:
+# In tensor-based environments, :ref:`compiled_rollout_collection` preserves these
+# episode boundaries. We can count how many episodes ended in this batch:
 
 n_episodes = data["next", "done"].sum().item()
 print(f"This batch of {data.shape[0]} frames contains {n_episodes} episodes.")

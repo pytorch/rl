@@ -2,10 +2,10 @@
 
 *class*torchrl.data.replay_buffers.StorageDataset(*storage: [Storage](torchrl.data.replay_buffers.Storage.html#torchrl.data.replay_buffers.Storage)*, ***, *share_memory: bool = True*)[[source]](../../_modules/torchrl/data/replay_buffers/dataloader.html#StorageDataset)
 
-A map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) reading a TorchRL storage.
+A map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) reading a TorchRL storage.
 
 The dataset has one item per storage entry and a
-[`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) reads it with any torch sampler and
+[`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) reads it with any torch sampler and
 worker processes. `__getitems__` fetches an index batch with a single
 `get()` call, so the loader
 receives one batch rather than a list of items: pass

@@ -35,7 +35,7 @@ buffer.shutdown()
 | --- | --- |
 | [`RateLimitedReplayBuffer`](generated/torchrl.data.RateLimitedReplayBuffer.html#torchrl.data.RateLimitedReplayBuffer)(*args[, ...]) | A replay buffer with a cumulative sample-to-insert ratio limit. |
 | [`OfflineToOnlineReplayBuffer`](generated/torchrl.data.OfflineToOnlineReplayBuffer.html#torchrl.data.OfflineToOnlineReplayBuffer)(offline_dataset, *) | A replay buffer combining an immutable offline dataset with a growing online buffer. |
-| [`ReplayBufferDataset`](generated/torchrl.data.ReplayBufferDataset.html#torchrl.data.ReplayBufferDataset)(replay_buffer, *[, ...]) | A [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset) streaming batches from a replay buffer. |
+| [`ReplayBufferDataset`](generated/torchrl.data.ReplayBufferDataset.html#torchrl.data.ReplayBufferDataset)(replay_buffer, *[, ...]) | A [`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset) streaming batches from a replay buffer. |
 | [`ReplayBufferEnsemble`](generated/torchrl.data.ReplayBufferEnsemble.html#torchrl.data.ReplayBufferEnsemble)(*args[, ...]) | Sample multiple replay buffers through one interface. |
 | [`PrioritizedReplayBuffer`](generated/torchrl.data.PrioritizedReplayBuffer.html#torchrl.data.PrioritizedReplayBuffer)(*args[, ...]) | Prioritized replay buffer. |
 | [`TensorDictReplayBuffer`](generated/torchrl.data.TensorDictReplayBuffer.html#torchrl.data.TensorDictReplayBuffer)(*args[, ...]) | TensorDict-specific wrapper around the [`ReplayBuffer`](generated/torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer) class. |
@@ -432,10 +432,10 @@ are rejected explicitly.
 ### Reading buffers with `torch.utils.data`
 
 [`as_dataset()`](generated/torchrl.data.replay_buffers.Storage.html#torchrl.data.replay_buffers.Storage.as_dataset) wraps a storage in a
-map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) and
+map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) and
 [`as_dataset()`](generated/torchrl.data.ReplayBuffer.html#torchrl.data.ReplayBuffer.as_dataset) wraps a buffer in a
-[`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset), so a
-[`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) can own the parallelism of the sample
+[`torch.utils.data.IterableDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.IterableDataset), so a
+[`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) can own the parallelism of the sample
 path. Pass [`tensordict_collate()`](generated/torchrl.data.tensordict_collate.html#torchrl.data.tensordict_collate) as `collate_fn`: the
 default torch collation does not handle tensordicts.
 
@@ -443,7 +443,7 @@ A storage dataset reads like any map-style dataset. Torch samplers pick the
 indices and every index batch is fetched with a single storage read. The
 collate function also stacks lists of samples, lazily when their shapes
 differ, so storage datasets compose with
-[`torch.utils.data.ConcatDataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.ConcatDataset) and per-item storages such as
+[`torch.utils.data.ConcatDataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.ConcatDataset) and per-item storages such as
 [`ListStorage`](generated/torchrl.data.replay_buffers.ListStorage.html#torchrl.data.replay_buffers.ListStorage):
 
 ```
@@ -505,7 +505,7 @@ are scanned once per worker rather than once per batch:
 ... assert batch["obs"].shape == (32, 3)
 ```
 
-| [`tensordict_collate`](generated/torchrl.data.tensordict_collate.html#torchrl.data.tensordict_collate)(batch) | Collate function for a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) reading TorchRL storages or buffers. |
+| [`tensordict_collate`](generated/torchrl.data.tensordict_collate.html#torchrl.data.tensordict_collate)(batch) | Collate function for a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader) reading TorchRL storages or buffers. |
 | --- | --- |
 
 ### Detecting overwritten slots: generation stamps

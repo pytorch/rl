@@ -421,11 +421,11 @@ collector.shutdown()
 ```
 
 ```
-Collected batch: torch.Size([200]), reward: -5.53
-Collected batch: torch.Size([200]), reward: -5.74
-Collected batch: torch.Size([200]), reward: -5.34
-Collected batch: torch.Size([200]), reward: -6.77
-Collected batch: torch.Size([200]), reward: -5.58
+Collected batch: torch.Size([200]), reward: -7.00
+Collected batch: torch.Size([200]), reward: -5.71
+Collected batch: torch.Size([200]), reward: -7.01
+Collected batch: torch.Size([200]), reward: -7.47
+Collected batch: torch.Size([200]), reward: -6.75
 ```
 
 For asynchronous collection (useful when training takes longer than
@@ -476,7 +476,7 @@ print("Prioritized sample indices:", info["index"][:5], "...") # First 5 indices
 ```
 
 ```
-Prioritized sample indices: tensor([42, 80, 57, 31, 48]) ...
+Prioritized sample indices: tensor([75, 96, 28, 0, 26]) ...
 ```
 
 ## Loss Functions
@@ -598,10 +598,10 @@ env.close()
 ```
 
 ```
-Step 0: loss=0.989
-Step 5: loss=0.671
-Step 10: loss=0.428
-Step 15: loss=0.225
+Step 0: loss=0.994
+Step 5: loss=0.680
+Step 10: loss=0.392
+Step 15: loss=0.264
 ```
 
 This is a minimal example - a production DQN would include target network
@@ -641,7 +641,7 @@ folder contains production-ready implementations of:
 - [GitHub](https://github.com/pytorch/rl)
 - [Contributing Guide](https://github.com/pytorch/rl/blob/main/CONTRIBUTING.md)
 
-**Total running time of the script:** (0 minutes 5.438 seconds)
+**Total running time of the script:** (0 minutes 5.412 seconds)
 
 [`Download Jupyter notebook: torchrl_demo.ipynb`](../_downloads/36fe09d5d4546649ee1a029c7144936e/torchrl_demo.ipynb)
 

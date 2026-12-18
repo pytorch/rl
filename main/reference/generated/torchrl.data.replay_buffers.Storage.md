@@ -8,7 +8,7 @@ Every storage must have a set, get and __len__ methods implemented.
 Get and set should support integers as well as list of integers.
 
 `as_dataset()` wraps a storage in a map-style
-[`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) that a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader)
+[`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) that a [`torch.utils.data.DataLoader`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.DataLoader)
 reads with any torch sampler, fetching every index batch through a single
 `get()` call.
 
@@ -17,7 +17,7 @@ make sure that it is compatible with the buffer size.
 
 as_dataset() → [StorageDataset](torchrl.data.replay_buffers.StorageDataset.html#torchrl.data.replay_buffers.StorageDataset)[[source]](../../_modules/torchrl/data/replay_buffers/storages/base.html#Storage.as_dataset)
 
-Returns a map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset) reading this storage.
+Returns a map-style [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset) reading this storage.
 
 See `StorageDataset` for the batched fetch and
 collation contract. Multi-dimensional storages are read through

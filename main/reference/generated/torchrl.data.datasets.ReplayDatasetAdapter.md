@@ -34,7 +34,7 @@ See also
 [`ReplayDatasetImporter`](torchrl.data.datasets.ReplayDatasetImporter.html#torchrl.data.datasets.ReplayDatasetImporter) for one-way
 integrations.
 
-from_external(*dataset: _ExternalDatasetT_contra*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]
+from_external(*dataset: _ExternalDatasetT_contra*, */*) → [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]
 
 Create a TorchRL map-style dataset from a native dataset object.
 
@@ -53,7 +53,7 @@ Return type:
 
 Dataset[TensorDictBase]
 
-to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → _ExternalDatasetT_co
+to_external(*dataset: [Dataset](https://docs.pytorch.org/docs/stable/utils/data.html#torch.utils.data.Dataset)[[TensorDictBase](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase)]*, */*) → _ExternalDatasetT_co
 
 Convert a TorchRL map-style dataset to a native external dataset.
 

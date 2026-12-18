@@ -36,7 +36,7 @@ torch.manual_seed(0)
 ```
 
 ```
-<torch._C.Generator object at 0x7fc8c75f2510>
+<torch._C.Generator object at 0x7f735acde810>
 ```
 
 ## Why collectors return fixed-size chunks
@@ -128,7 +128,8 @@ tensor([False, False, False, False, False, False, False, False, False, False,
  False, False, False, False, False, False, False, False, False, False])
 ```
 
-We can count how many complete episodes fell within this batch:
+In tensor-based environments, [Compiling a rollout](../reference/collectors.html#compiled-rollout-collection) preserves these
+episode boundaries. We can count how many episodes ended in this batch:
 
 ```
 n_episodes = data["next", "done"].sum().item()
@@ -637,7 +638,7 @@ between collectors, storages and samplers for recovering episode
 boundaries from a replay buffer.
 - [TorchRL documentation](https://pytorch.org/rl/)
 
-**Total running time of the script:** (0 minutes 0.335 seconds)
+**Total running time of the script:** (0 minutes 0.332 seconds)
 
 [`Download Jupyter notebook: collector_trajectory_assembly.ipynb`](../_downloads/a2c17acd7f5b44ec53e851e28c3416ac/collector_trajectory_assembly.ipynb)
 

@@ -68,7 +68,7 @@ Collectors Deep Dive: Trajectory Assembly
  .. code-block:: none
 
 
-    <torch._C.Generator object at 0x7fc8c75f2510>
+    <torch._C.Generator object at 0x7f735acde810>
 
 
 
@@ -204,11 +204,12 @@ marks where each episode ends:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 81-82
+.. GENERATED FROM PYTHON SOURCE LINES 81-83
 
-We can count how many complete episodes fell within this batch:
+In tensor-based environments, :ref:`compiled_rollout_collection` preserves these
+episode boundaries. We can count how many episodes ended in this batch:
 
-.. GENERATED FROM PYTHON SOURCE LINES 82-86
+.. GENERATED FROM PYTHON SOURCE LINES 83-87
 
 .. code-block:: Python
 
@@ -229,7 +230,7 @@ We can count how many complete episodes fell within this batch:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 87-95
+.. GENERATED FROM PYTHON SOURCE LINES 88-96
 
 Reassembling trajectories with ``split_trajectories``
 -----------------------------------------------------
@@ -240,7 +241,7 @@ as a flat interleaved stream. :func:`~torchrl.collectors.utils.split_trajectorie
 takes a flat batch with ``("collector", "traj_ids")`` and returns a
 zero-padded ``TensorDict`` of shape ``(num_trajectories, max_length)``.
 
-.. GENERATED FROM PYTHON SOURCE LINES 95-101
+.. GENERATED FROM PYTHON SOURCE LINES 96-102
 
 .. code-block:: Python
 
@@ -276,13 +277,13 @@ zero-padded ``TensorDict`` of shape ``(num_trajectories, max_length)``.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 102-105
+.. GENERATED FROM PYTHON SOURCE LINES 103-106
 
 Because episodes have different lengths, shorter ones are padded with
 zeros. The ``("collector", "mask")`` key tells you which time-steps
 contain real data (``True``) and which are padding (``False``):
 
-.. GENERATED FROM PYTHON SOURCE LINES 105-108
+.. GENERATED FROM PYTHON SOURCE LINES 106-109
 
 .. code-block:: Python
 
@@ -371,13 +372,13 @@ contain real data (``True``) and which are padding (``False``):
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 109-112
+.. GENERATED FROM PYTHON SOURCE LINES 110-113
 
 When computing losses on this padded tensor, **always multiply by the
 mask** (or index with it) so that padding does not leak into your
 gradients. This is especially important for recurrent models.
 
-.. GENERATED FROM PYTHON SOURCE LINES 114-131
+.. GENERATED FROM PYTHON SOURCE LINES 115-132
 
 ``done`` vs ``truncated`` and the mask
 ---------------------------------------
@@ -397,7 +398,7 @@ and the ``done`` / ``truncated`` flags are preserved so that you can
 treat natural terminations and artificial truncations differently in
 your value-function bootstrap.
 
-.. GENERATED FROM PYTHON SOURCE LINES 131-135
+.. GENERATED FROM PYTHON SOURCE LINES 132-136
 
 .. code-block:: Python
 
@@ -419,7 +420,7 @@ your value-function bootstrap.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 136-143
+.. GENERATED FROM PYTHON SOURCE LINES 137-144
 
 Padded vs nested tensors
 ------------------------
@@ -429,7 +430,7 @@ longest trajectory. If your episodes vary a lot in length this wastes
 memory. Passing ``as_nested=True`` returns a
 :class:`~tensordict.TensorDict` backed by nested tensors instead:
 
-.. GENERATED FROM PYTHON SOURCE LINES 143-150
+.. GENERATED FROM PYTHON SOURCE LINES 144-151
 
 .. code-block:: Python
 
@@ -454,13 +455,13 @@ memory. Passing ``as_nested=True`` returns a
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 151-154
+.. GENERATED FROM PYTHON SOURCE LINES 152-155
 
 **Recommendation:** use the default (padded) for simplicity and broad
 compatibility. Switch to ``as_nested=True`` when episode lengths are
 highly variable and memory is a concern.
 
-.. GENERATED FROM PYTHON SOURCE LINES 156-164
+.. GENERATED FROM PYTHON SOURCE LINES 157-165
 
 Getting complete trajectories with ``trajs_per_batch``
 -------------------------------------------------------
@@ -471,7 +472,7 @@ argument tells the collector to buffer partial trajectories internally
 and yield only once it has accumulated the requested number of
 finished episodes.
 
-.. GENERATED FROM PYTHON SOURCE LINES 164-179
+.. GENERATED FROM PYTHON SOURCE LINES 165-180
 
 .. code-block:: Python
 
@@ -516,13 +517,13 @@ finished episodes.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 180-183
+.. GENERATED FROM PYTHON SOURCE LINES 181-184
 
 Every row is a **complete** episode. The mask confirms this — each
 trajectory starts at step 0 and runs until the episode's natural (or
 truncated) end:
 
-.. GENERATED FROM PYTHON SOURCE LINES 183-186
+.. GENERATED FROM PYTHON SOURCE LINES 184-187
 
 .. code-block:: Python
 
@@ -571,7 +572,7 @@ truncated) end:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 187-194
+.. GENERATED FROM PYTHON SOURCE LINES 188-195
 
 ``traj_format`` controls the batch layout. ``"padded"`` (the current
 default — it will change to ``"cat"`` in torchrl v0.16) stacks the
@@ -581,7 +582,7 @@ and delimited by ``("next", "done")`` and ``("collector", "traj_ids")``.
 Prefer it when episode lengths vary widely or frames are large (e.g.
 images), since no memory is spent on padding:
 
-.. GENERATED FROM PYTHON SOURCE LINES 194-209
+.. GENERATED FROM PYTHON SOURCE LINES 195-210
 
 .. code-block:: Python
 
@@ -627,7 +628,7 @@ images), since no memory is spent on padding:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 210-232
+.. GENERATED FROM PYTHON SOURCE LINES 211-233
 
 Storing transitions and sampling trajectory slices
 ---------------------------------------------------
@@ -652,7 +653,7 @@ This is the approach used in the
   ids, the write cursor) the sampler uses to recover episode boundaries
   from the buffer, and its blind spots.
 
-.. GENERATED FROM PYTHON SOURCE LINES 232-244
+.. GENERATED FROM PYTHON SOURCE LINES 233-245
 
 .. code-block:: Python
 
@@ -675,14 +676,14 @@ This is the approach used in the
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 245-249
+.. GENERATED FROM PYTHON SOURCE LINES 246-250
 
 We extend the buffer with the **flat** collector batch (``data``, shape
 ``(200,)``), not with the pre-assembled trajectory tensor.  The
 ``SliceSampler`` reads the ``("next", "done")`` flags in this flat
 storage to figure out where episodes start and stop.
 
-.. GENERATED FROM PYTHON SOURCE LINES 249-257
+.. GENERATED FROM PYTHON SOURCE LINES 250-258
 
 .. code-block:: Python
 
@@ -720,12 +721,12 @@ storage to figure out where episodes start and stop.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 258-260
+.. GENERATED FROM PYTHON SOURCE LINES 259-261
 
 With ``batch_size=32`` and ``slice_len=16`` the sampler must draw
 exactly ``32 // 16 = 2`` contiguous trajectory slices per call:
 
-.. GENERATED FROM PYTHON SOURCE LINES 260-264
+.. GENERATED FROM PYTHON SOURCE LINES 261-265
 
 .. code-block:: Python
 
@@ -746,7 +747,7 @@ exactly ``32 // 16 = 2`` contiguous trajectory slices per call:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 265-284
+.. GENERATED FROM PYTHON SOURCE LINES 266-285
 
 Each sampled batch contains contiguous slices of 16 steps drawn from
 the stored transitions. A typical training loop looks like this:
@@ -768,7 +769,7 @@ the stored transitions. A typical training loop looks like this:
             loss.backward()
             optim.step()
 
-.. GENERATED FROM PYTHON SOURCE LINES 286-294
+.. GENERATED FROM PYTHON SOURCE LINES 287-295
 
 Asynchronous collection with ``collector.start()``
 ---------------------------------------------------
@@ -779,7 +780,7 @@ decouple collection from training entirely using
 background thread and writes flat transitions into the buffer
 continuously while your training loop samples from it.
 
-.. GENERATED FROM PYTHON SOURCE LINES 294-318
+.. GENERATED FROM PYTHON SOURCE LINES 295-319
 
 .. code-block:: Python
 
@@ -814,13 +815,13 @@ continuously while your training loop samples from it.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 319-322
+.. GENERATED FROM PYTHON SOURCE LINES 320-323
 
 The collector is now filling ``rb_async`` in the background with flat
 transitions. The ``SliceSampler`` will carve contiguous 16-step slices
 out of this flat storage, respecting episode boundaries.
 
-.. GENERATED FROM PYTHON SOURCE LINES 322-334
+.. GENERATED FROM PYTHON SOURCE LINES 323-335
 
 .. code-block:: Python
 
@@ -862,11 +863,11 @@ out of this flat storage, respecting episode boundaries.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 335-336
+.. GENERATED FROM PYTHON SOURCE LINES 336-337
 
 When you are done, shut the collector down:
 
-.. GENERATED FROM PYTHON SOURCE LINES 336-339
+.. GENERATED FROM PYTHON SOURCE LINES 337-340
 
 .. code-block:: Python
 
@@ -880,13 +881,13 @@ When you are done, shut the collector down:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 340-343
+.. GENERATED FROM PYTHON SOURCE LINES 341-344
 
 This pattern is especially useful when environment stepping is slow
 (e.g. physics simulators or LLM inference): the training loop never
 idles waiting for new data, and the buffer is always fresh.
 
-.. GENERATED FROM PYTHON SOURCE LINES 345-376
+.. GENERATED FROM PYTHON SOURCE LINES 346-377
 
 Conclusion
 ----------
@@ -923,7 +924,7 @@ Useful next resources
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.335 seconds)
+   **Total running time of the script:** (0 minutes 0.332 seconds)
 
 
 .. _sphx_glr_download_tutorials_collector_trajectory_assembly.py:
