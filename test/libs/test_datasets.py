@@ -2669,6 +2669,55 @@ def test_openx_streaming_sample_requires_slices(monkeypatch):
     assert next(iter(dataset)).shape == torch.Size([5])
 
 
+@pytest.mark.parametrize("mode", ["iterate", "sample"])
+def test_openx_streaming_pad_value_fills_only_data(monkeypatch, mode):
+    steps = [
+        {
+            "observation": {"state": [float(i + 1)]},
+            "action": [float(i + 1)],
+            "reward": float(i == 2),
+            "discount": 1.0,
+            "is_first": i == 0,
+            "is_last": i == 2,
+            "is_terminal": i == 2,
+        }
+        for i in range(3)
+    ]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(
+            load_dataset=lambda *args, **kwargs: [{"data.pickle": {"steps": steps}}]
+        ),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    if mode == "iterate":
+        dataset = OpenXExperienceReplay(
+            "fake_id", streaming=True, shuffle=False, slice_len=5, pad=-1.0
+        )
+        data = next(iter(dataset))
+    else:
+        dataset = OpenXExperienceReplay(
+            "fake_id",
+            streaming=True,
+            shuffle=False,
+            batch_size=5,
+            slice_len=5,
+            pad=-1.0,
+        )
+        data = dataset.sample()
+    assert data["observation", "state"].squeeze(-1).tolist() == [1, 2, 3, -1, -1]
+    assert data["action"].squeeze(-1).tolist() == [1, 2, 3, -1, -1]
+    # the padding steps are not episode starts, terminal steps or rewards
+    assert data["is_init"].tolist() == [True, False, False, False, False]
+    for key in ("done", "terminated"):
+        flags = data["next", key].squeeze(-1).tolist()
+        assert flags == [False, False, True, False, False]
+    assert not data["next", "truncated"].any()
+    assert data["next", "reward"].squeeze(-1).tolist() == [0, 0, 1, 0, 0]
+    assert data["discount"].tolist() == [1, 1, 1, 0, 0]
+
+
 @pytest.mark.parametrize("mode", ["iterate", "sample", "download"])
 def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
     # berkeley_autolab_ur5 / taco_play style: the last step repeats the one

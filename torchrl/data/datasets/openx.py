@@ -41,6 +41,17 @@ _has_datasets = importlib.util.find_spec("datasets", None) is not None
 _has_tv = importlib.util.find_spec("torchvision", None) is not None
 _OPENX_STAGING_MARKER = ".torchrl-openx"
 _MISSING_SLICES = "A batch size with streaming=True requires num_slices or slice_len."
+_ZERO_PAD_KEYS = (
+    "is_init",
+    "done",
+    "terminated",
+    "truncated",
+    ("next", "done"),
+    ("next", "terminated"),
+    ("next", "truncated"),
+    ("next", "reward"),
+    "discount",
+)
 
 
 class OpenXExperienceReplay(BaseDatasetExperienceReplay):
@@ -68,7 +79,9 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         replacement (bool, optional): Sample slices with replacement. Defaults to
             ``None`` (enabled for cached slices, disabled for streams).
         pad (bool or float, optional): Short streamed slices use zero for either boolean,
-            or the given numeric value. ``None`` (default) raises on short slices.
+            or the given numeric value. The value fills step data such as observations and actions;
+            padding steps always get zero rewards and discounts and ``False`` flags.
+            ``None`` (default) raises on short slices.
         strict_length (bool, optional): Require full-length cached slices. Defaults to ``True``.
         sampler (Sampler, optional): Custom sampler. ``None`` (default) selects one for the mode.
         writer (Writer, optional): Replay writer. ``None`` (default) selects an immutable writer.
@@ -782,7 +795,12 @@ def _slice_data(data: TensorDict, slice_len, pad_value):
             )
         if pad_value is True:
             pad_value = 0
-        return pad(data, [0, slice_len - data.shape[-1]], value=pad_value)
+        padding = [0, slice_len - data.shape[-1]]
+        if pad_value == 0:
+            return pad(data, padding, value=0)
+        # pad_value only fills the data; flags, rewards and discounts pad with zeros
+        zero_padded = pad(data.select(*_ZERO_PAD_KEYS, strict=False), padding, value=0)
+        return pad(data, padding, value=pad_value).update(zero_padded)
 
     if data.ndim == 1:
         random_range = torch.randint(0, data.shape[-1] - slice_len + 1, ()).item()
