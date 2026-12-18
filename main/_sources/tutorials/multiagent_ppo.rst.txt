@@ -1094,7 +1094,7 @@ The steps include:
 
  .. code-block:: none
 
-    episode_reward_mean = 0:   0%|          | 0/5 [00:00<?, ?it/s]    episode_reward_mean = -0.5980234146118164:  20%|██        | 1/5 [00:06<00:25,  6.39s/it]    episode_reward_mean = 0.25845715403556824:  40%|████      | 2/5 [00:12<00:18,  6.21s/it]    episode_reward_mean = 0.9968888759613037:  60%|██████    | 3/5 [00:18<00:12,  6.19s/it]     episode_reward_mean = 1.4448435306549072:  80%|████████  | 4/5 [00:24<00:06,  6.08s/it]    episode_reward_mean = 1.919274926185608: 100%|██████████| 5/5 [00:29<00:00,  5.85s/it] 
+    episode_reward_mean = 0:   0%|          | 0/5 [00:00<?, ?it/s]    episode_reward_mean = -0.7510506510734558:  20%|██        | 1/5 [00:06<00:24,  6.09s/it]    episode_reward_mean = 0.06660816073417664:  40%|████      | 2/5 [00:12<00:18,  6.02s/it]    episode_reward_mean = 0.6907065510749817:  60%|██████    | 3/5 [00:17<00:11,  5.97s/it]     episode_reward_mean = 1.1267149448394775:  80%|████████  | 4/5 [00:23<00:05,  5.94s/it]    episode_reward_mean = 1.5126335620880127: 100%|██████████| 5/5 [00:29<00:00,  5.86s/it]
 
 
 
@@ -1225,7 +1225,7 @@ Here are a few videos of some possible scenarios you can try in VMAS.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 30.224 seconds)
+   **Total running time of the script:** (0 minutes 29.789 seconds)
 
 
 .. _sphx_glr_download_tutorials_multiagent_ppo.py:
