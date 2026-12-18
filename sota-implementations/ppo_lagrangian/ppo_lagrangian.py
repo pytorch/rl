@@ -54,7 +54,9 @@ def make_env(env_name: str, device: torch.device) -> TransformedEnv:
     )
 
 
-def make_models(env: TransformedEnv, num_cells: list[int], device: torch.device):
+def make_models(
+    env: TransformedEnv, num_cells: list[int], device: torch.device
+) -> tuple[ProbabilisticActor, ValueOperator, ValueOperator]:
     """Build the Gaussian policy, the reward critic and the cost critic."""
     observation_dim = env.observation_spec["observation"].shape[-1]
     action_spec = env.action_spec_unbatched
@@ -122,7 +124,7 @@ def main(cfg: DictConfig):
     )
     data_buffer = TensorDictReplayBuffer(
         storage=LazyTensorStorage(cfg.collector.frames_per_batch, device=device),
-        sampler=SamplerWithoutReplacement(),
+        sampler=SamplerWithoutReplacement(drop_last=True),
         batch_size=cfg.loss.mini_batch_size,
     )
 
