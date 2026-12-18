@@ -166,6 +166,12 @@ def main(cfg: DictConfig):
             cfg.logger.backend,
             logger_name="ppo_lagrangian",
             experiment_name=generate_exp_name("PPOLag", cfg.env.env_name),
+            wandb_kwargs={
+                "mode": cfg.logger.mode,
+                "config": dict(cfg),
+                "project": cfg.logger.project_name,
+                "group": cfg.logger.group_name,
+            },
         )
 
     num_mini_batches = cfg.collector.frames_per_batch // cfg.loss.mini_batch_size

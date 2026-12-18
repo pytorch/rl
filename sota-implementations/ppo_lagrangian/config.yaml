@@ -30,6 +30,9 @@ loss:
 
 logger:
   backend: csv
+  project_name: ppo_lagrangian
+  group_name: null
+  mode: online
 
 hydra:
   job:
