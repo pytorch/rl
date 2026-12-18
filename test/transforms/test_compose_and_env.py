@@ -1021,10 +1021,8 @@ class TestCroSeq:
     @pytest.mark.parametrize("mask_key", ("mask", ("collector", "mask")))
     def test_crop_mask(self, mask_key):
         a = torch.arange(20).view(1, 1, 20, 1).expand(3, 4, 20, 2).clone()
-        mask = a < 21
-        mask[0] = a[0] < 15
-        mask[1] = a[1] < 16
-        mask[1] = a[2] < 14
+        lengths = torch.tensor([13, 16, 20]).view(3, 1, 1, 1)
+        mask = a < lengths
         tensordict = TensorDict(
             {"a": a, mask_key: mask},
             [3, 4, 20, 2],
@@ -1033,8 +1031,13 @@ class TestCroSeq:
         with pytest.raises(RuntimeError, match="Cannot sample trajectories of length"):
             _ = t(tensordict)
         t = RandomCropTensorDict(13, -2, mask_key=mask_key)
+        torch.manual_seed(0)
         tensordict_crop = t(tensordict)
-        assert tensordict_crop.shape == torch.Size([3, 4, 13, 2])
+        # Each column has its own draw, including rows with just one legal crop.
+        draws = torch.rand(3, 4, 1, 2, generator=torch.Generator().manual_seed(0))
+        starts = (draws * (lengths - 13 + 1)).long()
+        expected = starts + torch.arange(13).view(1, 1, 13, 1)
+        torch.testing.assert_close(tensordict_crop["a"], expected)
         assert tensordict_crop[mask_key].all()
 
     def test_crop_full_length(self):
