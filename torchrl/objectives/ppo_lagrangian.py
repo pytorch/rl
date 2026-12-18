@@ -12,7 +12,11 @@ from tensordict.nn import dispatch, ProbabilisticTensorDictSequential, TensorDic
 from tensordict.utils import NestedKey
 
 from torchrl.objectives.ppo import ClipPPOLoss
-from torchrl.objectives.utils import _maybe_add_or_extend_key, distance_loss
+from torchrl.objectives.utils import (
+    _clip_value_loss,
+    _maybe_add_or_extend_key,
+    distance_loss,
+)
 
 
 class PPOLagrangianLoss(ClipPPOLoss):
@@ -41,8 +45,8 @@ class PPOLagrangianLoss(ClipPPOLoss):
     Args:
         actor_network (ProbabilisticTensorDictSequential): policy operator.
         critic_network (TensorDictModule): reward value operator.
-        cost_critic_network (TensorDictModule): cost value operator. It must
-            write the ``cost_value`` key.
+        cost_critic_network (TensorDictModule): cost value operator. It
+            writes the ``cost_value`` key (configurable with :meth:`set_keys`).
 
     Keyword Args:
         cost_limit (float): the episode cost limit :math:`d` the constraint
@@ -55,7 +59,9 @@ class PPOLagrangianLoss(ClipPPOLoss):
             cost advantages are each standardized before they are combined.
             Defaults to ``False``.
         **kwargs: forwarded to :class:`~torchrl.objectives.ClipPPOLoss`.
-            ``advantage_norm`` is not supported.
+            ``critic_coeff``, ``loss_critic_type``, ``clip_value`` and
+            ``separate_losses`` apply to the cost critic as to the reward
+            critic. ``advantage_norm`` is not supported.
 
     The loss outputs the :class:`~torchrl.objectives.ClipPPOLoss` entries, plus
     ``"loss_cost_critic"`` and ``"lagrange_multiplier"`` (for logging).
@@ -170,7 +176,13 @@ class PPOLagrangianLoss(ClipPPOLoss):
         if cost_critic_network is None:
             raise ValueError("PPOLagrangianLoss requires a cost_critic_network.")
         if self.functional:
-            self.convert_to_functional(cost_critic_network, "cost_critic_network")
+            self.convert_to_functional(
+                cost_critic_network,
+                "cost_critic_network",
+                compare_against=(
+                    list(actor_network.parameters()) if self.separate_losses else None
+                ),
+            )
         else:
             self.cost_critic_network = cost_critic_network
             self.cost_critic_network_params = None
@@ -230,6 +242,14 @@ class PPOLagrangianLoss(ClipPPOLoss):
             )
         if self.separate_losses:
             tensordict = tensordict.detach()
+        old_cost_value = None
+        if self.clip_value:
+            old_cost_value = tensordict.get(self.tensor_keys.cost_value, None)
+            if old_cost_value is None:
+                raise KeyError(
+                    f"clip_value is set, but {self.tensor_keys.cost_value!r} is not "
+                    "in the input tensordict. The cost GAE module writes it."
+                )
         if self.functional:
             with self.cost_critic_network_params.to_module(
                 self.cost_critic_network, preserve_module_state=False
@@ -241,11 +261,19 @@ class PPOLagrangianLoss(ClipPPOLoss):
             cost_value = self.cost_critic_network(tensordict).get(
                 self.tensor_keys.cost_value
             )
+        cost_value_target = cost_value_target.to(cost_value.dtype)
         loss = distance_loss(
-            cost_value_target.to(cost_value.dtype),
-            cost_value,
-            loss_function=self.loss_critic_type,
+            cost_value_target, cost_value, loss_function=self.loss_critic_type
         )
+        if old_cost_value is not None:
+            loss, _ = _clip_value_loss(
+                old_cost_value,
+                cost_value,
+                self.clip_value,
+                cost_value_target,
+                loss,
+                self.loss_critic_type,
+            )
         if self.critic_coeff is not None:
             loss = self.critic_coeff * loss
         return loss
@@ -271,7 +299,7 @@ class PPOLagrangianLoss(ClipPPOLoss):
                 -1
             ),
         )
-        td_out.set("lagrange_multiplier", penalty)
+        td_out.set("lagrange_multiplier", penalty.clone())
         return td_out
 
     @torch.no_grad()
@@ -287,7 +315,6 @@ class PPOLagrangianLoss(ClipPPOLoss):
         # The costs come from the caller, so they are moved to the buffer.
         episode_cost = episode_cost.to(self.lagrange_multiplier)
         if episode_cost.numel():
-            # Projected gradient ascent on lambda * (J_c - d).
             constraint_violation = episode_cost.mean() - self.cost_limit
             updated = self.lagrange_multiplier + (
                 self.lagrange_multiplier_lr * constraint_violation

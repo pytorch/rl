@@ -9,7 +9,7 @@ import argparse
 import pytest
 import torch
 from tensordict import TensorDict
-from tensordict.nn import NormalParamExtractor, TensorDictModule
+from tensordict.nn import NormalParamExtractor, TensorDictModule, TensorDictSequential
 from torch import nn
 
 from torchrl.modules import ProbabilisticActor, TanhNormal, ValueOperator
@@ -155,6 +155,89 @@ class TestPPOLagrangian:
             parameter.grad is None
             for parameter in loss.actor_network_params.values(True, True)
         )
+
+    @pytest.mark.parametrize("separate_losses", [True, False])
+    def test_separate_losses_keeps_cost_critic_off_shared_actor_params(
+        self, seeded, separate_losses
+    ):
+        """With separate_losses, the cost critic loss does not train a trunk shared with the actor."""
+        trunk = TensorDictModule(
+            nn.Linear(OBSERVATION_DIM, 8), in_keys=["observation"], out_keys=["hidden"]
+        )
+        actor = ProbabilisticActor(
+            TensorDictSequential(
+                trunk,
+                TensorDictModule(
+                    nn.Sequential(nn.Linear(8, 2 * ACTION_DIM), NormalParamExtractor()),
+                    in_keys=["hidden"],
+                    out_keys=["loc", "scale"],
+                ),
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+            return_log_prob=True,
+        )
+        cost_critic = TensorDictSequential(
+            trunk,
+            ValueOperator(nn.Linear(8, 1), in_keys=["hidden"], out_keys=["cost_value"]),
+        )
+        loss = PPOLagrangianLoss(
+            actor,
+            _make_critic("state_value"),
+            cost_critic,
+            cost_limit=10.0,
+            separate_losses=separate_losses,
+        )
+        loss(_make_batch(actor))["loss_cost_critic"].backward()
+        actor_params_trained = any(
+            parameter.grad is not None and parameter.grad.abs().sum() > 0
+            for parameter in loss.actor_network_params.values(True, True)
+        )
+        assert actor_params_trained is not separate_losses
+
+    def test_clip_value_clips_cost_critic(self, seeded):
+        """clip_value bounds the cost critic update around the stored cost value, as for the reward critic."""
+        actor = _make_actor()
+        cost_critic = _make_critic("cost_value")
+        loss = PPOLagrangianLoss(
+            actor,
+            _make_critic("state_value"),
+            cost_critic,
+            cost_limit=10.0,
+            loss_critic_type="l2",
+            critic_coeff=1.0,
+            clip_value=0.1,
+        )
+        batch = _make_batch(actor)
+        batch["state_value"] = torch.zeros(BATCH, 1)
+        with torch.no_grad():
+            predicted_cost = cost_critic(batch.clone())["cost_value"]
+        # Stored values 1.0 away from the prediction, so the 0.1 clip binds.
+        batch["cost_value"] = predicted_cost + torch.where(
+            torch.arange(BATCH).unsqueeze(-1) % 2 == 0, 1.0, -1.0
+        )
+        target = batch["cost_value_target"]
+        clipped_cost = batch["cost_value"] + (
+            predicted_cost - batch["cost_value"]
+        ).clamp(-0.1, 0.1)
+        expected = torch.maximum(
+            (target - predicted_cost).pow(2), (target - clipped_cost).pow(2)
+        ).mean()
+        torch.testing.assert_close(loss(batch)["loss_cost_critic"], expected)
+
+    def test_logged_multiplier_keeps_the_value_used_by_the_loss(self, seeded):
+        """The logged multiplier is not rewritten by a later multiplier update."""
+        actor = _make_actor()
+        loss = PPOLagrangianLoss(
+            actor,
+            _make_critic("state_value"),
+            _make_critic("cost_value"),
+            cost_limit=10.0,
+            lagrange_multiplier_init=0.5,
+        )
+        logged = loss(_make_batch(actor))["lagrange_multiplier"]
+        loss.update_lagrange_multiplier(torch.tensor([100.0]))
+        assert logged == 0.5
 
     def test_nested_cost_advantage_key(self, seeded):
         """A nested cost advantage key set with set_keys is read instead of the default one."""
