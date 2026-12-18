@@ -1143,6 +1143,36 @@ class TestSamplers:
         rb.sample()
         assert rb.sampler._fetch_traj is False
 
+    @pytest.mark.parametrize("storage_cls", [LazyTensorStorage, LazyStackStorage])
+    def test_slice_sampler_nested_flags(self, storage_cls):
+        # Only the last step is a slice boundary. Keep the stored flags at
+        # interior steps even when they differ from the trajectory boundaries.
+        steps = torch.arange(4).unsqueeze(-1)
+        data = TensorDict(
+            {
+                "traj": torch.zeros(4, dtype=torch.long),
+                ("env", "done"): steps == 1,
+                ("env", "terminated"): steps == 1,
+                ("state", "init"): steps == 2,
+            },
+            [4],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=storage_cls(8),
+            sampler=SliceSampler(
+                slice_len=4,
+                traj_key="traj",
+                truncated_key=("env", "truncated"),
+                init_key=("state", "init"),
+            ),
+        )
+        rb.extend(data)
+        sample = rb.sample(4)
+        torch.testing.assert_close(sample["env", "truncated"], steps == 3)
+        torch.testing.assert_close(sample["env", "done"], (steps == 1) | (steps == 3))
+        torch.testing.assert_close(sample["env", "terminated"], steps == 1)
+        torch.testing.assert_close(sample["state", "init"], (steps == 0) | (steps == 2))
+
     def test_slice_sampler_explicit_traj_key_no_auto(self):
         """Explicit traj_key should bypass auto-detection entirely."""
         torch.manual_seed(0)

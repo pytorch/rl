@@ -10,11 +10,16 @@ from multiprocessing.context import get_spawning_popen
 from typing import Any, Literal
 
 import torch
-from tensordict import is_tensor_collection
+from tensordict import is_tensor_collection, TensorDict
 from tensordict.utils import NestedKey, unravel_key
 
 from torchrl._utils import _replace_last, logger
-from torchrl.data.replay_buffers.storages import Storage, TensorStorage
+from torchrl.data.replay_buffers.storages import (
+    LazyMemmapStorage,
+    LazyTensorStorage,
+    Storage,
+    TensorStorage,
+)
 from torchrl.data.replay_buffers.utils import (
     _auto_device,
     _end_to_start_stop,
@@ -1411,13 +1416,13 @@ class SliceSampler(Sampler):
             else:
                 truncated[seq_length.cumsum(0) - 1] = 1
             index = index.to(torch.long).unbind(-1)
-            st_index = storage[index]
-            done = st_index.get(done_key, default=None)
+            done, terminated, init = self._stored_slice_flags(
+                storage, index, done_key, terminated_key
+            )
             if done is None:
                 done = truncated.clone()
             else:
                 done = done | truncated
-            terminated = st_index.get(terminated_key, default=None)
             if terminated is None:
                 terminated = torch.zeros_like(truncated)
             info = {
@@ -1429,7 +1434,7 @@ class SliceSampler(Sampler):
                 info[("collector", "mask")] = mask_flat
             self._maybe_emit_init_marker(
                 info,
-                self._init_flags_from(st_index),
+                init,
                 num_slices,
                 seq_length,
                 target_seq_length,
@@ -1447,6 +1452,28 @@ class SliceSampler(Sampler):
             target_seq_length,
         )
         return index, info
+
+    def _stored_slice_flags(self, storage, index, done_key, terminated_key):
+        # The replay buffer will gather the full sample once it has our indices.
+        # Only bypass get() for built-in dense storages. Custom storages can
+        # transform rows on read, and remote stores could fetch entire columns.
+        dense = type(storage) in (
+            TensorStorage,
+            LazyTensorStorage,
+            LazyMemmapStorage,
+        ) and isinstance(storage._storage, TensorDict)
+        data = storage._storage if dense else storage[index]
+        done = data.get(done_key, default=None)
+        terminated = data.get(terminated_key, default=None)
+        init = self._init_flags_from(data)
+        if dense:
+            if done is not None:
+                done = done[index]
+            if terminated is not None:
+                terminated = terminated[index]
+            if init is not None:
+                init = init[index]
+        return done, terminated, init
 
     def _init_flags_from(self, st_index) -> torch.Tensor | None:
         """Read the ``init_key`` entry from already gathered samples."""
