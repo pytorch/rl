@@ -128,7 +128,7 @@ print("random action: \n", env.action_spec.rand())
 
 ```
 random action:
- tensor([-0.5698])
+ tensor([-0.9195])
 ```
 
 Out of these specs, the `done_spec` deserves a special attention. In TorchRL,
@@ -391,7 +391,7 @@ plt.imshow(data.get("pixels").numpy())
 ![torchrl envs](../_images/sphx_glr_torchrl_envs_001.png)
 
 ```
-<matplotlib.image.AxesImage object at 0x7f91dddac290>
+<matplotlib.image.AxesImage object at 0x7f031a0e3ed0>
 ```
 
 Let's have a look at what the tensordict contains:
@@ -909,7 +909,7 @@ env.foo
 ```
 
 ```
-'bar_dc6285a2-fb3b-11f1-9c05-46206905c769'
+'bar_e771f7c4-fbc8-11f1-b67e-c689b59bd1c2'
 ```
 
 ```
@@ -937,7 +937,7 @@ foo_list # needs to be instantiated, for instance using list
 ```
 
 ```
-<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f9186d1fad0>
+<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f031bc34890>
 ```
 
 ```
@@ -945,7 +945,7 @@ list(foo_list)
 ```
 
 ```
-['bar_de2e461e-fb3b-11f1-8a38-46206905c769', 'bar_de2ff54a-fb3b-11f1-a3b1-46206905c769', 'bar_de0e511a-fb3b-11f1-a8d7-46206905c769']
+['bar_e91b3374-fbc8-11f1-a35d-c689b59bd1c2', 'bar_e9240d28-fbc8-11f1-8eb6-c689b59bd1c2', 'bar_e9284c3a-fbc8-11f1-8c52-c689b59bd1c2']
 ```
 
 Similarly, methods can also be accessed:
@@ -1087,8 +1087,8 @@ print("std: :", data.get("observation").std(0)) # Approx 1
 ```
 
 ```
-mean: : tensor([-0.1127, -0.2684, -0.2282])
-std: : tensor([1.0340, 1.0687, 1.0926])
+mean: : tensor([ 0.1815, -0.3050, -0.0372])
+std: : tensor([1.2730, 1.1508, 1.1878])
 ```
 
 In **parallel envs** things are slightly more complicated, as we need to
@@ -1140,8 +1140,8 @@ data: TensorDict(batch_size=[3,5], fields={
  observation: f32[4],
  terminated: bool[1],
  truncated: bool[1]})
-mean: : tensor([-0.0990, 0.1714, 0.2076])
-std: : tensor([1.0946, 1.2275, 1.1430])
+mean: : tensor([-0.2295, 0.1350, 0.1965])
+std: : tensor([1.0535, 1.2533, 1.0990])
 ```
 
 The count is slightly higher than the number of steps (since we
@@ -1164,7 +1164,7 @@ del env
 update counts: tensor([18.])
 ```
 
-**Total running time of the script:** (0 minutes 26.823 seconds)
+**Total running time of the script:** (0 minutes 26.793 seconds)
 
 [`Download Jupyter notebook: torchrl_envs.ipynb`](../_downloads/3cb02b3346194d0f8cfea19dd5243c89/torchrl_envs.ipynb)
 
