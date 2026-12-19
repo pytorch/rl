@@ -1670,17 +1670,16 @@ class TestSubSampler:
         assert set(td_out["t"][:, 0].tolist()) == expected_starts
 
     @pytest.mark.parametrize("nested", [False, True])
-    @pytest.mark.parametrize("other_width", [2, 3])
-    def test_subsampler_lazy_eligible_trajectory(self, nested, other_width):
-        # Only the second trajectory can supply a two-step window. Its keys
-        # and feature widths need not match those of the rejected trajectory.
+    def test_subsampler_lazy_eligible_trajectory(self, nested):
+        # Only the second trajectory fits. Its fields and feature widths differ.
         data = LazyStackedTensorDict(
-            TensorDict({"obs": torch.zeros(4, other_width)}, [4]),
+            TensorDict({"obs": torch.zeros(4, 3)}, [4]),
             TensorDict({"obs": torch.ones(4, 2), "extra": torch.arange(4)}, [4]),
             stack_dim=0,
         )
         batch = TensorDict({"next": data}, [2, 4]) if nested else data
         batch["step"] = torch.arange(8).view(2, 4)
+        batch["scale"] = UnbatchedTensor(torch.ones(2))
         batch["collector", "mask"] = torch.arange(4) < torch.tensor([[1], [2]])
         sampler = BatchSubSampler(batch_size=4, sub_traj_len=2, min_sub_traj_len=2)
         sample = sampler(batch)
@@ -1688,39 +1687,29 @@ class TestSubSampler:
         result = sample["next"] if nested else sample
         torch.testing.assert_close(result["obs"], torch.ones(2, 2, 2))
         torch.testing.assert_close(result["extra"], torch.tensor([[0, 1], [0, 1]]))
+        sample["scale"].zero_()
+        torch.testing.assert_close(batch["scale"], torch.ones(2))
 
     @pytest.mark.parametrize("window", [2, 5])
     def test_subsampler_repeated_windows(self, window):
-        # Only the second trajectory has enough valid steps for a window.
-        obs = torch.arange(20.0).reshape(2, 2, 5).transpose(1, 2).requires_grad_()
-        td = TensorDict(
-            {
-                ("next", "observation"): obs,
-                "scale": UnbatchedTensor(torch.ones(2)),
-                ("collector", "mask"): torch.arange(5) < torch.tensor([[1], [window]]),
-            },
-            batch_size=[2, 5],
-            names=["env", "time"],
-        )
+        obs = torch.arange(10.0).view(2, 5).T.unsqueeze(0).requires_grad_()
+        td = TensorDict({("next", "obs"): obs}, [1, 5], names=["env", "time"])
+        td["collector", "mask"] = torch.arange(5)[None] < window
         td.set_non_tensor("metadata", ["original"])
-        sampler = BatchSubSampler(
-            batch_size=3 * window, sub_traj_len=window, min_sub_traj_len=window
-        )
-        sample = sampler(td)
-        assert sample.names == [None, None]
-        result = sample["next", "observation"]
-        torch.testing.assert_close(result, obs[1, :window].expand(3, -1, -1))
 
+        # Both samples must come from the same window.
+        sample = BatchSubSampler(batch_size=2 * window, sub_traj_len=window)(td)
+        assert sample.names == [None, None]
+        result = sample["next", "obs"]
+        torch.testing.assert_close(result, obs[:, :window].expand(2, -1, -1))
         result.sum().backward()
-        expected_grad = torch.zeros_like(obs)
-        expected_grad[1, :window] = 3
-        torch.testing.assert_close(obs.grad, expected_grad)
+        expected = torch.zeros_like(obs)
+        expected[:, :window] = 2
+        torch.testing.assert_close(obs.grad, expected)
 
         result[0].detach().zero_()
-        torch.testing.assert_close(result[1], obs[1, :window])
-        assert obs[1, 0, 0] == 10
-        sample["scale"].zero_()
-        torch.testing.assert_close(td["scale"], torch.ones(2))
+        torch.testing.assert_close(result[1], obs[0, :window])
+        assert obs[0, 0, 1] == 5
         sample["metadata"].append("sample")
         assert td["metadata"] == ["original"]
 

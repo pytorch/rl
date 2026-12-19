@@ -2916,44 +2916,42 @@ class BatchSubSampler(TrainerHookBase):
             )
 
         seq_idx = seq_idx + torch.arange(sub_traj_len, device=seq_idx.device)
-        td = self._select_windows(batch, traj_idx, seq_idx)
-        if ("collector", "mask") in batch.keys(True) and not td.get(
-            ("collector", "mask")
-        ).all():
-            raise RuntimeError("Sampled invalid steps")
-        return td
-
-    def _select_windows(
-        self, batch: TensorDictBase, traj_idx: torch.Tensor, seq_idx: torch.Tensor
-    ) -> TensorDictBase:
-        # Select lazy rows before reading their keys. Unselected trajectories
-        # can hide keys or have incompatible feature shapes.
-        if isinstance(batch, LazyStackedTensorDict):
-            batch = batch[traj_idx]
-            traj_idx = torch.arange(seq_idx.shape[0], device=traj_idx.device)
         rows = traj_idx.unsqueeze(-1)
 
-        def select_window(value):
-            if isinstance(value, LazyStackedTensorDict):
-                return self._select_windows(value, traj_idx, seq_idx)
-            # Shared metadata must be independent of the original rollout.
+        def select_steps(value, rows):
             if isinstance(value, NonTensorData):
                 return value.empty(batch_size=seq_idx.shape).clone()
             if isinstance(value, UnbatchedTensor):
                 return value.clone()
             return value[rows, seq_idx]
 
-        # Treat nested lazy stacks as leaves so dense siblings can still
-        # gather just their sampled steps.
-        return batch.apply(
-            select_window,
-            is_leaf=lambda cls: (
-                default_is_leaf(cls)
-                or issubclass(cls, (NonTensorData, LazyStackedTensorDict))
-            ),
-            batch_size=seq_idx.shape,
-            call_on_unbatched=True,
-        )
+        def select_window(value):
+            if not isinstance(value, LazyStackedTensorDict):
+                return select_steps(value, rows)
+            # Excluded trajectories can hide keys or have incompatible shapes.
+            # Select lazy rows first, then index time within those rows.
+            local_rows = torch.arange(batch_size, device=traj_idx.device)[:, None]
+            return value[traj_idx].apply(
+                lambda t: select_steps(t, local_rows),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
+
+        if isinstance(batch, LazyStackedTensorDict):
+            td = select_window(batch)
+        else:
+            td = batch.apply(
+                select_window,
+                is_leaf=lambda cls: default_is_leaf(cls)
+                or issubclass(cls, (NonTensorData, LazyStackedTensorDict)),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
+        if ("collector", "mask") in batch.keys(True) and not td.get(
+            ("collector", "mask")
+        ).all():
+            raise RuntimeError("Sampled invalid steps")
+        return td
 
     def state_dict(self) -> dict[str, Any]:
         return {}
