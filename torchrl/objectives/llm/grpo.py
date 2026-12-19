@@ -1023,11 +1023,12 @@ class CISPOLoss(GRPOLoss):
     def _compute_policy_objective(
         self, log_weight: torch.Tensor, advantage: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        # CISPO: use clipped importance weights directly
+        # CISPO: detach clipped importance weights so gradients flow through
+        # log_weight even when the ratio is clamped.
         log_weight_clip = log_weight.clamp(*self._clip_bounds)
         clip_fraction = (log_weight_clip != log_weight).to(log_weight.dtype).mean()
-        ratio = log_weight_clip.exp()
-        gain = ratio * advantage
+        ratio = log_weight_clip.exp().detach()
+        gain = ratio * log_weight * advantage
         return -gain, clip_fraction
 
 
