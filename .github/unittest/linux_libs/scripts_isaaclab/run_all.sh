@@ -43,7 +43,7 @@ printf "* Installing tensordict\n"
 if [[ "${RELEASE:-0}" == 0 ]]; then
   python -m pip install --no-deps git+https://github.com/pytorch/tensordict.git
 else
-  python -m pip install --no-deps "tensordict>=0.15.2,<0.16.0"
+  python -m pip install --no-deps "tensordict>=0.15.2,<0.17.0"
 fi
 python -m pip install cloudpickle packaging importlib_metadata "pyvers>=0.2.3,<0.3.0" "hoptorch>=0.1.4" "pybind11[global]" ninja
 

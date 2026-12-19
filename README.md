@@ -444,7 +444,7 @@ Performance-sensitive areas include:
 
 ## Installation
 
-TorchRL targets Python 3.10+, PyTorch 2.11+, and TensorDict 0.15.x (0.15.2 or later).
+TorchRL targets Python 3.10+, PyTorch 2.11+, and TensorDict 0.15.x (0.15.2 or later) or 0.16.x.
 PyTorch 2.15 requires Python 3.11+, so the Python 3.10 wheels are built against
 PyTorch 2.14.
 
