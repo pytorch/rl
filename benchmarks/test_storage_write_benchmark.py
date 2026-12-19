@@ -10,12 +10,13 @@ particularly comparing lazy stacked tensordicts vs contiguous tensordicts.
 The lazy stack path is used when collectors write directly to a replay buffer,
 avoiding an intermediate contiguous buffer allocation.
 """
+
 import pytest
 import torch
 
 from tensordict import LazyStackedTensorDict, TensorDict
 from torchrl.collectors import Collector
-from torchrl.data import LazyTensorStorage, ReplayBuffer
+from torchrl.data import LazyTensorStorage, ReplayBuffer, TensorDictReplayBuffer
 from torchrl.modules import RandomPolicy
 from torchrl.testing import FastImageEnv
 
@@ -74,6 +75,38 @@ def _create_initialized_storage(n_items, img_shape):
 
 class TestStorageWriteBenchmark:
     """Benchmarks for storage write operations."""
+
+    @pytest.mark.parametrize("n", [64, 512])
+    def test_round_robin_extend_pixels(self, benchmark, n):
+        # Start with IDs alone to cover storage that gains image fields.
+        pixels = torch.ones(n, 3, 84, 84, dtype=torch.uint8)
+        data = TensorDict({"id": torch.arange(n), ("next", "pixels"): pixels}, [n])
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(2 * n))
+        rb.extend(data.select("id"))
+        rb.extend(data)
+        benchmark(rb.extend, data)
+
+    @pytest.mark.parametrize("layout", ["transition", "scalars"])
+    def test_round_robin_extend_small_fields(self, benchmark, layout):
+        n = 128
+        if layout == "transition":
+            data = TensorDict(
+                {
+                    "obs": torch.randn(n, 8),
+                    "action": torch.randn(n, 4),
+                    ("next", "obs"): torch.randn(n, 8),
+                    ("next", "reward"): torch.randn(n, 1),
+                    ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+                    ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+                    ("next", "truncated"): torch.zeros(n, 1, dtype=torch.bool),
+                },
+                [n],
+            )
+        else:
+            data = TensorDict({f"field_{i}": torch.randn(n) for i in range(12)}, [n])
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(2 * n))
+        rb.extend(data)
+        benchmark(rb.extend, data)
 
     @pytest.mark.parametrize("n_items,img_shape,desc", CONFIGS)
     def test_storage_write_lazystack(self, benchmark, n_items, img_shape, desc):
