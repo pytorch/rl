@@ -4,8 +4,7 @@
 # LICENSE file in the root directory of this source tree.
 """DAgger Example.
 
-Trains a policy to lift a cube, or to stack two cubes
-(``env.task=Stack env.max_steps=200``), with a Franka Panda arm in robosuite by
+Trains a policy to lift a cube with a Franka Panda arm in robosuite by
 imitating a scripted expert with DAgger (Ross et al., 2011).
 
 At each round the policy and the expert share the control of the robot: the
