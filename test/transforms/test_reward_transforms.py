@@ -19,6 +19,7 @@ from torch import nn
 from torchrl._utils import _replace_last
 
 from torchrl.data import (
+    Bounded,
     BoundedContinuous,
     Categorical,
     Composite,
@@ -1625,6 +1626,19 @@ class TestSignTransform(TransformBase):
         assert self.check_sign_applied(r["next", "observation"])
         assert self.check_sign_applied(r["next", "reward"])
         check_env_specs(env)
+
+    def test_transform_env_reward_out_key(self):
+        # the sign of the reward is written to its own entry: its spec goes there
+        # and the original reward keeps its spec
+        env = TransformedEnv(
+            ContinuousActionVecMockEnv(),
+            SignTransform(in_keys=["reward"], out_keys=["reward_sign"]),
+        )
+        check_env_specs(env)
+        assert isinstance(env.full_reward_spec["reward"], Unbounded)
+        assert isinstance(env.full_reward_spec["reward_sign"], Bounded)
+        r = env.rollout(3)
+        torch.testing.assert_close(r["next", "reward_sign"], r["next", "reward"].sign())
 
     def test_transform_inverse(self):
         t = SignTransform(
