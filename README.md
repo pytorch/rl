@@ -111,10 +111,13 @@ import torch
 from tensordict.nn import TensorDictModule
 from torch import nn
 
-from torchrl.envs import PendulumEnv, StepCounter, TransformedEnv
+from torchrl.envs import PendulumEnv, Stack, StepCounter, TransformedEnv
 
-# A PyTorch-native environment with an ordinary transform stack.
 env = TransformedEnv(PendulumEnv(), StepCounter(max_steps=200))
+# Stack the angle and angular velocity for the policy, keeping both keys for env.step.
+env.append_transform(
+    Stack(in_keys=["th", "thdot"], out_key="observation", del_keys=False)
+)
 
 # Policies are regular nn.Modules wrapped with explicit TensorDict keys.
 policy = TensorDictModule(
