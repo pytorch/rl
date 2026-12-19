@@ -123,7 +123,7 @@ collector:
   num_workers: 8
   # Incompatible with async collection
   init_random_frames: 0
-  track_policy_version: true
+  track_policy_version: false
   extend_buffer: true
   _partial_: true
 
