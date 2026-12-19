@@ -3102,7 +3102,11 @@ class LogValidationReward(TrainerHookBase):
                 if isinstance(self.policy_exploration, torch.nn.Module):
                     self.policy_exploration.train()
                 self.environment.train()
-                self.environment.transform.dump(suffix=self.suffix)
+                # Only a TransformedEnv has transforms (e.g. a video recorder)
+                # to dump; a plain EnvBase has none.
+                transform = getattr(self.environment, "transform", None)
+                if transform is not None:
+                    transform.dump(suffix=self.suffix)
 
                 out = {}
                 for key in self.log_keys:

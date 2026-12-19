@@ -1904,6 +1904,25 @@ def test_recorder_episodes_nonterminating(batched):
     assert result["total_r_evaluation"] == (2.5 if batched else 3.0)
 
 
+def test_recorder_env_without_transforms():
+    # A plain env has no transform to dump: it must log the same values as the
+    # same env wrapped in a TransformedEnv.
+    policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
+    results = []
+    for environment in (
+        CountingEnv(max_steps=float("inf")),
+        TransformedEnv(CountingEnv(max_steps=float("inf"))),
+    ):
+        recorder = LogValidationReward(
+            record_interval=1,
+            record_frames=3,
+            policy_exploration=policy,
+            environment=environment,
+        )
+        results.append(recorder(None))
+    assert results[0] == results[1]
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [{}, {"record_frames": 0, "record_episodes": 1}, {"record_episodes": 0}],
