@@ -15,7 +15,7 @@ import pytest
 import torch
 from _rb_common import _has_snapshot, TORCH_VERSION
 from packaging import version
-from tensordict import NonTensorStack, TensorDict
+from tensordict import LazyStackedTensorDict, NonTensorStack, TensorDict
 from torchrl._utils import _replace_last
 from torchrl.collectors.utils import split_trajectories
 from torchrl.data import (
@@ -48,6 +48,7 @@ from torchrl.data.replay_buffers.storages import (
     LazyStackStorage,
     LazyTensorStorage,
     ListStorage,
+    TensorStorage,
 )
 from torchrl.data.replay_buffers.utils import (
     _boundary_distances_1d,
@@ -1172,6 +1173,51 @@ class TestSamplers:
         torch.testing.assert_close(sample["env", "done"], (steps == 1) | (steps == 3))
         torch.testing.assert_close(sample["env", "terminated"], steps == 1)
         torch.testing.assert_close(sample["state", "init"], (steps == 0) | (steps == 2))
+
+    @pytest.mark.parametrize(
+        "truncated_key,init_key",
+        [
+            (("env", "next", "truncated"), None),
+            (("next", "truncated"), ("env", "next", "init")),
+            (None, ("env", "next", "init")),
+        ],
+    )
+    def test_slice_sampler_nested_lazy_flags(self, truncated_key, init_key):
+        # Only the four-step episode is eligible. Its flags are absent from
+        # the one-step episode, so reading whole columns would miss them.
+        step = torch.arange(4).unsqueeze(-1)
+        flags = TensorDict(
+            {
+                "done": (step == 1) | (step == 3),
+                "terminated": step == 3,
+                "init": step == 2,
+            },
+            [4],
+        )
+        data = TensorDict(
+            {
+                "episode": torch.tensor([0, 1, 1, 1, 1]),
+                ("env", "next"): LazyStackedTensorDict(
+                    TensorDict({}, []), *flags.unbind(0), stack_dim=0
+                ),
+            },
+            [5],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=TensorStorage(data),
+            sampler=SliceSampler(
+                slice_len=4,
+                traj_key="episode",
+                truncated_key=truncated_key,
+                init_key=init_key,
+            ),
+        )
+        sample = rb.sample(4)["env", "next"]
+        if init_key is None:
+            torch.testing.assert_close(sample["terminated"], step == 3)
+            torch.testing.assert_close(sample["done"], (step == 1) | (step == 3))
+        else:
+            torch.testing.assert_close(sample["init"], (step == 0) | (step == 2))
 
     def test_slice_sampler_explicit_traj_key_no_auto(self):
         """Explicit traj_key should bypass auto-detection entirely."""

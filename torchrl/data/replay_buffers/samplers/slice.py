@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import torch
 from tensordict import is_tensor_collection, TensorDict
-from tensordict.utils import NestedKey, unravel_key
+from tensordict.utils import NestedKey, unravel_key, unravel_key_to_tuple
 
 from torchrl._utils import _replace_last, logger
 from torchrl.data.replay_buffers.storages import (
@@ -1453,15 +1453,33 @@ class SliceSampler(Sampler):
         )
         return index, info
 
-    def _stored_slice_flags(self, storage, index, done_key, terminated_key):
+    @staticmethod
+    def _can_read_flag_columns(storage, *keys):
         # The replay buffer will gather the full sample once it has our indices.
         # Only bypass get() for built-in dense storages. Custom storages can
         # transform rows on read, and remote stores could fetch entire columns.
-        dense = type(storage) in (
-            TensorStorage,
-            LazyTensorStorage,
-            LazyMemmapStorage,
-        ) and isinstance(storage._storage, TensorDict)
+        if type(storage) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
+            return False
+        if not isinstance(storage._storage, TensorDict):
+            return False
+        # Even a dense outer TensorDict can contain a lazy stack. A flag
+        # common to the sampled rows may be absent from the stack's shared
+        # keys, so select rows first if any parent on its path is lazy.
+        for key in keys:
+            if key is None or isinstance(key, str):
+                continue
+            parent = storage._storage
+            for part in unravel_key_to_tuple(key)[:-1]:
+                parent = parent.get(part, default=None)
+                if parent is None:
+                    break
+                if not isinstance(parent, TensorDict):
+                    return False
+        return True
+
+    def _stored_slice_flags(self, storage, index, done_key, terminated_key):
+        # done and terminated always share a parent.
+        dense = self._can_read_flag_columns(storage, done_key, self.init_key)
         data = storage._storage if dense else storage[index]
         done = data.get(done_key, default=None)
         terminated = data.get(terminated_key, default=None)
@@ -1491,9 +1509,8 @@ class SliceSampler(Sampler):
         """
         if self.init_key is None:
             return None
-        underlying = getattr(storage, "_storage", None)
-        if isinstance(storage, TensorStorage) and is_tensor_collection(underlying):
-            flags = underlying.get(self.init_key, default=None)
+        if self._can_read_flag_columns(storage, self.init_key):
+            flags = storage._storage.get(self.init_key, default=None)
             return None if flags is None else flags[index]
         return self._init_flags_from(storage[index])
 
