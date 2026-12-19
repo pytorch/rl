@@ -1232,7 +1232,10 @@ class vLLMWrapper(LLMWrapperBase):
         )
 
         result = self._logprobs_from_tokens(
-            response_struct=response_struct, sampling_params=sampling_params, out=out
+            response_struct=response_struct,
+            sampling_params=sampling_params,
+            out=out,
+            td=tensordict_input,
         )
         text_result = Text._from_tensordict(result.empty())
         result.set(self.text_key, text_result)
@@ -1294,7 +1297,7 @@ class vLLMWrapper(LLMWrapperBase):
         if text is None:
             raise ValueError(f"Expected '{self.input_key}' key for text input mode")
 
-        return self._logprobs_from_text(text, sampling_params, out)
+        return self._logprobs_from_text(text, sampling_params, out, td=td)
 
     def _from_vllm_generate_tokens(
         self, td: TensorDictBase, sampling_params: Any, out: TensorDictBase
@@ -1376,6 +1379,7 @@ class vLLMWrapper(LLMWrapperBase):
             tokens_full_padded=tokens_full_padded,
             sampling_params=sampling_params,
             out=out,
+            td=td,
         )
 
     def _cat_text(
@@ -1470,8 +1474,6 @@ class vLLMWrapper(LLMWrapperBase):
         # Build output TensorClass objects
 
         masks_obj = Masks._from_tensordict(out.empty())
-        masks_obj.all_attention_mask = None
-        masks_obj.all_assistant_mask = None
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1531,6 +1533,7 @@ class vLLMWrapper(LLMWrapperBase):
         text: str | list[str] | NonTensorStack,
         sampling_params: Any,
         out: TensorDictBase,
+        td: TensorDictBase | None = None,
     ) -> TensorDictBase:
         """Compute log-probs from text input."""
         # Convert text to list format
@@ -1616,6 +1619,7 @@ class vLLMWrapper(LLMWrapperBase):
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
+        self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1804,6 +1808,14 @@ class vLLMWrapper(LLMWrapperBase):
                     ],
                     dim=-1,
                 )
+                masks_obj_flat.all_prompt_mask = torch.cat(
+                    [
+                        prompt_mask.bool(),
+                        torch.zeros_like(response_mask, dtype=torch.bool),
+                    ],
+                    dim=-1,
+                )
+                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
             else:
                 # Get "real" attention masks
                 # We can use select to avoid batch-size problems
@@ -1827,6 +1839,19 @@ class vLLMWrapper(LLMWrapperBase):
                         prompt_list, tokens_response_unpadded, strict=True
                     )
                 ]
+                masks_obj_flat.all_prompt_mask = [
+                    torch.cat(
+                        [
+                            torch.ones_like(prompt, dtype=torch.bool),
+                            torch.zeros_like(response, dtype=torch.bool),
+                        ],
+                        dim=-1,
+                    )
+                    for prompt, response in zip(
+                        prompt_list, tokens_response_unpadded, strict=True
+                    )
+                ]
+                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -1947,6 +1972,7 @@ class vLLMWrapper(LLMWrapperBase):
         tokens_full_padded: torch.Tensor | None = None,
         sampling_params: Any | None = None,
         out: TensorDictBase | None = None,
+        td: TensorDictBase | None = None,
     ) -> TensorDictBase:
         """Compute log-probs from tokens input."""
         assert isinstance(
@@ -2071,11 +2097,21 @@ class vLLMWrapper(LLMWrapperBase):
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
             if assistant_mask_full_padded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_padded
+                self._preserve_masks(
+                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
+                )
+            else:
+                self._preserve_masks(td, masks_obj)
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
             if assistant_mask_full_unpadded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_unpadded
+                self._preserve_masks(
+                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
+                )
+            else:
+                self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 

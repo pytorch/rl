@@ -625,41 +625,48 @@ class GRPOLoss(LossModule):
         This ensures that the loss is computed with the correct masking strategy,
         and provides helpful error messages when there are shape mismatches.
         """
-        if isinstance(
-            self.actor_network,
-            (ProbabilisticTensorDictSequential, ProbabilisticTensorDictModule),
-        ) or hasattr(self.actor_network, "get_dist"):
-            # Use the specified masking strategy
-            #  dists are always defined over the whole sequence, so we can reuse the mask as the dist will always
-            #  be a MaskedCategorical
-            # TODO: eventually, we want to always use `get_dist` and just pass the key of the mask
-            #  Masks should contain: prompt and response masks, assistant, and attention.
-            #  Additionally, we should make sure that the masks are properly updated when log-probs is called (using vllm and transformers)
-            #  because in some instances it looks like they can be overwritten with None values.
-            if self.masking_strategy == "sft" and hasattr(
-                self.actor_network, "_get_sft_dist"
-            ):
-                dist = self.actor_network._get_sft_dist(tensordict)
-            elif self.masking_strategy == "rlhf" and hasattr(
-                self.actor_network, "_get_rlhf_dist"
-            ):
-                dist = self.actor_network._get_rlhf_dist(tensordict)
-            elif self.masking_strategy == "generic" and hasattr(
-                self.actor_network, "_get_generic_dist"
-            ):
-                dist = self.actor_network._get_generic_dist(tensordict)
-            elif hasattr(self.actor_network, "get_dist"):
-                # Fallback to generic distribution method
-                dist = self.actor_network.get_dist(
-                    tensordict,
-                    logits_key="logits",
-                )
-            else:
+        if (
+            isinstance(self.actor_network, LLMWrapperBase)
+            or type(self.actor_network).__name__ == "RemoteTransformersWrapper"
+        ):
+            masks_key = getattr(self.actor_network, "masks_key", "masks")
+            mask_field = {
+                "sft": "all_response_mask",
+                "rlhf": "all_assistant_mask",
+                "generic": "all_attention_mask",
+            }.get(self.masking_strategy)
+            if mask_field is None:
                 raise NotImplementedError(
                     f"Actor network must have get_dist method or the appropriate method for "
                     f"masking strategy '{self.masking_strategy}'."
                 )
-
+            mask_key = (
+                (*masks_key, mask_field)
+                if isinstance(masks_key, tuple)
+                else (masks_key, mask_field)
+            )
+            dist = self.actor_network.get_dist(
+                tensordict,
+                tensordict_out=tensordict,
+                logits_key="logits",
+                mask_key=mask_key,
+                padding_side="left",
+            )
+            action = tensordict.get(
+                self.tensor_keys.action,
+                as_padded_tensor=True,
+                padding_side="left",
+                padding_value=-100,
+            )
+            log_prob = dist.log_prob(action)
+        elif isinstance(
+            self.actor_network,
+            (ProbabilisticTensorDictSequential, ProbabilisticTensorDictModule),
+        ) or hasattr(self.actor_network, "get_dist"):
+            dist = self.actor_network.get_dist(
+                tensordict,
+                logits_key="logits",
+            )
             action = tensordict.get(
                 self.tensor_keys.action,
                 as_padded_tensor=True,
