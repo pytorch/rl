@@ -1020,11 +1020,9 @@ class TestCroSeq:
 
     @pytest.mark.parametrize("mask_key", ("mask", ("collector", "mask")))
     def test_crop_mask(self, mask_key):
-        a = torch.arange(20).view(1, 1, 20, 1).expand(3, 4, 20, 2).clone()
-        mask = a < 21
-        mask[0] = a[0] < 15
-        mask[1] = a[1] < 16
-        mask[1] = a[2] < 14
+        a = torch.arange(20).view(1, 1, 20, 1).expand(3, 4, 20, 2)
+        lengths = torch.tensor([13, 16, 20]).view(3, 1, 1, 1)
+        mask = a < lengths
         tensordict = TensorDict(
             {"a": a, mask_key: mask},
             [3, 4, 20, 2],
@@ -1033,9 +1031,24 @@ class TestCroSeq:
         with pytest.raises(RuntimeError, match="Cannot sample trajectories of length"):
             _ = t(tensordict)
         t = RandomCropTensorDict(13, -2, mask_key=mask_key)
-        tensordict_crop = t(tensordict)
-        assert tensordict_crop.shape == torch.Size([3, 4, 13, 2])
-        assert tensordict_crop[mask_key].all()
+        # Equivalent Boolean and numeric masks must select the same windows.
+        with torch.random.fork_rng(devices=[]):
+            cropped = t(tensordict)
+        reference = t(tensordict.set(mask_key, mask.long()))
+        torch.testing.assert_close(cropped["a"], reference["a"])
+        torch.testing.assert_close(cropped["a"][0], a[0, :, :13])
+        assert cropped[mask_key].all()
+
+    def test_crop_signed_mask(self):
+        # The maximum prefix count is two even though the final count is one.
+        td = TensorDict({"a": torch.arange(3), "mask": torch.tensor([1, 1, -1])}, [3])
+        cropped = RandomCropTensorDict(2, mask_key="mask")(td)
+        torch.testing.assert_close(cropped["a"], torch.tensor([0, 1]))
+
+    def test_crop_empty_mask(self):
+        td = TensorDict({"mask": torch.empty(0, dtype=torch.bool)}, [0])
+        with pytest.raises(IndexError, match="non-zero size"):
+            RandomCropTensorDict(0, mask_key="mask")(td)
 
     def test_crop_full_length(self):
         tensordict = TensorDict({"a": torch.arange(5).expand(3, 5)}, [3, 5])
