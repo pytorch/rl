@@ -1,0 +1,9 @@
+# @package _global_
+reward:
+  source: classifier
+feedback:
+  query_rule: top_confidence
+  rate: 5.0
+reward_model:
+  refit_every: 10
+  assumed_negatives: 1000

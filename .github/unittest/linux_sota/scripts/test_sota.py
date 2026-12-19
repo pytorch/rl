@@ -2,7 +2,9 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
+import hashlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -260,6 +262,62 @@ commands = {
   logger.record_frames=4 \
   buffer.size=120 \
   logger.backend=
+""",
+    "hil_serl": """python sota-implementations/hil_serl/hil_serl.py \
+  method=oracle \
+  network.device=cpu \
+  intervention.workspace_radius=0 \
+  intervention.noise_std=0 \
+  checkpoint.path=$SOTA_LOG_DIR/takeover \
+  hydra.run.dir=$SOTA_LOG_DIR/oracle \
+  demos.num_demos=2 \
+  env.max_steps=20 \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  optim.batch_size=10 \
+  optim.utd_ratio=1 \
+  replay.demo_capacity=1000 \
+  replay.online_capacity=1000 \
+  compile.compile=false \
+  logger.eval_every=48 \
+  logger.eval_episodes=1 \
+  logger.final_eval_episodes=1 \
+  logger.backend=
+""",
+    "hil_serl_pixels_feedback": """python sota-implementations/hil_serl/train_reward_classifier.py \
+  classifier.input=pixels \
+  env.camera=agentview \
+  classifier.train_episodes=1 \
+  classifier.held_out_episodes=1 \
+  classifier.controller_noise=0 \
+  classifier.episode_steps=40 \
+  classifier.positives=4 \
+  classifier.negatives=20 \
+  classifier.epochs=1 \
+  classifier.out=$SOTA_LOG_DIR/hil_serl/classifier_0.pt \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/classifier_0 \
+&& python sota-implementations/hil_serl/hil_serl.py \
+  method=vice_raq \
+  env.camera=agentview \
+  reward.classifier_path=$SOTA_LOG_DIR/hil_serl/classifier_0.pt \
+  feedback.rate=200 \
+  reward_model.refit_every=1 \
+  reward_model.steps=2 \
+  reward_model.assumed_negatives=10 \
+  demos.num_demos=2 \
+  env.max_steps=20 \
+  collector.total_frames=48 \
+  collector.frames_per_batch=16 \
+  optim.batch_size=10 \
+  optim.utd_ratio=1 \
+  replay.demo_capacity=1000 \
+  replay.online_capacity=1000 \
+  compile.compile=false \
+  logger.eval_every=48 \
+  logger.eval_episodes=1 \
+  logger.final_eval_episodes=1 \
+  logger.backend= \
+  hydra.run.dir=$SOTA_LOG_DIR/hil_serl/vice_raq
 """,
     "sac": """python sota-implementations/sac/sac.py \
   env.max_episode_steps=20 \
@@ -614,9 +672,35 @@ def test_commands(algo, monkeypatch, tmp_path):
     if dataset_id is not None:
         monkeypatch.setenv("HOME", str(tmp_path))
         _write_synthetic_d4rl_dataset(tmp_path, dataset_id)
-    if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
-        monkeypatch.setenv("SOTA_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("SOTA_LOG_DIR", str(tmp_path))
     run_command(commands[algo])
+    if algo == "hil_serl":
+        _, recipe = _recipe_utils("hil_serl")
+        cfg = OmegaConf.load(tmp_path / "oracle/.hydra/config.yaml")
+        replay = recipe.make_replay_buffer(cfg, device="cpu")
+        checkpoint = Checkpoint()
+        checkpoint.register("replay_buffer", replay)
+        checkpoint.load(
+            tmp_path / "takeover", components=["replay_buffer"], map_location="cpu"
+        )
+        demos, online = replay[0][:], replay[1][:]
+        copied = demos[demos["collector", "traj_ids"] >= 0]
+        corrected = online[online["intervention"].squeeze(-1)]
+        assert 0 < corrected.numel() < online.numel()
+        assert not torch.equal(corrected["action"], corrected["policy_action"])
+        expected = recipe.ScriptedLiftController()(corrected["observation"])
+        torch.testing.assert_close(corrected["action"], expected)
+        for key in ("observation", "action", "policy_action", ("next", "observation")):
+            torch.testing.assert_close(copied[key], corrected[key])
+    if algo == "hil_serl_pixels_feedback":
+        report = json.loads((tmp_path / "hil_serl/classifier_0.pt.json").read_text())
+        for split in ("train", "held_out"):
+            assert report[split]["num_positives"] > 0
+            assert report[split]["num_negatives"] > 0
+        summary = json.loads((tmp_path / "hil_serl/vice_raq/protocol.json").read_text())
+        # Two 20-step demos supply refit labels. The online budget is 200 per 1,000 frames.
+        assert summary["questions"] == 9
+        assert summary["demo_transition_labels"] == 40
     if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
         scalar_roots = list(tmp_path.rglob("scalars"))
         assert len(scalar_roots) == 1
@@ -643,15 +727,191 @@ def test_commands(algo, monkeypatch, tmp_path):
         )
 
 
-@pytest.fixture
-def fql_recipe():
-    directory = Path(__file__).resolve().parents[4] / "sota-implementations" / "fql"
+def _recipe_utils(name):
+    directory = Path(__file__).resolve().parents[4] / "sota-implementations" / name
     spec = importlib.util.spec_from_file_location(
-        "fql_recipe_utils", directory / "utils.py"
+        f"{name}_recipe_utils", directory / "utils.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return directory, module
+
+
+@pytest.fixture
+def fql_recipe():
+    return _recipe_utils("fql")
+
+
+@pytest.mark.parametrize(("positives", "negatives"), [(0, 4), (4, 0)])
+def test_hil_serl_classifier_rejects_single_class(tmp_path, positives, negatives):
+    script = (
+        Path(__file__).resolve().parents[4]
+        / "sota-implementations/hil_serl/train_reward_classifier.py"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            f"classifier.positives={positives}",
+            f"classifier.negatives={negatives}",
+            "classifier.train_episodes=1",
+            "classifier.held_out_episodes=1",
+            "classifier.controller_noise=0",
+            "classifier.episode_steps=40",
+            "classifier.epochs=1",
+            "network.device=cpu",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert f"got {positives} positives and {negatives} negatives" in result.stderr
+    assert not (tmp_path / "classifier.pt").exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("null", "checkpoint.resume requires checkpoint.path"),
+        ("missing", "Checkpoint does not exist: missing"),
+    ],
+)
+def test_hil_serl_resume_requires_checkpoint(tmp_path, path, error):
+    script = (
+        Path(__file__).resolve().parents[4]
+        / "sota-implementations/hil_serl/hil_serl.py"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "checkpoint.resume=true",
+            f"checkpoint.path={path}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert not (tmp_path / "missing").exists()
+
+
+def test_hil_serl_resume_rejects_replaced_classifier(tmp_path):
+    directory, _ = _recipe_utils("hil_serl")
+    artifact = tmp_path / "classifier.pt"
+    checkpoint = tmp_path / "checkpoint"
+    classifier = torch.nn.Linear(1, 1)
+    classifier.in_key = "observation"
+    torch.save(classifier, artifact)
+    Checkpoint(reward_identity=hashlib.sha256(artifact.read_bytes()).hexdigest()).save(
+        checkpoint
+    )
+
+    with torch.no_grad():
+        classifier.bias.add_(1)
+    torch.save(classifier, artifact)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(directory / "hil_serl.py"),
+            "method=hil_serl",
+            "checkpoint.resume=true",
+            f"checkpoint.path={checkpoint}",
+            f"reward.classifier_path={artifact}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "classifier file differs from the checkpoint" in result.stderr
+
+
+def test_hil_serl_async_collector_seed():
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.collector.async_collection = True
+    cfg.collector.total_frames = cfg.collector.frames_per_batch = 4
+
+    def actions(seed):
+        cfg.env.seed = seed
+        collector = recipe.make_collector(cfg, policy=None, device="cpu")
+        try:
+            return next(iter(collector))["action"].clone()
+        finally:
+            collector.shutdown()
+
+    first = actions(7)
+    torch.testing.assert_close(first, actions(7))
+    assert not torch.equal(first, actions(8))
+
+
+def test_hil_serl_recorded_transition(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    action = torch.tensor([[0.1, -0.2, 0.3, 0.5, -0.6, 0.7, -1.0]])
+    env = recipe.make_env(cfg)
+    try:
+        start = env.reset()
+        following = env.step(start.clone().set("action", action[0]))["next"]
+    finally:
+        env.close()
+    path = tmp_path / "lift.hdf5"
+    with h5py.File(path, "w") as f:
+        demo = f.create_group("data/demo_0")
+        for name, td in (("obs", start), ("next_obs", following)):
+            parts = td["observation"].split([10, 3, 4, 2])
+            for key, observation in zip(recipe.DEMO_OBS_KEYS, parts):
+                demo[f"{name}/{key}"] = observation[None].numpy()
+        demo["actions"] = action.numpy()
+        demo["rewards"] = following["success"].numpy()
+    recorded = recipe.load_demos(path, 1)
+    replay_env = recipe.make_env(cfg)
+    try:
+        reset = replay_env.reset()
+        torch.testing.assert_close(reset["observation"], recorded["observation"][0])
+        result = replay_env.step(reset.set("action", recorded["action"][0]))
+        torch.testing.assert_close(
+            result["next", "observation"], recorded["next", "observation"][0]
+        )
+    finally:
+        replay_env.close()
+
+
+def test_hil_serl_demo_boundaries(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    _, recipe = _recipe_utils("hil_serl")
+    path = tmp_path / "mixed.hdf5"
+    with h5py.File(path, "w") as f:
+        for i, success in enumerate(([0, 1, 0], [0, 0, 0])):
+            demo = f.create_group(f"data/demo_{i}")
+            for key, width in zip(recipe.DEMO_OBS_KEYS, (10, 3, 4, 2)):
+                for group in ("obs", "next_obs"):
+                    demo[f"{group}/{key}"] = torch.zeros(3, width).numpy()
+            demo["actions"] = torch.zeros(3, 7).numpy()
+            demo["rewards"] = success
+
+    oracle = recipe.load_demos(path, 2)["next"]
+    assert oracle["terminated"].flatten().tolist() == [False, True, False, False, False]
+    assert oracle["truncated"].flatten().tolist() == [False, False, False, False, True]
+    assert oracle["done"].flatten().tolist() == [False, True, False, False, True]
+
+    # The simulator still cuts the first demo, even if the reward model misses the lift.
+    classifier = recipe.SuccessClassifier(19, threshold=1.0)
+    missed = recipe.load_demos(path, 2, classifier=classifier)["next"]
+    assert not missed["terminated"].any()
+    torch.testing.assert_close(missed["truncated"], oracle["done"])
+    torch.testing.assert_close(missed["done"], oracle["done"])
+
+    # A false success inside a retained demo must be reversible at the next refit.
+    early = recipe.load_demos(
+        path, 2, classifier=recipe.SuccessClassifier(19, threshold=0.0)
+    )
+    assert early["next", "terminated"].all()
+    torch.testing.assert_close(early["label", "boundary"], oracle["done"])
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])

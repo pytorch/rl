@@ -1,0 +1,8 @@
+# @package _global_
+reward:
+  source: classifier
+feedback:
+  query_rule: claimed
+  rate: 20.0
+reward_model:
+  refit_every: 0

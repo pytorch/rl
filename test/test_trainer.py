@@ -4512,16 +4512,25 @@ class TestTdMpc2Trainer:
             )
 
 
-def _feedback_ensemble(capacity: int = 16) -> ReplayBufferEnsemble:
+def _feedback_ensemble(
+    capacity: int = 16, *, prefetch: int | None = None
+) -> ReplayBufferEnsemble:
     members = [
         TensorDictReplayBuffer(
             storage=LazyTensorStorage(capacity),
             writer=TensorDictRoundRobinWriter(track_generations=True),
+            batch_size=2 if prefetch else None,
+            prefetch=prefetch,
         )
         for _ in range(2)
     ]
     return ReplayBufferEnsemble(
-        *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+        *members,
+        routing_key="route",
+        routing_mode="mask",
+        fractions=[0.5, 0.5],
+        batch_size=4 if prefetch else None,
+        prefetch=prefetch,
     )
 
 
@@ -4599,6 +4608,32 @@ def _collect(trainer, data, intervention=None):
 
 
 class TestRewardFeedback:
+    @pytest.mark.parametrize("correction", ["answer", "refit"])
+    def test_next_sample_uses_corrected_rewards(self, correction):
+        replay = _feedback_ensemble(prefetch=2)
+        batch = _write(replay, _feedback_batch([1, 1], [0, 0]), [True, True])
+        buffers = (replay, replay[0], replay[1])
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(1).all()
+            # Wait for the queue to fill with samples containing the old reward.
+            buffer.state_dict()
+        if correction == "answer":
+            hook = RewardFeedbackHook(
+                replay, ClaimedPositives(), OracleAnswerer(), rate=1000
+            )
+        else:
+            hook = RewardModelHook(
+                _ThresholdClassifier(),
+                replay,
+                LabelProvenance(),
+                assumed_negatives=2,
+                steps=0,
+                relabel_offline=True,
+            )
+        hook(batch)
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(0).all()
+
     def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
         replay = _feedback_ensemble(capacity=1)
         batch = _write(

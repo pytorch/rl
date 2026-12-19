@@ -1,0 +1,13 @@
+# @package _global_
+reward:
+  source: classifier
+demos:
+  cut: classifier
+feedback:
+  query_rule: claimed
+  rate: 1000.0
+  write_back: false
+reward_model:
+  refit_every: 0
+protocol:
+  stop_after_false_positives: 100
