@@ -53,7 +53,7 @@ if [[ "$RELEASE" == 0 ]]; then
   python -m pip install --no-deps git+https://github.com/pytorch/tensordict.git
 else
   python -m pip install cloudpickle packaging importlib_metadata numpy 'orjson; python_version < "3.13"' "pyvers>=0.2.3,<0.3.0"
-  python -m pip install --no-deps "tensordict>=0.15.2,<0.16.0"
+  python -m pip install --no-deps "tensordict>=0.15.2,<0.17.0"
 fi
 
 # smoke test
