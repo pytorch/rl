@@ -325,8 +325,24 @@ class DreamerActorLoss(LossModule):
         return loss_tensordict, fake_data.data
 
     def lambda_target(self, reward: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
+        """Compute lambda-return targets over an imagined trajectory.
+
+        Args:
+            reward (torch.Tensor): imagined rewards, typically of shape
+                ``[*batch, T, 1]`` with time on dim ``-2``.
+            value (torch.Tensor): values of the next states, same shape as
+                ``reward``.
+
+        Returns:
+            torch.Tensor: the targets, same shape as ``reward``.
+        """
         done = torch.zeros(reward.shape, dtype=torch.bool, device=reward.device)
         terminated = torch.zeros(reward.shape, dtype=torch.bool, device=reward.device)
+        time_on_dim_minus_two = (
+            getattr(self.value_estimator, "time_dim", None) is None
+            and reward.ndim >= 3
+            and reward.shape[-1] == 1
+        )
         input_tensordict = TensorDict(
             {
                 ("next", self.tensor_keys.reward): reward,
@@ -334,7 +350,7 @@ class DreamerActorLoss(LossModule):
                 ("next", self.tensor_keys.done): done,
                 ("next", self.tensor_keys.terminated): terminated,
             },
-            [],
+            reward.shape[:-1] if time_on_dim_minus_two else [],
         )
         return self.value_estimator.value_estimate(input_tensordict)
 
