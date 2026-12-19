@@ -68,10 +68,20 @@ export TOKENIZERS_PARALLELISM=true
 # ==================================================================================== #
 # ================================ Install dependencies ============================== #
 
-printf "* Installing dependencies\n"
+torch_index="https://download.pytorch.org/whl"
+case "$TORCH_VERSION" in
+  nightly) torch_install_args=(--pre --index-url "$torch_index/nightly/$CU_VERSION") ;;
+  stable) torch_install_args=(--index-url "$torch_index/$CU_VERSION") ;;
+  *) echo "Unsupported TORCH_VERSION: $TORCH_VERSION" >&2; exit 1 ;;
+esac
+uv pip install "${torch_install_args[@]}" torch torchvision
+bash "${root_dir}/.github/unittest/helpers/assert_torch_version.sh" "$TORCH_VERSION" "$CU_VERSION"
+
+torch_constraints="${env_dir}/torch-constraints.txt"
+uv pip freeze | grep -E '^(torch|torchvision|triton)==' > "$torch_constraints"
 
 # Install base dependencies
-uv pip install \
+uv pip install --constraint "$torch_constraints" \
   hypothesis \
   future \
   cloudpickle \
@@ -105,41 +115,13 @@ uv pip install \
   "minari[hdf5,create]"
 
 # Install gymnasium with atari and mujoco support
-uv pip install "gymnasium[atari,mujoco]>=1.1.0"
+uv pip install --constraint "$torch_constraints" "gymnasium[atari,mujoco]>=1.1.0"
 
-# ============================================================================================ #
-# ================================ PyTorch & TorchRL ========================================= #
-
-if [[ ${#CU_VERSION} -eq 4 ]]; then
-    CUDA_VERSION="${CU_VERSION:2:1}.${CU_VERSION:3:1}"
-elif [[ ${#CU_VERSION} -eq 5 ]]; then
-    CUDA_VERSION="${CU_VERSION:2:2}.${CU_VERSION:4:1}"
-fi
-echo "Using CUDA $CUDA_VERSION as determined by CU_VERSION ($CU_VERSION)"
+uv pip check
+python -c "import functorch, torchvision"
 
 # submodules
 git submodule sync && git submodule update --init --recursive
-
-printf "Installing PyTorch with %s\n" "${CU_VERSION}"
-if [[ "$TORCH_VERSION" == "nightly" ]]; then
-  if [ "${CU_VERSION:-}" == cpu ] ; then
-      uv pip install --upgrade --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cpu
-  else
-      uv pip install --upgrade --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/$CU_VERSION
-  fi
-elif [[ "$TORCH_VERSION" == "stable" ]]; then
-  if [ "${CU_VERSION:-}" == cpu ] ; then
-      uv pip install --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu
-  else
-      uv pip install --upgrade torch torchvision --index-url https://download.pytorch.org/whl/$CU_VERSION
-  fi
-else
-  printf "Failed to install pytorch"
-  exit 1
-fi
-
-# smoke test
-python -c "import functorch"
 
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
@@ -154,7 +136,6 @@ uv pip install -e . --no-build-isolation --no-deps
 # ==================================================================================== #
 # ================================ Run tests ========================================= #
 
-bash "${root_dir}/.github/unittest/helpers/assert_torch_version.sh" "$TORCH_VERSION"
 bash "${root_dir}/.github/unittest/helpers/assert_torch_tensordict_versions.sh" "$TORCH_VERSION"
 
 bash ${this_dir}/run_test.sh
