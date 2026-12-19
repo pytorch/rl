@@ -1,0 +1,41 @@
+# task and env
+env:
+  task: Lift
+  robot: Panda
+  control_freq: 20
+  max_steps: 100
+  seed: 0
+
+# DAgger rounds: the expert drives with probability beta, which goes
+# linearly from beta_init to beta_end over annealing_rounds rounds.
+# Set beta_end to 1.0 for the behavior cloning baseline.
+dagger:
+  rounds: 15
+  frames_per_round: 500
+  beta_init: 1.0
+  beta_end: 0.0
+  annealing_rounds: 15
+
+# optim
+optim:
+  epochs_per_round: 16
+  batch_size: 32
+  lr: 1.0e-3
+
+# policy
+network:
+  hidden_sizes: [256, 256]
+  device:
+
+# logging
+logger:
+  backend: wandb
+  project_name: dagger
+  group_name: null
+  exp_name: DAgger_${env.task}
+  mode: online
+  eval_episodes: 20
+
+hydra:
+  job:
+    chdir: true
