@@ -31,7 +31,7 @@ from torch import nn
 _has_tb = importlib.util.find_spec("tensorboard") is not None
 _has_hydra = importlib.util.find_spec("hydra") is not None
 
-from tensordict import TensorDict, UnbatchedTensor
+from tensordict import LazyStackedTensorDict, TensorDict, UnbatchedTensor
 from tensordict.nn import (
     NormalParamExtractor,
     ProbabilisticTensorDictModule,
@@ -1668,6 +1668,24 @@ class TestSubSampler:
         td_out = subsampler(td)
         expected_starts = {0, 1, 2} if use_mask else {0, 1, 2, 3}
         assert set(td_out["t"][:, 0].tolist()) == expected_starts
+
+    @pytest.mark.parametrize("nested", [False, True])
+    @pytest.mark.parametrize("other_width", [2, 3])
+    def test_subsampler_lazy_eligible_trajectory(self, nested, other_width):
+        # Only the second trajectory can supply a two-step window. Its keys
+        # and feature widths need not match those of the rejected trajectory.
+        data = LazyStackedTensorDict(
+            TensorDict({"obs": torch.zeros(4, other_width)}, [4]),
+            TensorDict({"obs": torch.ones(4, 2), "extra": torch.arange(4)}, [4]),
+            stack_dim=0,
+        )
+        batch = TensorDict({"next": data}, [2, 4]) if nested else data
+        batch["collector", "mask"] = torch.arange(4) < torch.tensor([[1], [2]])
+        sampler = BatchSubSampler(batch_size=4, sub_traj_len=2, min_sub_traj_len=2)
+        sample = sampler(batch)
+        result = sample["next"] if nested else sample
+        torch.testing.assert_close(result["obs"], torch.ones(2, 2, 2))
+        torch.testing.assert_close(result["extra"], torch.tensor([[0, 1], [0, 1]]))
 
     @pytest.mark.parametrize("window", [2, 5])
     def test_subsampler_repeated_windows(self, window):

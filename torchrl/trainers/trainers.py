@@ -27,6 +27,7 @@ import torch
 from packaging import version
 from tensordict import (
     default_is_leaf,
+    LazyStackedTensorDict,
     NestedKey,
     NonTensorData,
     pad,
@@ -2915,6 +2916,13 @@ class BatchSubSampler(TrainerHookBase):
             )
 
         seq_idx = seq_idx + torch.arange(sub_traj_len, device=seq_idx.device)
+        # Select trajectories before applying a function to a lazy stack.
+        # Otherwise unselected rows can hide keys or have incompatible shapes.
+        if isinstance(batch, LazyStackedTensorDict) or any(
+            isinstance(value, LazyStackedTensorDict) for value in batch.values(True)
+        ):
+            batch = batch[traj_idx]
+            traj_idx = torch.arange(batch_size, device=traj_idx.device)
         # Broadcast the trajectory index over time to copy only sampled steps.
         traj_idx = traj_idx.unsqueeze(-1)
 
