@@ -9,6 +9,7 @@ from typing import Any, Literal
 import numpy as np
 import torch
 from tensordict import TensorDict, TensorDictBase
+from torch.utils._pytree import tree_map
 from torchrl import logger as torchrl_logger
 from torchrl._utils import timeit, VERBOSE
 from torchrl.collectors._base import BaseCollector
@@ -52,6 +53,63 @@ def _main_async_collector(*args, **kwargs) -> None:
                 # Cleanup must not mask an exception raised by collection or
                 # turn a parent-initiated shutdown into a child traceback.
                 pass
+
+
+# Commands that only read the worker's state. A rollout collected while one of
+# them was waiting in the pipe is still valid and must not be discarded.
+_READ_ONLY_COMMANDS = frozenset(
+    ("state_dict", "getattr_policy", "getattr_env", "get_distant_attr")
+)
+
+
+def _answer_read_only_command(
+    msg: str,
+    data_in: Any,
+    inner_collector: Collector,
+    pipe_child: connection.Connection,
+) -> None:
+    """Reply to a command from ``_READ_ONLY_COMMANDS`` through ``pipe_child``."""
+    if msg == "state_dict":
+        state_dict = inner_collector.state_dict()
+        # Map exotic devices (MPS, NPU, etc.) to CPU for multiprocessing compatibility
+        # CPU and CUDA tensors are already shareable and don't need conversion BUT we need to clone the CUDA tensors in case they were sent from main (cannot send cuda tensors back and forth)
+        state_dict = tree_map(_map_to_cpu_if_needed, state_dict)
+        state_dict = TensorDict(state_dict)
+        state_dict = state_dict.clone().apply(_cast, state_dict).to_dict()
+        pipe_child.send((state_dict, "state_dict"))
+    elif msg in ("getattr_policy", "getattr_env"):
+        target = (
+            inner_collector.policy if msg == "getattr_policy" else inner_collector.env
+        )
+        try:
+            result = getattr(target, data_in)
+        except AttributeError as err:
+            result = err
+        pipe_child.send((result, msg))
+    elif msg == "get_distant_attr":
+        try:
+            result = inner_collector.get_distant_attr(data_in)
+        except Exception as err:
+            result = err
+        pipe_child.send((result, msg))
+    else:
+        raise ValueError(f"{msg!r} is not a read-only command.")
+
+
+def _answer_read_only_commands(
+    pipe_child: connection.Connection, inner_collector: Collector
+) -> tuple[Any, str] | None:
+    """Answer the read-only commands sent by main while a rollout was collected.
+
+    Returns the first other command received, as ``(data_in, msg)``, or ``None``
+    if the pipe holds no other command and the rollout can be sent.
+    """
+    while pipe_child.poll(_MIN_TIMEOUT):
+        data_in, msg = pipe_child.recv()
+        if msg not in _READ_ONLY_COMMANDS:
+            return data_in, msg
+        _answer_read_only_command(msg, data_in, inner_collector, pipe_child)
+    return None
 
 
 def _main_async_collector_impl(
@@ -230,9 +288,15 @@ def _main_async_collector_impl(
     has_timed_out = False
     counter = 0
     run_free = False
+    # A command received while a rollout was being collected, processed first.
+    pending_command = None
     while True:
         _timeout = _TIMEOUT if not has_timed_out else 1e-3
-        if not run_free and pipe_child.poll(_timeout):
+        if pending_command is not None:
+            counter = 0
+            data_in, msg = pending_command
+            pending_command = None
+        elif not run_free and pipe_child.poll(_timeout):
             counter = 0
             try:
                 data_in, msg = pipe_child.recv()
@@ -368,11 +432,24 @@ def _main_async_collector_impl(
                     f"frames={next_data.numel() if hasattr(next_data, 'numel') else 'N/A'}"
                 )
 
-            if pipe_child.poll(_MIN_TIMEOUT):
-                # in this case, main send a message to the worker while it was busy collecting trajectories.
-                # In that case, we skip the collected trajectory and get the message from main. This is faster than
-                # sending the trajectory in the queue until timeout when it's never going to be received.
-                continue
+            if run_free:
+                if pipe_child.poll(_MIN_TIMEOUT):
+                    # main sent a message while the rollout was collected: skip the
+                    # rollout and read the message at the top of the loop.
+                    continue
+            else:
+                # Main may have sent commands while the rollout was collected.
+                # Read-only ones (e.g. a state_dict for a checkpoint) are answered
+                # and the rollout is kept: main still waits for it, and discarding
+                # it would leave both processes waiting for each other.
+                pending_command = _answer_read_only_commands(
+                    pipe_child, inner_collector
+                )
+                if pending_command is not None:
+                    # Any other command is processed first and the rollout is
+                    # skipped. This is faster than sending a rollout to the queue
+                    # until timeout when it's never going to be received.
+                    continue
 
             if replay_buffer is not None:
                 if extend_buffer and next_data is not None:
@@ -470,16 +547,8 @@ def _main_async_collector_impl(
             pipe_child.send((j, "reset"))
             continue
 
-        elif msg == "state_dict":
-            from torch.utils._pytree import tree_map
-
-            state_dict = inner_collector.state_dict()
-            # Map exotic devices (MPS, NPU, etc.) to CPU for multiprocessing compatibility
-            # CPU and CUDA tensors are already shareable and don't need conversion BUT we need to clone the CUDA tensors in case they were sent from main (cannot send cuda tensors back and forth)
-            state_dict = tree_map(_map_to_cpu_if_needed, state_dict)
-            state_dict = TensorDict(state_dict)
-            state_dict = state_dict.clone().apply(_cast, state_dict).to_dict()
-            pipe_child.send((state_dict, "state_dict"))
+        elif msg in _READ_ONLY_COMMANDS:
+            _answer_read_only_command(msg, data_in, inner_collector, pipe_child)
             has_timed_out = False
             continue
 
@@ -491,26 +560,6 @@ def _main_async_collector_impl(
             has_timed_out = False
             continue
 
-        elif msg == "getattr_policy":
-            attr_name = data_in
-            try:
-                result = getattr(inner_collector.policy, attr_name)
-                pipe_child.send((result, "getattr_policy"))
-            except AttributeError as e:
-                pipe_child.send((e, "getattr_policy"))
-            has_timed_out = False
-            continue
-
-        elif msg == "getattr_env":
-            attr_name = data_in
-            try:
-                result = getattr(inner_collector.env, attr_name)
-                pipe_child.send((result, "getattr_env"))
-            except AttributeError as e:
-                pipe_child.send((e, "getattr_env"))
-            has_timed_out = False
-            continue
-
         elif msg == "cascade_execute":
             attr_path, args, kwargs = data_in
             try:
@@ -518,16 +567,6 @@ def _main_async_collector_impl(
                 pipe_child.send((result, "cascade_execute"))
             except Exception as e:
                 pipe_child.send((e, "cascade_execute"))
-            has_timed_out = False
-            continue
-
-        elif msg == "get_distant_attr":
-            attr_name = data_in
-            try:
-                result = inner_collector.get_distant_attr(attr_name)
-                pipe_child.send((result, "get_distant_attr"))
-            except Exception as e:
-                pipe_child.send((e, "get_distant_attr"))
             has_timed_out = False
             continue
 
