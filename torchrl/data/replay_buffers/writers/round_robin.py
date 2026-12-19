@@ -31,11 +31,7 @@ except ImportError:
         return tree_flat
 
 
-from torchrl.data.replay_buffers.storages import (
-    LazyTensorStorage,
-    Storage,
-    TensorStorage,
-)
+from torchrl.data.replay_buffers.storages import Storage
 from torchrl.data.replay_buffers.utils import _is_int
 
 # Generation buffers for storages up to this many slots are allocated in one
@@ -300,16 +296,10 @@ class RoundRobinWriter(Writer):
         return index
 
     def _set_batch(self, index, data, start, capacity):
-        storage = self._storage
-        if (
-            not self._compilable
-            and type(storage) in (TensorStorage, LazyTensorStorage)
-            and storage.ndim == 1
-            and start + len(index) <= capacity
-        ):
-            storage._set(index, data, start=start)
+        if not self._compilable and start + len(index) <= capacity:
+            self._storage._set_contiguous(index, data, start)
         else:
-            storage.set(index, data)
+            self._storage.set(index, data)
 
     def extend(self, data: Sequence) -> torch.Tensor:
         cur_size = self._cursor

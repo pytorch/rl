@@ -158,29 +158,20 @@ from .base import Storage
 _MIN_SLICE_BYTES_PER_LEAF = 4096
 
 
-def _min_slice_rows(storage, capacity):
-    # Include intermediate nodes so we can stop before materializing a lazy stack.
-    values = (
-        storage.values(include_nested=True)
-        if type(storage) is TensorDict
-        else (storage,)
-    )
+def _large_enough_for_slice(data):
+    # Estimate this write, since a TensorDict can gain keys in place.
+    pending = [data]
     nbytes = leaves = 0
-    for value in values:
-        if type(value) is TensorDict:
-            continue
-        if (
-            type(value) is not torch.Tensor
-            or value.layout != torch.strided
-            or value.is_nested
-        ):
-            return capacity + 1
-        leaves += 1
-        nbytes += value.nbytes
-    if not nbytes:
-        return capacity + 1
-    target = _MIN_SLICE_BYTES_PER_LEAF * leaves * capacity
-    return (target + nbytes - 1) // nbytes
+    while pending:
+        value = pending.pop()
+        if type(value) is torch.Tensor:
+            nbytes += value.numel() * value.element_size()
+            leaves += 1
+        elif type(value) is TensorDict:
+            pending.extend(value.values())
+        else:
+            return False
+    return leaves > 0 and nbytes >= _MIN_SLICE_BYTES_PER_LEAF * leaves
 
 
 def _can_copy_slice(src, dst):
@@ -278,7 +269,6 @@ class TensorStorage(Storage):
     """
 
     _storage = None
-    _slice_write_hint = None
     _default_checkpointer = TensorStorageCheckpointer
     supports_conditional_update = True
 
@@ -629,7 +619,6 @@ class TensorStorage(Storage):
         }
 
     def load_state_dict(self, state_dict):
-        self._slice_write_hint = None
         _storage = copy(state_dict["_storage"])
         if isinstance(_storage, torch.Tensor):
             if isinstance(self._storage, torch.Tensor):
@@ -699,6 +688,17 @@ class TensorStorage(Storage):
     ):
         self._set(cursor, data, set_cursor=set_cursor)
 
+    def _set_contiguous(self, index, data, start):
+        # Subclasses can override set() to transform the data or indices.
+        if (
+            type(self) in (TensorStorage, LazyTensorStorage)
+            and self.ndim == 1
+            and _large_enough_for_slice(data)
+        ):
+            self._set(index, data, start=start)
+        else:
+            self.set(index, data)
+
     def _set(self, cursor, data, *, set_cursor=True, start=None):
         if set_cursor:
             self._set_last_cursor(cursor)
@@ -732,17 +732,8 @@ class TensorStorage(Storage):
 
         # The logical cursor stays a tensor for samplers and checkpoints.
         # Only the physical assignment uses the writer's contiguous span.
-        if start is not None:
-            # Cache only the cost estimate. Check the actual input on every
-            # candidate write, even if the backing storage hasn't changed.
-            hint = self._slice_write_hint
-            if hint is None or hint[0] != id(self._storage):
-                hint = self._slice_write_hint = (
-                    id(self._storage),
-                    _min_slice_rows(self._storage, self.max_size),
-                )
-            if len(cursor) >= hint[1] and _can_copy_slice(data, self._storage):
-                cursor = slice(start, start + len(cursor))
+        if start is not None and _can_copy_slice(data, self._storage):
+            cursor = slice(start, start + len(cursor))
 
         if is_tensor_collection(data):
             # Filter data to only include keys present in storage.

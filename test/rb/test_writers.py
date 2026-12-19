@@ -439,6 +439,36 @@ class TestRoundRobinExtend:
             torch.testing.assert_close(stored[index], obs)
         torch.testing.assert_close(stored[:, 0], torch.arange(512, 896).roll(128))
 
+    @pytest.mark.parametrize("restore", [False, True])
+    def test_contiguous_write_after_adding_pixels(self, restore):
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(16))
+        rb.extend(TensorDict({"id": torch.arange(2)}, [2]))
+        pixels = torch.arange(8, dtype=torch.uint8)[:, None, None].expand(8, 64, 64)
+        data = TensorDict({"id": torch.arange(2, 10), ("next", "pixels"): pixels}, [8])
+        if restore:
+            source = TensorDictReplayBuffer(storage=LazyTensorStorage(16))
+            source.extend(data[:4])
+            rb.load_state_dict(source.state_dict())
+            start = 0
+        else:
+            rb.extend(data[:4])
+            start = 2
+        index = rb.extend(data[4:])
+        torch.testing.assert_close(index, torch.arange(start + 4, start + 8))
+        stored = rb[start:]
+        torch.testing.assert_close(stored["id"], torch.arange(2, 10))
+        torch.testing.assert_close(stored["next", "pixels"], pixels)
+
+    def test_contiguous_write_respects_custom_storage(self):
+        class OffsetStorage(LazyTensorStorage):
+            def set(self, cursor, data, *, set_cursor=True):
+                super().set(cursor, data + 1, set_cursor=set_cursor)
+
+        rb = ReplayBuffer(storage=OffsetStorage(128))
+        data = torch.arange(128 * 8).view(128, 8)
+        rb.extend(data)
+        torch.testing.assert_close(rb[:], data + 1)
+
     def test_contiguous_write_rejects_dtype_change(self):
         rb = TensorDictReplayBuffer(storage=LazyTensorStorage(512))
         obs = torch.arange(256 * 8).view(256, 8)

@@ -185,6 +185,10 @@ class Storage:
     def set(self, cursor: int, data: Any, *, set_cursor: bool = True):
         ...
 
+    def _set_contiguous(self, index, data, start):
+        """Write consecutive rows, preserving the public set() contract by default."""
+        self.set(index, data)
+
     @abc.abstractmethod
     def get(self, index: int) -> Any:
         ...

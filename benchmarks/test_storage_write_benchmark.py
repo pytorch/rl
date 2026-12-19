@@ -96,6 +96,21 @@ class TestStorageWriteBenchmark:
         rb.extend(data)
         benchmark(rb.extend, data)
 
+    def test_round_robin_extend_after_adding_pixels(self, benchmark):
+        """A small first write must not disable slice writes after keys are added."""
+        n = 64
+        data = TensorDict(
+            {
+                "id": torch.arange(n),
+                ("next", "pixels"): torch.ones(n, 3, 84, 84, dtype=torch.uint8),
+            },
+            [n],
+        )
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(2 * n))
+        rb.extend(data.select("id"))
+        rb.extend(data)
+        benchmark(rb.extend, data)
+
     @pytest.mark.parametrize("n", [64, 128, 256, 512])
     @pytest.mark.parametrize("layout", ["transition", "scalars"])
     def test_round_robin_extend_multikey(self, benchmark, n, layout):
