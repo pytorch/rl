@@ -87,6 +87,7 @@ from torchrl.objectives import (
     SoftUpdate,
     TdMpc2Loss,
 )
+from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.record.loggers.common import PrefixLogger
 from torchrl.testing import PONG_VERSIONED
 from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv, CountingEnv
@@ -5712,3 +5713,269 @@ def test_fql_config_constructor_parity():
             assert config[name].default == parameter.default
     assert FQLTrainer.train is Trainer.train
     assert issubclass(FQLTrainer, OfflineToOnlineTrainer)
+
+
+class TestOffPolicyReplayBufferExtension:
+    class _DummyLoss(nn.Module):
+        def __init__(self, policy):
+            super().__init__()
+            self.actor_network = policy
+            self.value_network = policy
+
+        def forward(self, td):
+            out = self.actor_network(td.clone())
+            loss = out["action"].float().pow(2).mean()
+            return TensorDict(
+                {
+                    "loss_actor": loss,
+                    "loss_qvalue": loss,
+                    "loss_cql": loss,
+                    "loss_alpha": loss,
+                },
+                batch_size=[],
+            )
+
+    @staticmethod
+    def _make_policy(obs_dim: int = 7, action_dim: int = 7):
+        return TensorDictModule(
+            nn.Linear(obs_dim, action_dim),
+            in_keys=["observation"],
+            out_keys=["action"],
+        )
+
+    @pytest.mark.parametrize(
+        "trainer_cls",
+        [
+            SACTrainer,
+            DDPGTrainer,
+            DQNTrainer,
+            TD3Trainer,
+            CQLTrainer,
+            IQLTrainer,
+        ],
+    )
+    def test_init_random_frames_warmup_stored(self, trainer_cls):
+        torch.manual_seed(0)
+        env = ContinuousActionVecMockEnv()
+        policy = self._make_policy()
+        collector = Collector(
+            env,
+            policy,
+            frames_per_batch=20,
+            total_frames=60,
+            init_random_frames=40,
+            auto_register_policy_transforms=False,
+        )
+        loss = self._DummyLoss(policy)
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(200), batch_size=8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = trainer_cls(
+                collector=collector,
+                total_frames=60,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                optimizer=torch.optim.SGD(loss.parameters(), lr=1e-3),
+                replay_buffer=rb,
+                target_net_updater=MagicMock(spec=TargetNetUpdater),
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+        history = []
+        trainer.register_op(
+            "post_steps",
+            lambda: history.append(
+                (trainer.collected_frames, len(rb), trainer._optim_count)
+            ),
+        )
+        trainer.train()
+
+        assert history == [(20, 20, 0), (40, 40, 1), (60, 60, 2)]
+
+    def test_td3_num_epochs_no_duplication(self):
+        torch.manual_seed(0)
+        env = ContinuousActionVecMockEnv()
+        policy = self._make_policy()
+        collector = Collector(
+            env,
+            policy,
+            frames_per_batch=20,
+            total_frames=60,
+            init_random_frames=0,
+            auto_register_policy_transforms=False,
+        )
+        loss = self._DummyLoss(policy)
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(500), batch_size=8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = TD3Trainer(
+                collector=collector,
+                total_frames=60,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                num_epochs=3,
+                loss_module=loss,
+                optimizer=torch.optim.SGD(loss.parameters(), lr=1e-3),
+                replay_buffer=rb,
+                target_net_updater=MagicMock(spec=TargetNetUpdater),
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+        trainer.train()
+
+        assert trainer.collected_frames == 60
+        assert len(rb) == 60
+        assert trainer._optim_count == 9
+
+    @pytest.mark.parametrize("mixing_strategy", ["qmix", "vdn"])
+    def test_dqn_mixing_stores_aggregated_rewards(self, mixing_strategy):
+        torch.manual_seed(0)
+        policy = self._make_policy(obs_dim=4, action_dim=2)
+        loss = self._DummyLoss(policy)
+
+        batches = []
+        for idx in range(2):
+            rewards = torch.arange(
+                idx * 12, (idx + 1) * 12, dtype=torch.float32
+            ).reshape(4, 3, 1)
+            batches.append(
+                TensorDict(
+                    {
+                        "observation": torch.randn(4, 4),
+                        "action": torch.randn(4, 2),
+                        ("next", "observation"): torch.randn(4, 4),
+                        ("next", "reward"): rewards,
+                        ("next", "reward_sum"): rewards * 2.0,
+                        ("next", "done"): torch.zeros(4, 1, dtype=torch.bool),
+                        ("next", "terminated"): torch.zeros(4, 1, dtype=torch.bool),
+                    },
+                    batch_size=[4],
+                )
+            )
+        expected_team_reward = torch.cat(
+            [b["next", "reward"].mean(-2) for b in batches], dim=0
+        )
+        expected_team_reward_sum = torch.cat(
+            [b["next", "reward_sum"].mean(-2) for b in batches], dim=0
+        )
+
+        collector = MockingIterableCollector([b.clone() for b in batches])
+        collector.init_random_frames = 8
+        collector.update_policy_weights_ = MagicMock()
+
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(32), batch_size=4)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = DQNTrainer(
+                collector=collector,
+                total_frames=8,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                optimizer=torch.optim.SGD(loss.parameters(), lr=1e-3),
+                replay_buffer=rb,
+                target_net_updater=MagicMock(spec=TargetNetUpdater),
+                mixing_strategy=mixing_strategy,
+                reward_key="reward",
+                episode_reward_key="reward_sum",
+                aggregated_reward_key="team_reward",
+                aggregated_episode_reward_key="team_reward_sum",
+                progress_bar=False,
+                enable_logging=True,
+            )
+
+        trainer.train()
+
+        assert trainer.collected_frames == 8
+        assert len(rb) == 8
+        assert trainer._optim_count == 1
+        stored = rb.storage[:8]
+        assert ("next", "team_reward") in stored.keys(True)
+        assert ("next", "team_reward_sum") in stored.keys(True)
+        torch.testing.assert_close(stored["next", "team_reward"], expected_team_reward)
+        torch.testing.assert_close(
+            stored["next", "team_reward_sum"], expected_team_reward_sum
+        )
+        assert len(trainer._log_dict["r_training"]) == 2
+        assert len(trainer._log_dict["r_total"]) == 2
+
+    def test_collector_mask_frame_counting_and_pre_steps_log(self):
+        torch.manual_seed(0)
+        policy = self._make_policy(obs_dim=4, action_dim=2)
+        loss = self._DummyLoss(policy)
+
+        mask = torch.tensor(
+            [
+                [True, True, True, True, False],
+                [True, True, True, False, False],
+            ]
+        )
+        batches = []
+        for idx in range(2):
+            rewards = torch.full((2, 5, 1), float(idx + 1))
+            rewards[~mask] = 1e6
+            reward_sum = rewards * 2.0
+            batches.append(
+                TensorDict(
+                    {
+                        "observation": torch.randn(2, 5, 4),
+                        "action": torch.ones(2, 5, 2),
+                        ("collector", "mask"): mask.clone(),
+                        ("next", "observation"): torch.randn(2, 5, 4),
+                        ("next", "reward"): rewards,
+                        ("next", "reward_sum"): reward_sum,
+                        ("next", "done"): torch.zeros(2, 5, 1, dtype=torch.bool),
+                        ("next", "terminated"): torch.zeros(2, 5, 1, dtype=torch.bool),
+                    },
+                    batch_size=[2, 5],
+                )
+            )
+
+        collector = MockingIterableCollector(batches)
+        collector.init_random_frames = 14
+        collector.update_policy_weights_ = MagicMock()
+
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(32), batch_size=4)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = SACTrainer(
+                collector=collector,
+                total_frames=14,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                optimizer=torch.optim.SGD(loss.parameters(), lr=1e-3),
+                replay_buffer=rb,
+                target_net_updater=MagicMock(spec=TargetNetUpdater),
+                progress_bar=False,
+                enable_logging=True,
+            )
+
+        history = []
+        trainer.register_op(
+            "post_steps",
+            lambda: history.append(
+                (trainer.collected_frames, len(rb), trainer._optim_count)
+            ),
+        )
+        trainer.train()
+
+        assert history == [(7, 7, 0), (14, 14, 1)]
+        assert float(rb.storage[:14]["next", "reward"].max()) == pytest.approx(2.0)
+        assert trainer._log_dict["r_training"] == [
+            pytest.approx(1.0),
+            pytest.approx(2.0),
+        ]
+        assert trainer._log_dict["r_max"] == [pytest.approx(1.0), pytest.approx(2.0)]
+        assert trainer._log_dict["r_total"] == [pytest.approx(2.0), pytest.approx(4.0)]
+        assert trainer._log_dict["done_percentage"] == [
+            pytest.approx(0.0),
+            pytest.approx(0.0),
+        ]
+        assert trainer._log_dict["action_norm"] == [
+            pytest.approx(1.0),
+            pytest.approx(1.0),
+        ]
