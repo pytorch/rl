@@ -13,7 +13,7 @@ import pytest
 import torch.cuda
 import tqdm
 from bench_collectors import PixelMockEnv, PolicyFactory
-from tensordict import TensorDict, TensorDictBase
+from tensordict import LazyStackedTensorDict, TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModule
 
 from torchrl import timeit
@@ -74,19 +74,19 @@ def test_split_trajectories_many_short(benchmark):
     benchmark(split_trajectories, rollout, trajectory_key="trajectory")
 
 
-@pytest.mark.parametrize(
-    "shape, dtype",
-    [((32,), torch.float32), ((3, 48, 48), torch.uint8)],
-    ids=["vector", "pixels"],
-)
-def test_batch_subsampler_short_windows(benchmark, shape, dtype):
+@pytest.mark.parametrize("kind", ["vector", "pixels", "pixels_lazy_next"])
+def test_batch_subsampler_short_windows(benchmark, kind):
+    observation = (
+        torch.zeros(16, 128, 32)
+        if kind == "vector"
+        else torch.zeros(16, 128, 3, 48, 48, dtype=torch.uint8)
+    )
     rollout = TensorDict(
-        {
-            "observation": torch.zeros(16, 128, *shape, dtype=dtype),
-            ("next", "reward"): torch.zeros(16, 128, 1),
-        },
+        {"observation": observation, ("next", "reward"): torch.zeros(16, 128, 1)},
         batch_size=[16, 128],
     )
+    if kind == "pixels_lazy_next":
+        rollout["next"] = LazyStackedTensorDict.lazy_stack(rollout["next"].unbind(0))
     benchmark(BatchSubSampler(batch_size=128, sub_traj_len=8), rollout)
 
 

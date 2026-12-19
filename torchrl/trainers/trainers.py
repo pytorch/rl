@@ -2916,35 +2916,44 @@ class BatchSubSampler(TrainerHookBase):
             )
 
         seq_idx = seq_idx + torch.arange(sub_traj_len, device=seq_idx.device)
-        # Select trajectories before applying a function to a lazy stack.
-        # Otherwise unselected rows can hide keys or have incompatible shapes.
-        if isinstance(batch, LazyStackedTensorDict) or any(
-            isinstance(value, LazyStackedTensorDict) for value in batch.values(True)
-        ):
-            batch = batch[traj_idx]
-            traj_idx = torch.arange(batch_size, device=traj_idx.device)
-        # Broadcast the trajectory index over time to copy only sampled steps.
-        traj_idx = traj_idx.unsqueeze(-1)
-
-        def select_window(value):
-            # Shared metadata must also be independent of the original rollout.
-            if isinstance(value, NonTensorData):
-                return value.empty(batch_size=seq_idx.shape).clone()
-            if isinstance(value, UnbatchedTensor):
-                return value.clone()
-            return value[traj_idx, seq_idx]
-
-        td = batch.apply(
-            select_window,
-            is_leaf=lambda cls: default_is_leaf(cls) or issubclass(cls, NonTensorData),
-            batch_size=seq_idx.shape,
-            call_on_unbatched=True,
-        )
+        td = self._select_windows(batch, traj_idx, seq_idx)
         if ("collector", "mask") in batch.keys(True) and not td.get(
             ("collector", "mask")
         ).all():
             raise RuntimeError("Sampled invalid steps")
         return td
+
+    def _select_windows(
+        self, batch: TensorDictBase, traj_idx: torch.Tensor, seq_idx: torch.Tensor
+    ) -> TensorDictBase:
+        # Select lazy rows before reading their keys. Unselected trajectories
+        # can hide keys or have incompatible feature shapes.
+        if isinstance(batch, LazyStackedTensorDict):
+            batch = batch[traj_idx]
+            traj_idx = torch.arange(seq_idx.shape[0], device=traj_idx.device)
+        rows = traj_idx.unsqueeze(-1)
+
+        def select_window(value):
+            if isinstance(value, LazyStackedTensorDict):
+                return self._select_windows(value, traj_idx, seq_idx)
+            # Shared metadata must be independent of the original rollout.
+            if isinstance(value, NonTensorData):
+                return value.empty(batch_size=seq_idx.shape).clone()
+            if isinstance(value, UnbatchedTensor):
+                return value.clone()
+            return value[rows, seq_idx]
+
+        # Treat nested lazy stacks as leaves so dense siblings can still
+        # gather just their sampled steps.
+        return batch.apply(
+            select_window,
+            is_leaf=lambda cls: (
+                default_is_leaf(cls)
+                or issubclass(cls, (NonTensorData, LazyStackedTensorDict))
+            ),
+            batch_size=seq_idx.shape,
+            call_on_unbatched=True,
+        )
 
     def state_dict(self) -> dict[str, Any]:
         return {}

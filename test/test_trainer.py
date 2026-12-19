@@ -1680,9 +1680,11 @@ class TestSubSampler:
             stack_dim=0,
         )
         batch = TensorDict({"next": data}, [2, 4]) if nested else data
+        batch["step"] = torch.arange(8).view(2, 4)
         batch["collector", "mask"] = torch.arange(4) < torch.tensor([[1], [2]])
         sampler = BatchSubSampler(batch_size=4, sub_traj_len=2, min_sub_traj_len=2)
         sample = sampler(batch)
+        torch.testing.assert_close(sample["step"], torch.tensor([[4, 5], [4, 5]]))
         result = sample["next"] if nested else sample
         torch.testing.assert_close(result["obs"], torch.ones(2, 2, 2))
         torch.testing.assert_close(result["extra"], torch.tensor([[0, 1], [0, 1]]))
