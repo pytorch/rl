@@ -1396,6 +1396,7 @@ class SliceSampler(Sampler):
             }
             return index.unbind(-1), info
 
+        flat_index = index.to(torch.long).unbind(-1)
         if self.truncated_key is not None:
             truncated_key = self.truncated_key
             done_key = _replace_last(truncated_key, "done")
@@ -1415,9 +1416,8 @@ class SliceSampler(Sampler):
                 truncated.view(num_slices, -1)[:, -1] = 1
             else:
                 truncated[seq_length.cumsum(0) - 1] = 1
-            index = index.to(torch.long).unbind(-1)
-            done, terminated, init = self._stored_slice_flags(
-                storage, index, done_key, terminated_key
+            done, terminated, init = self._stored_flags(
+                storage, flat_index, done_key, terminated_key, self.init_key
             )
             if done is None:
                 done = truncated.clone()
@@ -1430,89 +1430,59 @@ class SliceSampler(Sampler):
                 done_key: done,
                 terminated_key: terminated,
             }
-            if mask_flat is not None:
-                info[("collector", "mask")] = mask_flat
-            self._maybe_emit_init_marker(
-                info,
-                init,
-                num_slices,
-                seq_length,
-                target_seq_length,
-            )
-            return index, info
-        index = index.to(torch.long).unbind(-1)
-        info = {}
+        else:
+            info = {}
+            init = self._stored_init_flags(storage, flat_index)
         if mask_flat is not None:
             info[("collector", "mask")] = mask_flat
         self._maybe_emit_init_marker(
-            info,
-            self._stored_init_flags(storage, index),
-            num_slices,
-            seq_length,
-            target_seq_length,
+            info, init, num_slices, seq_length, target_seq_length
         )
-        return index, info
+        return flat_index, info
 
     @staticmethod
-    def _can_read_flag_columns(storage, *keys):
-        # The replay buffer will gather the full sample once it has our indices.
-        # Only bypass get() for built-in dense storages. Custom storages can
-        # transform rows on read, and remote stores could fetch entire columns.
+    def _flag_columns(storage, keys):
+        """Return local flag columns, or None if we must select rows first."""
+        # Custom storages can transform rows on read, and remote stores could
+        # fetch entire columns. Only bypass get() for built-in tensor storages.
         if type(storage) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
-            return False
-        if not isinstance(storage._storage, TensorDict):
-            return False
-        # Even a dense outer TensorDict can contain a lazy stack. A flag
-        # common to the sampled rows may be absent from the stack's shared
-        # keys, so select rows first if any parent on its path is lazy.
-        for key in keys:
-            if key is None or isinstance(key, str):
-                continue
-            parent = storage._storage
-            for part in unravel_key_to_tuple(key)[:-1]:
-                parent = parent.get(part, default=None)
-                if parent is None:
-                    break
-                if not isinstance(parent, TensorDict):
-                    return False
-        return True
-
-    def _stored_slice_flags(self, storage, index, done_key, terminated_key):
-        # done and terminated always share a parent.
-        dense = self._can_read_flag_columns(storage, done_key, self.init_key)
-        data = storage._storage if dense else storage[index]
-        done = data.get(done_key, default=None)
-        terminated = data.get(terminated_key, default=None)
-        init = self._init_flags_from(data)
-        if dense:
-            if done is not None:
-                done = done[index]
-            if terminated is not None:
-                terminated = terminated[index]
-            if init is not None:
-                init = init[index]
-        return done, terminated, init
-
-    def _init_flags_from(self, st_index) -> torch.Tensor | None:
-        """Read the ``init_key`` entry from already gathered samples."""
-        if self.init_key is None or not hasattr(st_index, "get"):
             return None
-        return st_index.get(self.init_key, default=None)
+        columns = []
+        for key in keys:
+            if key is None:
+                columns.append(None)
+                continue
+            value = storage._storage
+            for part in unravel_key_to_tuple(key):
+                # Lazy stacks only expose keys shared by all rows. A flag
+                # missing outside the sample can still be present inside it.
+                if not isinstance(value, TensorDict):
+                    return None
+                value = value.get(part, default=None)
+                if value is None:
+                    break
+            columns.append(value)
+        return columns
+
+    def _stored_flags(self, storage, index, *keys):
+        # Avoid gathering observations twice. The replay buffer will read
+        # the full sample once it has our indices.
+        columns = self._flag_columns(storage, keys)
+        if columns is not None:
+            return tuple(
+                value[index] if value is not None else None for value in columns
+            )
+        data = storage[index]
+        if not hasattr(data, "get"):
+            return (None,) * len(keys)
+        return tuple(
+            data.get(key, default=None) if key is not None else None for key in keys
+        )
 
     def _stored_init_flags(self, storage, index) -> torch.Tensor | None:
-        """Gather only the stored ``init_key`` entry at ``index``.
-
-        Reading the single entry from the underlying TensorDict avoids
-        gathering every key of the sample, which dominates sampling time on
-        pixel observations. Other storages, such as remote stores where reading
-        a whole column would fetch every row, fall back to a full gather.
-        """
         if self.init_key is None:
             return None
-        if self._can_read_flag_columns(storage, self.init_key):
-            flags = storage._storage.get(self.init_key, default=None)
-            return None if flags is None else flags[index]
-        return self._init_flags_from(storage[index])
+        return self._stored_flags(storage, index, self.init_key)[0]
 
     def _maybe_emit_init_marker(
         self,
