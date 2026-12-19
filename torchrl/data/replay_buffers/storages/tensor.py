@@ -30,6 +30,7 @@ from tensordict import (
 )
 from tensordict.base import _NESTED_TENSORS_AS_LISTS
 from tensordict.memmap import MemoryMappedTensor
+from tensordict.utils import unravel_key_to_tuple
 from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 
 from torchrl._utils import _make_ordinal_device, implement_for, logger as torchrl_logger
@@ -903,6 +904,29 @@ class TensorStorage(Storage):
             )
 
         raise RuntimeError("".join(error_parts)) from original_error
+
+    def _get_at_keys(self, index, *keys):
+        # Subclasses can transform rows on read or fetch columns remotely.
+        if type(self) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
+            return super()._get_at_keys(index, *keys)
+
+        columns = []
+        for key in keys:
+            if key is None:
+                columns.append(None)
+                continue
+            value = self._storage
+            for part in unravel_key_to_tuple(key):
+                # Lazy stacks can hide fields that exist on the selected rows.
+                if not isinstance(value, TensorDict):
+                    return super()._get_at_keys(index, *keys)
+                value = value.get(part, default=None)
+                if value is None:
+                    break
+            columns.append(value)
+        return tuple(
+            column[index] if column is not None else None for column in columns
+        )
 
     def get(self, index: int | Sequence[int] | slice) -> Any:
         _storage = self._storage

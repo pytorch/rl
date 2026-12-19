@@ -237,6 +237,42 @@ def test_slice_sampler_boundary_query_benchmark(
     benchmark(sampler._get_stop_and_length, rb.storage)
 
 
+@pytest.mark.parametrize("pixels", [False, True], ids=["vector", "pixels"])
+def test_slice_sampler_payload(benchmark, pixels):
+    """Measure full replay sampling including the observation gather."""
+    device = _replay_boundary_device()
+    size = 1024
+    shape, dtype = ((3, 84, 84), torch.uint8) if pixels else ((32,), torch.float32)
+    steps = torch.arange(size, device=device)
+    rb = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(size, device=device),
+        sampler=SliceSampler(slice_len=16, traj_key="trajectory", cache_values=True),
+        batch_size=512,
+        generator=torch.Generator(device=device).manual_seed(0),
+    )
+    rb.extend(
+        TensorDict(
+            {
+                "trajectory": steps // 64,
+                "observation": torch.zeros(size, *shape, dtype=dtype, device=device),
+                ("next", "done"): (steps % 64 == 63).unsqueeze(-1),
+                ("next", "terminated"): (steps % 64 == 63).unsqueeze(-1),
+                "is_init": (steps % 64 == 0).unsqueeze(-1),
+            },
+            [size],
+            device=device,
+        )
+    )
+
+    def sample():
+        rb.sample()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+
+    sample()
+    benchmark(sample)
+
+
 @pytest.mark.parametrize(
     "cache_state",
     [
