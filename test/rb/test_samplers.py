@@ -1146,33 +1146,25 @@ class TestSamplers:
 
     @pytest.mark.parametrize("storage_cls", [LazyTensorStorage, LazyStackStorage])
     def test_slice_sampler_nested_flags(self, storage_cls):
-        # Only the last step is a slice boundary. Keep the stored flags at
-        # interior steps even when they differ from the trajectory boundaries.
-        steps = torch.arange(4).unsqueeze(-1)
-        data = TensorDict(
-            {
-                "traj": torch.zeros(4, dtype=torch.long),
-                ("env", "done"): steps == 1,
-                ("env", "terminated"): steps == 1,
-                ("state", "init"): steps == 2,
-            },
-            [4],
+        # Stored interior flags survive the addition of slice boundaries.
+        step = torch.arange(4)[:, None]
+        data = TensorDict({"traj": torch.zeros(4, dtype=torch.long)}, [4])
+        data["env", "done"] = (step == 1) | (step == 2)
+        data["env", "terminated"] = step == 1
+        data["state", "init"] = step == 2
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="traj",
+            truncated_key=("env", "truncated"),
+            init_key=("state", "init"),
         )
-        rb = TensorDictReplayBuffer(
-            storage=storage_cls(8),
-            sampler=SliceSampler(
-                slice_len=4,
-                traj_key="traj",
-                truncated_key=("env", "truncated"),
-                init_key=("state", "init"),
-            ),
-        )
+        rb = TensorDictReplayBuffer(storage=storage_cls(8), sampler=sampler)
         rb.extend(data)
         sample = rb.sample(4)
-        torch.testing.assert_close(sample["env", "truncated"], steps == 3)
-        torch.testing.assert_close(sample["env", "done"], (steps == 1) | (steps == 3))
-        torch.testing.assert_close(sample["env", "terminated"], steps == 1)
-        torch.testing.assert_close(sample["state", "init"], (steps == 0) | (steps == 2))
+        torch.testing.assert_close(sample["env", "truncated"], step == 3)
+        torch.testing.assert_close(sample["env", "done"], step >= 1)
+        torch.testing.assert_close(sample["env", "terminated"], step == 1)
+        torch.testing.assert_close(sample["state", "init"], (step == 0) | (step == 2))
 
     @pytest.mark.parametrize(
         "truncated_key,init_key",
@@ -1183,9 +1175,8 @@ class TestSamplers:
         ],
     )
     def test_slice_sampler_nested_lazy_flags(self, truncated_key, init_key):
-        # Only the four-step episode is eligible. Its flags are absent from
-        # the one-step episode, so reading whole columns would miss them.
-        step = torch.arange(4).unsqueeze(-1)
+        # The ineligible one-step episode lacks the eligible episode's flags.
+        step = torch.arange(4)[:, None]
         flags = TensorDict(
             {
                 "done": (step == 1) | (step == 3),
@@ -1194,24 +1185,17 @@ class TestSamplers:
             },
             [4],
         )
-        data = TensorDict(
-            {
-                "episode": torch.tensor([0, 1, 1, 1, 1]),
-                ("env", "next"): LazyStackedTensorDict(
-                    TensorDict({}, []), *flags.unbind(0), stack_dim=0
-                ),
-            },
-            [5],
+        data = TensorDict({"episode": torch.tensor([0, 1, 1, 1, 1])}, [5])
+        data["env", "next"] = LazyStackedTensorDict(
+            TensorDict({}, []), *flags.unbind(0), stack_dim=0
         )
-        rb = TensorDictReplayBuffer(
-            storage=TensorStorage(data),
-            sampler=SliceSampler(
-                slice_len=4,
-                traj_key="episode",
-                truncated_key=truncated_key,
-                init_key=init_key,
-            ),
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="episode",
+            truncated_key=truncated_key,
+            init_key=init_key,
         )
+        rb = TensorDictReplayBuffer(storage=TensorStorage(data), sampler=sampler)
         sample = rb.sample(4)["env", "next"]
         if init_key is None:
             torch.testing.assert_close(sample["terminated"], step == 3)

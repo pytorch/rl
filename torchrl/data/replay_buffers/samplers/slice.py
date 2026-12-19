@@ -10,16 +10,11 @@ from multiprocessing.context import get_spawning_popen
 from typing import Any, Literal
 
 import torch
-from tensordict import is_tensor_collection, TensorDict
-from tensordict.utils import NestedKey, unravel_key, unravel_key_to_tuple
+from tensordict import is_tensor_collection
+from tensordict.utils import NestedKey, unravel_key
 
 from torchrl._utils import _replace_last, logger
-from torchrl.data.replay_buffers.storages import (
-    LazyMemmapStorage,
-    LazyTensorStorage,
-    Storage,
-    TensorStorage,
-)
+from torchrl.data.replay_buffers.storages import Storage, TensorStorage
 from torchrl.data.replay_buffers.utils import (
     _auto_device,
     _end_to_start_stop,
@@ -1342,6 +1337,7 @@ class SliceSampler(Sampler):
         mask_flat: torch.Tensor | None,
         storage: Storage,
     ) -> tuple[tuple[torch.Tensor, ...], dict[str, Any]]:
+        flat_index = index.to(torch.long).unbind(-1)
         if self.output_layout == "batch_time":
             time_size = (
                 target_seq_length
@@ -1377,27 +1373,9 @@ class SliceSampler(Sampler):
                 ) * time_size + (seq_length - 1).clamp_min(0)
                 slice_end[positions] = True
 
-            flat_index = index.to(torch.long).unbind(-1)
             info = {self.slice_end_key: slice_end}
-            if mask_flat is not None:
-                info[("collector", "mask")] = mask_flat
-            self._maybe_emit_init_marker(
-                info,
-                self._stored_init_flags(storage, flat_index),
-                num_slices,
-                seq_length,
-                target_seq_length,
-            )
-
-            index = index.reshape(num_slices, time_size, index.shape[-1])
-            info = {
-                key: value.reshape(num_slices, time_size, *value.shape[1:])
-                for key, value in info.items()
-            }
-            return index.unbind(-1), info
-
-        flat_index = index.to(torch.long).unbind(-1)
-        if self.truncated_key is not None:
+            init = self._stored_init_flags(storage, flat_index)
+        elif self.truncated_key is not None:
             truncated_key = self.truncated_key
             done_key = _replace_last(truncated_key, "done")
             terminated_key = _replace_last(truncated_key, "terminated")
@@ -1416,8 +1394,9 @@ class SliceSampler(Sampler):
                 truncated.view(num_slices, -1)[:, -1] = 1
             else:
                 truncated[seq_length.cumsum(0) - 1] = 1
-            done, terminated, init = self._stored_flags(
-                storage, flat_index, done_key, terminated_key, self.init_key
+            # The buffer will gather the full sample once it has our indices.
+            done, terminated, init = storage._get_at_keys(
+                flat_index, done_key, terminated_key, self.init_key
             )
             if done is None:
                 done = truncated.clone()
@@ -1438,51 +1417,19 @@ class SliceSampler(Sampler):
         self._maybe_emit_init_marker(
             info, init, num_slices, seq_length, target_seq_length
         )
+        if self.output_layout == "batch_time":
+            index = index.reshape(num_slices, time_size, index.shape[-1])
+            info = {
+                key: value.reshape(num_slices, time_size, *value.shape[1:])
+                for key, value in info.items()
+            }
+            return index.unbind(-1), info
         return flat_index, info
-
-    @staticmethod
-    def _flag_columns(storage, keys):
-        """Return local flag columns, or None if we must select rows first."""
-        # Custom storages can transform rows on read, and remote stores could
-        # fetch entire columns. Only bypass get() for built-in tensor storages.
-        if type(storage) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
-            return None
-        columns = []
-        for key in keys:
-            if key is None:
-                columns.append(None)
-                continue
-            value = storage._storage
-            for part in unravel_key_to_tuple(key):
-                # Lazy stacks only expose keys shared by all rows. A flag
-                # missing outside the sample can still be present inside it.
-                if not isinstance(value, TensorDict):
-                    return None
-                value = value.get(part, default=None)
-                if value is None:
-                    break
-            columns.append(value)
-        return columns
-
-    def _stored_flags(self, storage, index, *keys):
-        # Avoid gathering observations twice. The replay buffer will read
-        # the full sample once it has our indices.
-        columns = self._flag_columns(storage, keys)
-        if columns is not None:
-            return tuple(
-                value[index] if value is not None else None for value in columns
-            )
-        data = storage[index]
-        if not hasattr(data, "get"):
-            return (None,) * len(keys)
-        return tuple(
-            data.get(key, default=None) if key is not None else None for key in keys
-        )
 
     def _stored_init_flags(self, storage, index) -> torch.Tensor | None:
         if self.init_key is None:
             return None
-        return self._stored_flags(storage, index, self.init_key)[0]
+        return storage._get_at_keys(index, self.init_key)[0]
 
     def _maybe_emit_init_marker(
         self,

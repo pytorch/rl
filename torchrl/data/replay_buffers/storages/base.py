@@ -213,6 +213,15 @@ class Storage:
     def __getitem__(self, item):
         return self.get(item)
 
+    def _get_at_keys(self, index, *keys):
+        """Read optional fields from the same rows, preserving custom get() behavior."""
+        data = self[index]
+        if not hasattr(data, "get"):
+            return (None,) * len(keys)
+        return tuple(
+            data.get(key, default=None) if key is not None else None for key in keys
+        )
+
     def as_dataset(self) -> StorageDataset:
         """Returns a map-style :class:`torch.utils.data.Dataset` reading this storage.
 
