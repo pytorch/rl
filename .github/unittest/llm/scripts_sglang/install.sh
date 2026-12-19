@@ -109,7 +109,6 @@ uv pip install --reinstall --index-url https://pypi.org/simple "torchvision===0.
 # Keep secondary dependencies inside the ranges required by the latest SGLang
 # dependency set so uv pip check catches real breakage instead of resolver drift.
 printf "* Constraining secondary dependencies for SGLang\n"
-# cuda-python already constrains cuda-bindings to its compatible release series.
 uv pip install "pillow>=9.2,<12" "numpy>=1.25,<2.4" "fsspec[http]<=2026.2.0"
 
 # Install MCP dependencies for tool execution tests
