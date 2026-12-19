@@ -498,6 +498,25 @@ class TestRanges:
         small_expected = torch.tensor([False, False, True])
         assert torch.equal(small_categorical.to_one_hot(small_sample), small_expected)
 
+    @pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+    def test_multi_categorical_to_one_hot_accepts_integer_samples(self, dtype):
+        spec = MultiCategorical((3, 4), shape=(2, 2), dtype=dtype, device="cpu")
+        sample = torch.tensor([[1, 2], [2, 0]], dtype=dtype, device=spec.device)
+        expected = torch.tensor(
+            [
+                [False, True, False, False, False, True, False],
+                [False, False, True, True, False, False, False],
+            ],
+            dtype=torch.bool,
+            device=spec.device,
+        )
+
+        encoded = spec.to_one_hot(sample, safe=True)
+
+        torch.testing.assert_close(encoded, expected)
+        assert spec.to_one_hot_spec().is_in(encoded)
+        assert sample.dtype is dtype
+
 
 @pytest.mark.parametrize("is_complete", [True, False])
 @pytest.mark.parametrize("device", [None, *get_default_devices()])
