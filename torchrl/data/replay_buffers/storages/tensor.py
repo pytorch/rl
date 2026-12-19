@@ -153,41 +153,30 @@ def _ensure_cleanup_handlers():
 from .base import Storage
 
 
-# The safety checks scale with the number of leaves, but indexed copies
-# scale with the payload. Aim for at least 4 KiB per leaf on average.
-_MIN_SLICE_BYTES_PER_LEAF = 4096
-
-
-def _large_enough_for_slice(data):
-    # Estimate this write, since a TensorDict can gain keys in place.
-    pending = [data]
-    nbytes = leaves = 0
-    while pending:
-        value = pending.pop()
-        if type(value) is torch.Tensor:
-            nbytes += value.numel() * value.element_size()
-            leaves += 1
-        elif type(value) is TensorDict:
-            pending.extend(value.values())
-        else:
-            return False
-    return leaves > 0 and nbytes >= _MIN_SLICE_BYTES_PER_LEAF * leaves
-
-
-def _can_copy_slice(src, dst):
-    # A slice can silently cast data or allow a write from a view of storage
-    # that index_put_ would reject. Preserve indexed writes in those cases.
-    if type(src) is torch.Tensor and type(dst) is torch.Tensor:
-        return (
-            src.dtype == dst.dtype
-            and src.device == dst.device
-            and src.layout == dst.layout == torch.strided
-            and not (src.is_nested or dst.is_nested)
-            and src.shape[1:] == dst.shape[1:]
-            and src.untyped_storage() is not dst.untyped_storage()
-        )
+def _collect_slice_writes(
+    src, dst, writes: list[tuple[torch.Tensor, torch.Tensor]]
+) -> bool:
+    # Validate the entire batch before writing. A slice can silently cast a
+    # value or accept an overlapping view that index_put_ would reject.
     if type(src) is TensorDict and type(dst) is TensorDict:
-        return all(_can_copy_slice(v, dst.get(k, None)) for k, v in src.items())
+        if src.batch_size[1:] != dst.batch_size[1:]:
+            return False
+        for key, value in src.items():
+            if not _collect_slice_writes(value, dst._get_str(key, None), writes):
+                return False
+        return True
+    if (
+        type(src) is torch.Tensor
+        and type(dst) is torch.Tensor
+        and src.dtype == dst.dtype
+        and src.device == dst.device
+        and src.layout == dst.layout == torch.strided
+        and not (src.is_nested or dst.is_nested)
+        and (src.ndim == dst.ndim == 1 or src.shape[1:] == dst.shape[1:])
+        and src.untyped_storage() is not dst.untyped_storage()
+    ):
+        writes.append((dst, src))
+        return True
     return False
 
 
@@ -690,11 +679,7 @@ class TensorStorage(Storage):
 
     def _set_contiguous(self, index, data, start):
         # Subclasses can override set() to transform the data or indices.
-        if (
-            type(self) in (TensorStorage, LazyTensorStorage)
-            and self.ndim == 1
-            and _large_enough_for_slice(data)
-        ):
+        if type(self) in (TensorStorage, LazyTensorStorage) and self.ndim == 1:
             self._set(index, data, start=start)
         else:
             self.set(index, data)
@@ -732,10 +717,15 @@ class TensorStorage(Storage):
 
         # The logical cursor stays a tensor for samplers and checkpoints.
         # Only the physical assignment uses the writer's contiguous span.
-        if start is not None and _can_copy_slice(data, self._storage):
-            cursor = slice(start, start + len(cursor))
-
-        if is_tensor_collection(data):
+        if (
+            start is not None
+            and self._storage_keys is None
+            and _collect_slice_writes(data, self._storage, writes := [])
+        ):
+            span = slice(start, start + len(cursor))
+            for dest, source in writes:
+                dest[span] = source
+        elif is_tensor_collection(data):
             # Filter data to only include keys present in storage.
             # _storage_keys is only set when storage is locked (shared memory),
             # so this handles cases where policy outputs extra keys that can't

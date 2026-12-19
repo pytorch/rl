@@ -76,45 +76,19 @@ def _create_initialized_storage(n_items, img_shape):
 class TestStorageWriteBenchmark:
     """Benchmarks for storage write operations."""
 
-    @pytest.mark.parametrize(
-        "n,shape,dtype",
-        [
-            (512, (8,), torch.float32),
-            (64, (3, 84, 84), torch.uint8),
-            (512, (3, 84, 84), torch.uint8),
-            (512, (3, 84, 84), torch.float32),
-        ],
-        ids=["vector", "pixels_uint8_small", "pixels_uint8", "pixels_float32"],
-    )
-    def test_round_robin_extend(self, benchmark, n, shape, dtype):
-        """Measure repeated non-wrapping writes including writer bookkeeping."""
-        data = TensorDict(
-            {"obs": torch.ones(n, *shape, dtype=dtype), "action": torch.randn(n, 4)},
-            batch_size=[n],
-        )
-        rb = ReplayBuffer(storage=LazyTensorStorage(2 * n))
-        rb.extend(data)
-        benchmark(rb.extend, data)
-
-    def test_round_robin_extend_after_adding_pixels(self, benchmark):
-        """A small first write must not disable slice writes after keys are added."""
-        n = 64
-        data = TensorDict(
-            {
-                "id": torch.arange(n),
-                ("next", "pixels"): torch.ones(n, 3, 84, 84, dtype=torch.uint8),
-            },
-            [n],
-        )
+    @pytest.mark.parametrize("n", [64, 512])
+    def test_round_robin_extend_pixels(self, benchmark, n):
+        # Start with IDs alone to cover storage that gains image fields.
+        pixels = torch.ones(n, 3, 84, 84, dtype=torch.uint8)
+        data = TensorDict({"id": torch.arange(n), ("next", "pixels"): pixels}, [n])
         rb = TensorDictReplayBuffer(storage=LazyTensorStorage(2 * n))
         rb.extend(data.select("id"))
         rb.extend(data)
         benchmark(rb.extend, data)
 
-    @pytest.mark.parametrize("n", [64, 128, 256, 512])
     @pytest.mark.parametrize("layout", ["transition", "scalars"])
-    def test_round_robin_extend_multikey(self, benchmark, n, layout):
-        """Measure small fields where checking each tensor can dominate the copy."""
+    def test_round_robin_extend_small_fields(self, benchmark, layout):
+        n = 128
         if layout == "transition":
             data = TensorDict(
                 {
