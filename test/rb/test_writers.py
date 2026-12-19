@@ -422,10 +422,10 @@ class TestRoundRobinExtend:
         # Initial fill, exact end, contiguous overwrite, then a wrap.
         for start, end in [(0, 256), (256, 384), (384, 640), (640, 896)]:
             values = torch.arange(start, end)
+            # Enough payload to exercise slice writes even at 128 rows.
+            obs = values[:, None].expand(-1, 8)
             data = (
-                TensorDict({("next", "obs"): values}, [len(values)])
-                if tensordict
-                else values
+                TensorDict({("next", "obs"): obs}, [len(values)]) if tensordict else obs
             )
             index = rb.extend(data)
             torch.testing.assert_close(index, values % capacity)
@@ -436,18 +436,19 @@ class TestRoundRobinExtend:
             if tensordict:
                 torch.testing.assert_close(stored["index"], torch.arange(len(rb)))
                 stored = stored["next", "obs"]
-            torch.testing.assert_close(stored[index], values)
-        torch.testing.assert_close(stored, torch.arange(512, 896).roll(128))
+            torch.testing.assert_close(stored[index], obs)
+        torch.testing.assert_close(stored[:, 0], torch.arange(512, 896).roll(128))
 
     def test_contiguous_write_rejects_dtype_change(self):
         rb = TensorDictReplayBuffer(storage=LazyTensorStorage(512))
-        rb.extend(TensorDict({("next", "obs"): torch.arange(256)}, [256]))
+        obs = torch.arange(256 * 8).view(256, 8)
+        rb.extend(TensorDict({("next", "obs"): obs}, [256]))
         with pytest.raises(RuntimeError, match="dtypes match"):
-            rb.extend(TensorDict({("next", "obs"): torch.ones(256)}, [256]))
+            rb.extend(TensorDict({("next", "obs"): obs.float()}, [256]))
 
     def test_contiguous_write_rejects_storage_view(self):
         rb = ReplayBuffer(storage=LazyTensorStorage(512))
-        rb.extend(torch.arange(256))
+        rb.extend(torch.arange(256 * 2).view(256, 2))
         with pytest.raises(RuntimeError, match="single memory location"):
             rb.extend(rb[:])
 

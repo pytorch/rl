@@ -153,6 +153,36 @@ def _ensure_cleanup_handlers():
 from .base import Storage
 
 
+# The safety checks scale with the number of leaves, but indexed copies
+# scale with the payload. Aim for at least 4 KiB per leaf on average.
+_MIN_SLICE_BYTES_PER_LEAF = 4096
+
+
+def _min_slice_rows(storage, capacity):
+    # Include intermediate nodes so we can stop before materializing a lazy stack.
+    values = (
+        storage.values(include_nested=True)
+        if type(storage) is TensorDict
+        else (storage,)
+    )
+    nbytes = leaves = 0
+    for value in values:
+        if type(value) is TensorDict:
+            continue
+        if (
+            type(value) is not torch.Tensor
+            or value.layout != torch.strided
+            or value.is_nested
+        ):
+            return capacity + 1
+        leaves += 1
+        nbytes += value.nbytes
+    if not nbytes:
+        return capacity + 1
+    target = _MIN_SLICE_BYTES_PER_LEAF * leaves * capacity
+    return (target + nbytes - 1) // nbytes
+
+
 def _can_copy_slice(src, dst):
     # A slice can silently cast data or allow a write from a view of storage
     # that index_put_ would reject. Preserve indexed writes in those cases.
@@ -248,6 +278,7 @@ class TensorStorage(Storage):
     """
 
     _storage = None
+    _slice_write_hint = None
     _default_checkpointer = TensorStorageCheckpointer
     supports_conditional_update = True
 
@@ -598,6 +629,7 @@ class TensorStorage(Storage):
         }
 
     def load_state_dict(self, state_dict):
+        self._slice_write_hint = None
         _storage = copy(state_dict["_storage"])
         if isinstance(_storage, torch.Tensor):
             if isinstance(self._storage, torch.Tensor):
@@ -700,8 +732,17 @@ class TensorStorage(Storage):
 
         # The logical cursor stays a tensor for samplers and checkpoints.
         # Only the physical assignment uses the writer's contiguous span.
-        if start is not None and _can_copy_slice(data, self._storage):
-            cursor = slice(start, start + len(cursor))
+        if start is not None:
+            # Cache only the cost estimate. Check the actual input on every
+            # candidate write, even if the backing storage hasn't changed.
+            hint = self._slice_write_hint
+            if hint is None or hint[0] != id(self._storage):
+                hint = self._slice_write_hint = (
+                    id(self._storage),
+                    _min_slice_rows(self._storage, self.max_size),
+                )
+            if len(cursor) >= hint[1] and _can_copy_slice(data, self._storage):
+                cursor = slice(start, start + len(cursor))
 
         if is_tensor_collection(data):
             # Filter data to only include keys present in storage.

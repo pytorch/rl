@@ -16,7 +16,7 @@ import torch
 
 from tensordict import LazyStackedTensorDict, TensorDict
 from torchrl.collectors import Collector
-from torchrl.data import LazyTensorStorage, ReplayBuffer
+from torchrl.data import LazyTensorStorage, ReplayBuffer, TensorDictReplayBuffer
 from torchrl.modules import RandomPolicy
 from torchrl.testing import FastImageEnv
 
@@ -77,22 +77,45 @@ class TestStorageWriteBenchmark:
     """Benchmarks for storage write operations."""
 
     @pytest.mark.parametrize(
-        "shape,dtype",
+        "n,shape,dtype",
         [
-            ((8,), torch.float32),
-            ((3, 84, 84), torch.uint8),
-            ((3, 84, 84), torch.float32),
+            (512, (8,), torch.float32),
+            (64, (3, 84, 84), torch.uint8),
+            (512, (3, 84, 84), torch.uint8),
+            (512, (3, 84, 84), torch.float32),
         ],
-        ids=["vector", "pixels_uint8", "pixels_float32"],
+        ids=["vector", "pixels_uint8_small", "pixels_uint8", "pixels_float32"],
     )
-    def test_round_robin_extend(self, benchmark, shape, dtype):
+    def test_round_robin_extend(self, benchmark, n, shape, dtype):
         """Measure repeated non-wrapping writes including writer bookkeeping."""
-        n = 512
         data = TensorDict(
             {"obs": torch.ones(n, *shape, dtype=dtype), "action": torch.randn(n, 4)},
             batch_size=[n],
         )
         rb = ReplayBuffer(storage=LazyTensorStorage(2 * n))
+        rb.extend(data)
+        benchmark(rb.extend, data)
+
+    @pytest.mark.parametrize("n", [64, 128, 256, 512])
+    @pytest.mark.parametrize("layout", ["transition", "scalars"])
+    def test_round_robin_extend_multikey(self, benchmark, n, layout):
+        """Measure small fields where checking each tensor can dominate the copy."""
+        if layout == "transition":
+            data = TensorDict(
+                {
+                    "obs": torch.randn(n, 8),
+                    "action": torch.randn(n, 4),
+                    ("next", "obs"): torch.randn(n, 8),
+                    ("next", "reward"): torch.randn(n, 1),
+                    ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+                    ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+                    ("next", "truncated"): torch.zeros(n, 1, dtype=torch.bool),
+                },
+                [n],
+            )
+        else:
+            data = TensorDict({f"field_{i}": torch.randn(n) for i in range(12)}, [n])
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(2 * n))
         rb.extend(data)
         benchmark(rb.extend, data)
 

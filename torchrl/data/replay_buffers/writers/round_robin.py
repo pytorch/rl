@@ -301,10 +301,8 @@ class RoundRobinWriter(Writer):
 
     def _set_batch(self, index, data, start, capacity):
         storage = self._storage
-        # For small batches the per-leaf checks cost more than indexed writes.
         if (
             not self._compilable
-            and len(index) >= 128
             and type(storage) in (TensorStorage, LazyTensorStorage)
             and storage.ndim == 1
             and start + len(index) <= capacity
