@@ -1620,13 +1620,13 @@ collect a trajectory:</p>
 </div>
 <p>That’s it! We wrapped a Gym environment, created a Q-value actor with an
 MLP backbone, and used <a class="reference internal" href="../reference/generated/torchrl.envs.EnvBase.html#id2" title="torchrl.envs.EnvBase.rollout"><code class="xref py py-meth docutils literal notranslate"><span class="pre">rollout()</span></code></a> to collect
-a full trajectory. The result is a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>
+a full trajectory. The result is a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>
 containing observations, actions, rewards, and more.</p>
 <p>Now let’s understand each component in detail.</p>
 </section>
 <section id="tensordict-the-data-backbone">
 <h2>TensorDict: The Data Backbone<a class="headerlink" href="#tensordict-the-data-backbone" title="Link to this heading">#</a></h2>
-<p>At the heart of TorchRL is <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> - a dictionary-like
+<p>At the heart of TorchRL is <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> - a dictionary-like
 container that holds tensors and supports batched operations. Think of it as
 a “tensor of dictionaries” or a “dictionary of tensors” that knows about its
 batch dimensions.</p>
@@ -1822,7 +1822,7 @@ making it easy to process multiple environments with a single forward pass.</p>
 and write to TensorDicts. This makes it easy to build policies that
 integrate seamlessly with the environment interface.</p>
 <p><strong>TensorDictModule</strong></p>
-<p>The core building block is <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModule</span></code></a>. It wraps
+<p>The core building block is <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModule</span></code></a>. It wraps
 any <code class="docutils literal notranslate"><span class="pre">nn.Module</span></code> and specifies which TensorDict keys to read as inputs and
 which keys to write as outputs:</p>
 <div class="highlight-Python notranslate"><div class="highlight"><pre><span class="kn">from</span> <span class="nn">tensordict</span><span class="nn">.</span><span class="nn">nn</span> <span class="kn">import</span> <a class="sphx-glr-backref-module-tensordict-nn sphx-glr-backref-type-py-class reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule" title="tensordict.nn.TensorDictModule"><span class="n">TensorDictModule</span></a><span class="w">
@@ -1862,7 +1862,7 @@ torch.Size([4, 5184])
 <p><strong>Probabilistic Policies</strong></p>
 <p>Many RL algorithms (PPO, SAC, etc.) use stochastic policies that output
 probability distributions over actions. TorchRL provides
-<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.ProbabilisticTensorDictModule.html#tensordict.nn.ProbabilisticTensorDictModule" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ProbabilisticTensorDictModule</span></code></a> to sample from
+<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.ProbabilisticTensorDictModule.html#tensordict.nn.ProbabilisticTensorDictModule" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ProbabilisticTensorDictModule</span></code></a> to sample from
 distributions and optionally compute log-probabilities:</p>
 <div class="highlight-Python notranslate"><div class="highlight"><pre><span class="kn">from</span> <span class="nn">tensordict</span><span class="nn">.</span><span class="nn">nn</span> <span class="kn">import</span> <span class="p">(</span><span class="w">
 </span>    <a class="sphx-glr-backref-module-tensordict-nn sphx-glr-backref-type-py-class reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.ProbabilisticTensorDictModule.html#tensordict.nn.ProbabilisticTensorDictModule" title="tensordict.nn.ProbabilisticTensorDictModule"><span class="n">ProbabilisticTensorDictModule</span></a><span class="p">,</span><span class="w">

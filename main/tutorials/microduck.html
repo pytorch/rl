@@ -1759,7 +1759,7 @@ mujoco-torch not installed
 <code class="docutils literal notranslate"><span class="pre">MicroDuckGaitActor</span></code>: a bilateral phase oscillator on the env’s gait clock
 drives the hip, knee, ankle and lateral targets while a proportional
 controller on the torso pitch keeps the robot upright, all read from the
-observation. It is a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModuleBase.html#tensordict.nn.TensorDictModuleBase" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModuleBase</span></code></a>, so it is a
+observation. It is a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModuleBase.html#tensordict.nn.TensorDictModuleBase" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModuleBase</span></code></a>, so it is a
 policy like any other: <code class="docutils literal notranslate"><span class="pre">env.rollout(steps,</span> <span class="pre">gait)</span></code> walks. It lives in
 <code class="docutils literal notranslate"><span class="pre">examples/microduck/heuristic_gait.py</span></code>, next to the PPO script that can
 use it as a prior (<code class="docutils literal notranslate"><span class="pre">policy.from_prior=true</span></code>).</p>

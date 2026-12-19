@@ -1780,7 +1780,7 @@ environment and the policy:</p>
 <h2>Logging with callbacks<a class="headerlink" href="#logging-with-callbacks" title="Link to this heading">#</a></h2>
 <p id="tuto-eval-logging">Rather than manually logging after each <code class="docutils literal notranslate"><span class="pre">poll()</span></code> or <code class="docutils literal notranslate"><span class="pre">wait()</span></code>, you
 can pass an <code class="docutils literal notranslate"><span class="pre">on_result</span></code> callback to the evaluator. It receives a flat
-<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictBase</span></code></a> with the same prefixed metric names.</p>
+<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDictBase.html#tensordict.TensorDictBase" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictBase</span></code></a> with the same prefixed metric names.</p>
 <p>Here we use TorchRL’s <a class="reference internal" href="../reference/generated/torchrl.record.loggers.csv.CSVLogger.html#torchrl.record.loggers.csv.CSVLogger" title="torchrl.record.loggers.csv.CSVLogger"><code class="xref py py-class docutils literal notranslate"><span class="pre">CSVLogger</span></code></a> to
 automatically log every evaluation result to a CSV file:</p>
 <div class="highlight-Python notranslate"><div class="highlight"><pre><span class="kn">import</span> <span class="nn">tempfile</span><span class="w">

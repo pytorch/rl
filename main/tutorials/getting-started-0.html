@@ -1635,8 +1635,8 @@ backend API allows. Here’s an example using gym:</p>
 an episode, and <a class="reference internal" href="../reference/generated/torchrl.envs.EnvBase.html#id4" title="torchrl.envs.EnvBase.step"><code class="xref py py-meth docutils literal notranslate"><span class="pre">step()</span></code></a>, which executes an
 action selected by the actor.
 In TorchRL, environment methods read and write
-<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> instances.
-Essentially, <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> is a generic key-based data
+<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> instances.
+Essentially, <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> is a generic key-based data
 carrier for tensors.
 The benefit of using TensorDict over plain tensors is that it enables us to
 handle simple and complex data structures interchangeably. As our function
@@ -1770,7 +1770,7 @@ environment, you can index the tensordict like you would index a tensor:</p>
     truncated: bool[1]})
 </pre></div>
 </div>
-<p><a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> will automatically check if the index you
+<p><a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> will automatically check if the index you
 provided is a key (in which case we index along the key-dimension) or a
 spatial index like here.</p>
 <p>Executed as such (without a policy), the <code class="docutils literal notranslate"><span class="pre">rollout</span></code> method may seem rather

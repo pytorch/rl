@@ -1828,7 +1828,7 @@ computed using</p>
 <p>Our network is wrapped in a <a class="reference internal" href="../reference/generated/torchrl.modules.QValueActor.html#torchrl.modules.QValueActor" title="torchrl.modules.QValueActor"><code class="xref py py-class docutils literal notranslate"><span class="pre">QValueActor</span></code></a>,
 which will read the state-action
 values, pick up the one with the maximum value and write all those results
-in the input <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a>.</p>
+in the input <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a>.</p>
 <p>The network’s final dimension contains one value per discrete choice, while
 the action spec describes the action written to the TensorDict. A categorical
 spec therefore represents a scalar action, whereas a one-hot spec includes

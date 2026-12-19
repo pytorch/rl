@@ -1662,7 +1662,7 @@ list. It supports any data type, but this flexibility comes at the cost
 of efficiency;</p></li>
 <li><p>The <a class="reference internal" href="../reference/generated/torchrl.data.replay_buffers.LazyTensorStorage.html#torchrl.data.replay_buffers.LazyTensorStorage" title="torchrl.data.replay_buffers.LazyTensorStorage"><code class="xref py py-class docutils literal notranslate"><span class="pre">LazyTensorStorage</span></code></a> stores tensors data
 structures contiguously.
-It works naturally with <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>
+It works naturally with <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>
 (or <code class="xref py py-class docutils literal notranslate"><span class="pre">tensorclass</span></code>)
 objects. The storage is contiguous on a per-tensor basis, meaning that
 sampling will be more efficient than when using a list, but the
@@ -1781,7 +1781,7 @@ samples: a= tensor([[ 0,  1,  2,  3],
 <h2>Integration with TensorDict<a class="headerlink" href="#integration-with-tensordict" title="Link to this heading">#</a></h2>
 <p id="tuto-rb-td">The tensor location follows the same structure as the TensorDict that
 contains them: this makes it easy to save and load buffers during training.</p>
-<p>To use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> as a data carrier at its fullest
+<p>To use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> as a data carrier at its fullest
 potential, the <a class="reference internal" href="../reference/generated/torchrl.data.TensorDictReplayBuffer.html#torchrl.data.TensorDictReplayBuffer" title="torchrl.data.TensorDictReplayBuffer"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictReplayBuffer</span></code></a> class can
 be used.
 One of its key benefits is its ability to handle the organization of sampled
@@ -2085,7 +2085,7 @@ a training script where both a prioritized and a regular buffer can be
 created, she must add a considerable amount of control flow to make sure
 that the appropriate methods are called at the appropriate place, if and
 only if a prioritized buffer is being used.</p>
-<p>Let us see how we can improve this with <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>.
+<p>Let us see how we can improve this with <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a>.
 We saw that the <a class="reference internal" href="../reference/generated/torchrl.data.TensorDictReplayBuffer.html#torchrl.data.TensorDictReplayBuffer" title="torchrl.data.TensorDictReplayBuffer"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictReplayBuffer</span></code></a> returns data
 augmented with their relative storage indices. One feature we did not mention
 is that this class also ensures that the priority

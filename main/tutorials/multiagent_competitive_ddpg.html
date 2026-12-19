@@ -1608,7 +1608,7 @@ able to simulate multiple environments on a GPU to speed up computation.</p></li
 <li><p>How to use competitive multi-agent environments in TorchRL, how their specs work, and how they integrate with the library;</p></li>
 <li><p>How to use Parallel PettingZoo and VMAS environments with multiple agent groups in TorchRL;</p></li>
 <li><p>How to create different multi-agent network architectures in TorchRL (e.g., using parameter sharing, centralised critic)</p></li>
-<li><p>How we can use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> to carry multi-agent multi-group data;</p></li>
+<li><p>How we can use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> to carry multi-agent multi-group data;</p></li>
 <li><p>How we can tie all the library components (collectors, modules, replay buffers, and losses) in an off-policy multi-agent MADDPG/IDDPG training loop.</p></li>
 </ul>
 <p>If you are running this in Google Colab, make sure you install the following dependencies:</p>
@@ -2224,7 +2224,7 @@ all the values along the <code class="docutils literal notranslate"><span class=
 </span>    <span class="p">)</span>  <span class="c1"># Run them in sequence</span><span class="w">
 </span></pre></div></div>
 <p>Let us try our policy and critic modules. As pointed earlier, the usage of
-<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModule</span></code></a> makes it possible to directly read the output
+<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.nn.TensorDictModule.html#tensordict.nn.TensorDictModule" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDictModule</span></code></a> makes it possible to directly read the output
 of the environment to run these modules, as they know what information to read
 and where to write it.</p>
 <p>We can see that after each group’s networks are run their output keys are added to the data under the
@@ -2579,7 +2579,7 @@ logger <cite>video_logger</cite>. Note that this code may require some external 
 <ul class="simple">
 <li><p>How to create a competitive multi-group multi-agent environment in TorchRL, how its specs work, and how it integrates with the library;</p></li>
 <li><p>How to create multi-agent network architectures in TorchRL for multiple groups;</p></li>
-<li><p>How we can use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a> to carry multi-agent multi-group data;</p></li>
+<li><p>How we can use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a> to carry multi-agent multi-group data;</p></li>
 <li><p>How we can tie all the library components (collectors, modules, replay buffers, and losses) in a multi-agent multi-group MADDPG/IDDPG training loop.</p></li>
 </ul>
 <p>Now that you are proficient with multi-agent DDPG, you can check out all the TorchRL multi-agent implementations in the

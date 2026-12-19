@@ -1598,7 +1598,7 @@ control library</a>.</p>
 - Implementing behavior: seeding, reset and step.</p></li>
 <li><p>Transforming your environment inputs and outputs, and writing your own
 transforms;</p></li>
-<li><p>How to use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> to carry arbitrary data structures
+<li><p>How to use <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> to carry arbitrary data structures
 through the <code class="docutils literal notranslate"><span class="pre">codebase</span></code>.</p>
 <p>In the process, we will touch three crucial components of TorchRL:</p>
 </li>
@@ -1698,7 +1698,7 @@ position), the angular velocity is close to 0 (no motion) and the torque is
 <p>The step method is the first thing to consider, as it will encode
 the simulation that is of interest to us. In TorchRL, the
 <a class="reference internal" href="../reference/generated/torchrl.envs.EnvBase.html#torchrl.envs.EnvBase" title="torchrl.envs.EnvBase"><code class="xref py py-class docutils literal notranslate"><span class="pre">EnvBase</span></code></a> class has a <a class="reference internal" href="../reference/generated/torchrl.envs.EnvBase.html#id4" title="torchrl.envs.EnvBase.step"><code class="xref py py-meth docutils literal notranslate"><span class="pre">EnvBase.step</span></code></a>
-method that receives a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a>
+method that receives a <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a>
 instance with an <code class="docutils literal notranslate"><span class="pre">&quot;action&quot;</span></code> entry indicating what action is to be taken.</p>
 <p>To facilitate the reading and writing from that <code class="docutils literal notranslate"><span class="pre">tensordict</span></code> and to make sure
 that the keys are consistent with what’s expected from the library, the
@@ -2345,7 +2345,7 @@ customize the behavior in the different contexts.</p>
 </span>        <span class="o">.</span><span class="o">.</span><span class="o">.</span><span class="w">
 </span></pre></div></div>
 <p>There are three entry points (<code class="xref py py-func docutils literal notranslate"><span class="pre">forward()</span></code>, <code class="xref py py-func docutils literal notranslate"><span class="pre">_step()</span></code> and <code class="xref py py-func docutils literal notranslate"><span class="pre">inv()</span></code>)
-which all receive <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a> instances. The first two
+which all receive <a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tensordict.TensorDict</span></code></a> instances. The first two
 will eventually go through the keys indicated by <code class="xref py py-obj docutils literal notranslate"><span class="pre">in_keys</span></code>
 and call <code class="xref py py-meth docutils literal notranslate"><span class="pre">_apply_transform()</span></code> to each of these. The results will
 be written in the entries pointed by <code class="xref py py-obj docutils literal notranslate"><span class="pre">Transform.out_keys</span></code> if provided
@@ -2796,7 +2796,7 @@ scratch. We touched the subjects of:</p>
 <li><p>The four essential components that need to be taken care of when coding
 an environment (<code class="docutils literal notranslate"><span class="pre">step</span></code>, <code class="docutils literal notranslate"><span class="pre">reset</span></code>, seeding and building specs).
 We saw how these methods and classes interact with the
-<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> class;</p></li>
+<a class="reference external" href="https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict" title="(in tensordict v0.16)"><code class="xref py py-class docutils literal notranslate"><span class="pre">TensorDict</span></code></a> class;</p></li>
 <li><p>How to test that an environment is properly coded using
 <a class="reference internal" href="../reference/generated/torchrl.envs.check_env_specs.html#torchrl.envs.check_env_specs" title="torchrl.envs.check_env_specs"><code class="xref py py-func docutils literal notranslate"><span class="pre">check_env_specs()</span></code></a>;</p></li>
 <li><p>How to append transforms in the context of stateless environments and how
