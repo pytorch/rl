@@ -56,7 +56,7 @@ else:
     Self = T
 
 
-from torchrl.data.replay_buffers.utils import _reduce, pin_memory_output
+from torchrl.data.replay_buffers.utils import _is_int, _reduce, pin_memory_output
 
 from .base import _storage_index, ConditionalUpdateResult, ReplayBuffer
 
@@ -1248,7 +1248,7 @@ class ReplayBufferEnsemble(ReplayBuffer):
         # tensor
         if isinstance(index, tuple):
             if index[0] is Ellipsis:
-                index = (slice(None), index[1:])
+                index = (slice(None), *index[1:])
             rb = self[index[0]]
             if len(index) > 1:
                 if rb is self:
@@ -1263,7 +1263,7 @@ class ReplayBufferEnsemble(ReplayBuffer):
                     return rb[new_index]
                 return rb[index[1:]]
             return rb
-        if isinstance(index, slice) and index == slice(None):
+        if index is Ellipsis or (isinstance(index, slice) and index == slice(None)):
             return self
         if isinstance(index, (list, range, np.ndarray)):
             index = torch.as_tensor(index)
@@ -1276,9 +1276,7 @@ class ReplayBufferEnsemble(ReplayBuffer):
                 raise TypeError(
                     "A floating point index was received when an integer dtype was expected."
                 )
-        if self._rbs is not None and (
-            isinstance(index, int) or (not isinstance(index, slice) and len(index) == 0)
-        ):
+        if self._rbs is not None and _is_int(index):
             try:
                 index = int(index)
             except Exception:
