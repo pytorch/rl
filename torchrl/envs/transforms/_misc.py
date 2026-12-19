@@ -355,11 +355,12 @@ class RandomCropTensorDict(Transform):
                     f"mask.shape={mask.shape} and tensordict.shape="
                     f"{tensordict.shape} instead."
                 )
-            if mask.dtype == torch.bool and shape[dim]:
+            if mask.dtype == torch.bool and shape[dim] > 0:
                 # Boolean prefix counts never decrease, so the sum is their maximum.
                 traj_lengths = mask.sum(dim, keepdim=True)
             else:
-                traj_lengths = mask.cumsum(dim).max(dim, True)[0]
+                # Preserve signed prefix maxima and the empty-axis error.
+                traj_lengths = mask.cumsum(dim).max(dim, keepdim=True).values
             if (traj_lengths < self.sub_seq_len).any():
                 raise RuntimeError(
                     f"Cannot sample trajectories of length {self.sub_seq_len} when the minimum "
