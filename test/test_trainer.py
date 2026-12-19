@@ -1660,6 +1660,10 @@ class TestSubSampler:
     @pytest.mark.parametrize("use_mask", [False, True])
     def test_subsampler_samples_every_window(self, use_mask):
         td = TensorDict({"t": torch.arange(5).expand(8, 5)}, [8, 5])
+        td["row"] = torch.arange(8)[:, None].expand(8, 5)
+        # A lazy field must agree with the dense row and timestep selection.
+        ids = TensorDict({"id": torch.arange(40).view(8, 5)}, [8, 5])
+        td["next"] = LazyStackedTensorDict.lazy_stack(ids.unbind(0))
         if use_mask:
             mask = torch.tensor([True, True, True, True, False]).expand(8, 5)
             td.set(("collector", "mask"), mask)
@@ -1668,6 +1672,10 @@ class TestSubSampler:
         td_out = subsampler(td)
         expected_starts = {0, 1, 2} if use_mask else {0, 1, 2, 3}
         assert set(td_out["t"][:, 0].tolist()) == expected_starts
+        assert td_out["row"][:, 0].unique().numel() > 1
+        torch.testing.assert_close(
+            td_out["next", "id"], 5 * td_out["row"] + td_out["t"]
+        )
 
     @pytest.mark.parametrize("nested", [False, True])
     def test_subsampler_lazy_eligible_trajectory(self, nested):
