@@ -150,7 +150,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .async-benchmark-venv
-          key: async-benchmark-v1-${{ runner.os }}-${{ matrix.device }}-${{ hashFiles('.github/async-benchmark-requirements.txt', '.github/workflows/benchmarks.yml') }}
+          key: async-benchmark-v2-${{ runner.os }}-${{ matrix.device }}-${{ hashFiles('.github/async-benchmark-requirements.txt', '.github/workflows/benchmarks.yml') }}
       - name: Run
         id: measure
         run: |
@@ -164,7 +164,7 @@ jobs:
               python -m pip install --pre -r .github/async-benchmark-requirements.txt \
                 --extra-index-url https://download.pytorch.org/whl/cu126
               python -m pip install --no-deps --no-build-isolation \
-                'tensordict @ git+https://github.com/pytorch/tensordict@faee822038b54b7b90762820b1f0a4ee37ade59d'
+                'tensordict @ git+https://github.com/pytorch/tensordict@8c2feaaa81c83ac145199b56a0b154e206183c78'
               python -m pip check
               touch .async-benchmark-venv/complete
             fi
@@ -300,7 +300,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('results/CPU-benchmark-results/success.txt') != '' }}
         uses: benchmark-action/github-action-benchmark@v1
         with:
-          name: ${{ env.BENCHMARK_SUITE == 'async' && 'Async CPU (v1)' || 'CPU Benchmark Results' }}
+          name: ${{ env.BENCHMARK_SUITE == 'async' && 'Async CPU (v2)' || 'CPU Benchmark Results' }}
           tool: ${{ env.BENCHMARK_SUITE == 'async' && 'customBiggerIsBetter' || 'pytest' }}
           output-file-path: results/CPU-benchmark-results/${{ env.BENCHMARK_SUITE == 'async' && 'trend.json' || 'output.json' }}
           benchmark-data-dir-path: ${{ env.BENCHMARK_SUITE == 'async' && 'dev/bench/async' || 'dev/bench' }}
@@ -322,7 +322,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('results/GPU-benchmark-results/success.txt') != '' }}
         uses: benchmark-action/github-action-benchmark@v1
         with:
-          name: ${{ env.BENCHMARK_SUITE == 'async' && 'Async GPU (v1)' || 'GPU Benchmark Results' }}
+          name: ${{ env.BENCHMARK_SUITE == 'async' && 'Async GPU (v2)' || 'GPU Benchmark Results' }}
           tool: ${{ env.BENCHMARK_SUITE == 'async' && 'customBiggerIsBetter' || 'pytest' }}
           output-file-path: results/GPU-benchmark-results/${{ env.BENCHMARK_SUITE == 'async' && 'trend.json' || 'output.json' }}
           benchmark-data-dir-path: ${{ env.BENCHMARK_SUITE == 'async' && 'dev/bench/async' || 'dev/bench' }}
