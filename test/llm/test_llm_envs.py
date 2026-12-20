@@ -1310,7 +1310,7 @@ class TestThinkingPrompt:
         env = base_env.reset_dataloader()
         env = base_env.append_transform(
             AddThinkingPrompt(
-                cond=lambda td: td["reward"] < 50,
+                cond=lambda td: ~td["success"],
                 role=role,
                 edit_last_turn=edit_last_turn,
                 zero_reward=zero_reward,
@@ -1332,6 +1332,7 @@ class TestThinkingPrompt:
             History(role="assistant", content=policy_answer).view(1, 1), dim=-1
         )
         s = env.step(reset)
+        assert not s["next", "success"].any()
         if zero_reward:
             assert (s["next", "reward"] == 0).all()
         else:
@@ -1375,7 +1376,7 @@ class TestThinkingPrompt:
         env = env.reset_dataloader()
         env = env.append_transform(
             AddThinkingPrompt(
-                cond=lambda td: td["reward"] < 50,
+                cond=lambda td: ~td["success"],
                 role=role,
                 edit_last_turn=edit_last_turn,
                 zero_reward=zero_reward,
@@ -1397,6 +1398,8 @@ class TestThinkingPrompt:
             History(role="assistant", content=policy_answer).view(1, 1), dim=-1
         )
         s = env.step(reset)
+        assert s["next", "success"].all()
+        assert s[0]["next", "history"].prompt[-1].content == policy_answer
         assert (s["next", "reward"] != 0).all(), s["next", "reward"]
         assert s[0]["next", "history"].prompt[-1].role == "assistant"
         assert s["next", "done"].all()
