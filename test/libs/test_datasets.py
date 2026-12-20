@@ -1838,6 +1838,61 @@ class TestMinari:
         sample = data.sample()
         assert sample.shape[0] == 32
 
+    @pytest.mark.parametrize("split_trajs", [False, True])
+    def test_values_match_minari(self, tmp_path, monkeypatch, split_trajs):
+        """The buffer holds the values of the Minari dataset (#4899).
+
+        The values are checked when the dataset is prepared, and again when the
+        prepared files are read back from disk.
+        """
+        import gymnasium
+        import minari
+        from minari import DataCollector
+
+        dataset_id = "cartpole/test-values-v1"
+        monkeypatch.setenv("MINARI_DATASETS_PATH", str(tmp_path / "minari"))
+        env = DataCollector(gymnasium.make("CartPole-v1"))
+        for seed in range(3):
+            env.reset(seed=seed)
+            terminated = truncated = False
+            while not (terminated or truncated):
+                # Constant non-zero action: the episodes are short and deterministic
+                _, _, terminated, truncated, _ = env.step(1)
+        env.create_dataset(dataset_id=dataset_id, eval_env="CartPole-v1")
+        episodes = list(minari.load_dataset(dataset_id).iterate_episodes())
+        terminated = np.concatenate([ep.terminations for ep in episodes])
+        truncated = np.concatenate([ep.truncations for ep in episodes])
+        expected = {
+            "episode": np.concatenate([[ep.id] * len(ep.actions) for ep in episodes]),
+            "observation": np.concatenate([ep.observations[:-1] for ep in episodes]),
+            "action": np.concatenate([ep.actions for ep in episodes]),
+            ("next", "observation"): np.concatenate(
+                [ep.observations[1:] for ep in episodes]
+            ),
+            ("next", "reward"): np.concatenate([ep.rewards for ep in episodes])[
+                :, None
+            ],
+            ("next", "terminated"): terminated[:, None],
+            ("next", "truncated"): truncated[:, None],
+            ("next", "done"): (terminated | truncated)[:, None],
+        }
+
+        for from_minari in (True, False):
+            data = MinariExperienceReplay(
+                dataset_id=dataset_id,
+                batch_size=32,
+                root=tmp_path / "torchrl_root",
+                split_trajs=split_trajs,
+                download=False,
+                load_from_local_minari=from_minari,
+            )[:]
+            if split_trajs:
+                data = data[data["mask"]]
+            for key, value in expected.items():
+                np.testing.assert_array_equal(
+                    data[key].numpy(), value, err_msg=str(key)
+                )
+
 
 @pytest.mark.slow
 class TestRoboset:
