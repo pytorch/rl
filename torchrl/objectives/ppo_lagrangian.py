@@ -186,6 +186,7 @@ class PPOLagrangianLoss(ClipPPOLoss):
         else:
             self.cost_critic_network = cost_critic_network
             self.cost_critic_network_params = None
+        self._set_in_keys()
         device = self.entropy_coeff.device
         self.register_buffer(
             "cost_limit", torch.tensor(float(cost_limit), device=device)
@@ -201,10 +202,19 @@ class PPOLagrangianLoss(ClipPPOLoss):
 
     def _set_in_keys(self):
         super()._set_in_keys()
+        # The parent constructor calls this before the cost critic exists;
+        # __init__ calls it again once it does.
+        if not hasattr(self, "cost_critic_network"):
+            return
         keys = list(self._in_keys)
         _maybe_add_or_extend_key(keys, self.cost_critic_network.in_keys)
+        _maybe_add_or_extend_key(keys, self.tensor_keys.advantage)
+        _maybe_add_or_extend_key(keys, self.tensor_keys.value_target)
         _maybe_add_or_extend_key(keys, self.tensor_keys.cost_advantage)
         _maybe_add_or_extend_key(keys, self.tensor_keys.cost_value_target)
+        if self.clip_value:
+            _maybe_add_or_extend_key(keys, self.tensor_keys.value)
+            _maybe_add_or_extend_key(keys, self.tensor_keys.cost_value)
         self._in_keys = list(set(keys))
 
     @property

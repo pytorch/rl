@@ -309,6 +309,46 @@ class TestPPOLagrangian:
             loss.lagrange_multiplier, torch.tensor(expected_multiplier)
         )
 
+    @pytest.mark.parametrize("clip_value", [None, 0.1])
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_keyword_call_matches_tensordict_call(self, seeded, clip_value, nested):
+        """Calling the loss with keyword tensors gives the tensordict result; catches undeclared advantage and cost keys."""
+        actor = _make_actor()
+        loss = PPOLagrangianLoss(
+            actor,
+            _make_critic("state_value"),
+            _make_critic("cost_value"),
+            cost_limit=10.0,
+            lagrange_multiplier_init=0.5,
+            clip_value=clip_value,
+            entropy_bonus=False,
+        )
+        cost_advantage_key = ("cost", "advantage") if nested else "cost_advantage"
+        if nested:
+            loss.set_keys(cost_advantage=cost_advantage_key)
+        batch = _make_batch(actor, cost_advantage_key=cost_advantage_key)
+        input_keys = [
+            "observation",
+            "action",
+            "action_log_prob",
+            "advantage",
+            "value_target",
+            cost_advantage_key,
+            "cost_value_target",
+        ]
+        if clip_value is not None:
+            batch["state_value"] = torch.zeros(BATCH, 1)
+            batch["cost_value"] = torch.zeros(BATCH, 1)
+            input_keys.extend(["state_value", "cost_value"])
+        batch = batch.select(*input_keys)
+
+        expected = loss(batch.clone())
+        actual = loss(**batch.flatten_keys("_").to_dict())
+
+        assert len(actual) == len(loss.out_keys)
+        for out_key, value in zip(loss.out_keys, actual):
+            torch.testing.assert_close(value, expected[out_key])
+
 
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
