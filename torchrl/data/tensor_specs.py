@@ -4053,7 +4053,7 @@ class Categorical(TensorSpec):
         shape = self.mask.shape
         shape = _size([*torch.broadcast_shapes(shape[:-1], val.shape), shape[-1]])
         mask_expand = self.mask.expand(shape)
-        val = val.clamp_(min=0, max=self.space.n - 1)
+        val.clamp_(min=0, max=self.space.n - 1)
         gathered = mask_expand.gather(-1, val.unsqueeze(-1))
         oob = ~gathered.all(-1)
         new_val = torch.multinomial(mask_expand[oob].float(), 1).squeeze(-1)
@@ -4075,9 +4075,7 @@ class Categorical(TensorSpec):
         shape = self.mask.shape
         shape = _size([*torch.broadcast_shapes(shape[:-1], val.shape), shape[-1]])
         mask_expand = self.mask.expand(shape)
-        if self.space.n != -1 and (
-            (val < 0).any() or (val >= self.space.n).any()
-        ):
+        if self.space.n != -1 and ((val < 0).any() or (val >= self.space.n).any()):
             return False
         gathered = mask_expand.gather(-1, val.unsqueeze(-1).to(torch.long))
         return gathered.all()
