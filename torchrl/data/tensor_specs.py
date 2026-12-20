@@ -2146,6 +2146,7 @@ class OneHot(TensorSpec):
         shape = self.mask.shape
         shape = torch.broadcast_shapes(shape, val.shape)
         mask_expand = self.mask.expand(shape)
+        val = val.expand(shape)
         gathered = mask_expand & val
         oob = ~(gathered.any(-1) & (val.sum(-1) == 1))
         # Keep the allowed entries of a multi-hot value, or else sample any allowed one.
@@ -2169,7 +2170,7 @@ class OneHot(TensorSpec):
         shape = torch.broadcast_shapes(shape, val.shape)
         mask_expand = self.mask.expand(shape)
         gathered = mask_expand & val
-        return gathered.any(-1).all() and (val.sum(-1) == 1).all()
+        return (gathered.any(-1) & (val.sum(-1) == 1)).all()
 
     def __eq__(self, other):
         if not hasattr(other, "mask"):
