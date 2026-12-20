@@ -21,6 +21,7 @@ from torchrl.envs import (
     LastAction,
     MultiAction,
     ParallelEnv,
+    RandomCropTensorDict,
     SerialEnv,
     step_mdp,
     StepCounter,
@@ -615,6 +616,15 @@ def test_last_action_step(benchmark):
         return env.step(td.clone())
 
     benchmark(_step)
+
+
+@pytest.mark.parametrize("length", [128, 4096])
+def test_random_crop_masked(benchmark, length):
+    steps = torch.arange(length).expand(256, length)
+    lengths = torch.linspace(32, length, 256).long().unsqueeze(-1)
+    batch = TensorDict({"step": steps, "mask": steps < lengths}, [256, length])
+    crop = RandomCropTensorDict(32, mask_key="mask")
+    benchmark(crop, batch)
 
 
 def test_fixed_batched_inference_overhead(benchmark):

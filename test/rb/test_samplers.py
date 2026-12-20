@@ -15,7 +15,7 @@ import pytest
 import torch
 from _rb_common import _has_snapshot, TORCH_VERSION
 from packaging import version
-from tensordict import NonTensorStack, TensorDict
+from tensordict import LazyStackedTensorDict, NonTensorStack, TensorDict
 from torchrl._utils import _replace_last
 from torchrl.collectors.utils import split_trajectories
 from torchrl.data import (
@@ -48,6 +48,7 @@ from torchrl.data.replay_buffers.storages import (
     LazyStackStorage,
     LazyTensorStorage,
     ListStorage,
+    TensorStorage,
 )
 from torchrl.data.replay_buffers.utils import (
     _boundary_distances_1d,
@@ -486,6 +487,8 @@ class TestSamplers:
                     batch_size=[len(records)],
                 ),
                 "observation": trajectory * 100 + step,
+                ("next", "done"): (step == 5).unsqueeze(-1),
+                ("next", "terminated"): ((trajectory == 0) & (step == 5)).unsqueeze(-1),
             },
             batch_size=[len(records)],
         )
@@ -509,6 +512,10 @@ class TestSamplers:
         assert (sampled_trajectory == sampled_trajectory[:, :1]).all()
         assert (sampled_step[:, 1:] == sampled_step[:, :-1] + 1).all()
         assert (storage_index[:, 1:] != storage_index[:, :-1] + 1).all()
+        # Only trajectory zero terminates. A slice can end earlier on either trajectory.
+        terminated = sample["observation"] == 5
+        assert terminated.any()
+        torch.testing.assert_close(sample["next", "terminated"].squeeze(-1), terminated)
 
     def test_slice_sampler_fragmented_incremental_wraparound(self, monkeypatch):
         trajectory = torch.arange(2).repeat(3)
@@ -1143,6 +1150,96 @@ class TestSamplers:
         rb.sample()
         assert rb.sampler._fetch_traj is False
 
+    @pytest.mark.parametrize(
+        "storage_cls", [LazyTensorStorage, LazyMemmapStorage, LazyStackStorage]
+    )
+    def test_slice_sampler_nested_flags(self, storage_cls):
+        # Stored interior flags survive the addition of slice boundaries.
+        # The only eligible episode starts at storage index one.
+        step = torch.arange(-1, 4)[:, None]
+        data = TensorDict({"traj": torch.tensor([0, 1, 1, 1, 1])}, [5])
+        data["env", "done"] = (step == 1) | (step == 2)
+        data["env", "terminated"] = step == 1
+        data["state", "init"] = step == 2
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="traj",
+            truncated_key=("env", "truncated"),
+            init_key=("state", "init"),
+        )
+        rb = TensorDictReplayBuffer(storage=storage_cls(8), sampler=sampler)
+        rb.extend(data)
+        sample = rb.sample(4)
+        step = step[1:]
+        torch.testing.assert_close(sample["env", "truncated"], step == 3)
+        torch.testing.assert_close(sample["env", "done"], step >= 1)
+        torch.testing.assert_close(sample["env", "terminated"], step == 1)
+        torch.testing.assert_close(sample["state", "init"], (step == 0) | (step == 2))
+
+    def test_slice_sampler_termination_from_discount(self):
+        # A dataset may store discounts and expose termination only on read.
+        class DiscountStorage(TensorStorage):
+            def get(self, index):
+                rows = super().get(index).clone()
+                rows["next", "terminated"] = rows["discount"] == 0
+                return rows
+
+        data = TensorDict(
+            {"episode": [0, 0, 1, 1], "discount": [[1.0], [0.0], [1.0], [1.0]]},
+            [4],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=DiscountStorage(data),
+            sampler=SliceSamplerWithoutReplacement(
+                slice_len=2, traj_key="episode", shuffle=False
+            ),
+        )
+        flags = rb.sample(4)["next"]
+        assert ("next", "terminated") not in data.keys(True)
+        assert flags["done"].flatten().tolist() == [False, True, False, True]
+        assert flags["terminated"].flatten().tolist() == [False, True, False, False]
+
+    @pytest.mark.parametrize(
+        "truncated_key,init_key",
+        [
+            (("env", "next", "truncated"), None),
+            (("next", "truncated"), ("env", "next", "init")),
+            (None, ("env", "next", "init")),
+        ],
+    )
+    def test_slice_sampler_nested_lazy_flags(self, truncated_key, init_key):
+        # The ineligible one-step episode lacks the eligible episode's flags.
+        step = torch.arange(4)[:, None]
+        flags = TensorDict(
+            {
+                "done": (step == 1) | (step == 3),
+                "terminated": step == 3,
+                "init": step == 2,
+            },
+            [4],
+        )
+        data = TensorDict({"episode": torch.tensor([0, 1, 1, 1, 1])}, [5])
+        data["env", "next"] = LazyStackedTensorDict(
+            TensorDict({}, []), *flags.unbind(0), stack_dim=0
+        )
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="episode",
+            truncated_key=truncated_key,
+            init_key=init_key,
+        )
+        rb = TensorDictReplayBuffer(storage=TensorStorage(data), sampler=sampler)
+        sample = rb.sample(4)
+        flags = sample["env", "next"]
+        torch.testing.assert_close(flags["terminated"], step == 3)
+        torch.testing.assert_close(flags["done"], (step == 1) | (step == 3))
+        expected_init = step == 2 if init_key is None else (step == 0) | (step == 2)
+        torch.testing.assert_close(flags["init"], expected_init)
+        if truncated_key is None:
+            assert ("next", "truncated") not in sample.keys(True)
+        else:
+            torch.testing.assert_close(sample[truncated_key], step == 3)
+
     def test_slice_sampler_explicit_traj_key_no_auto(self):
         """Explicit traj_key should bypass auto-detection entirely."""
         torch.manual_seed(0)
@@ -1544,7 +1641,7 @@ class TestSamplers:
         done = torch.zeros(length, 1, dtype=torch.bool)
         done[-1] = True
         is_init = torch.zeros(length, 1, dtype=torch.bool)
-        is_init[0] = True
+        is_init[1] = True
         data = TensorDict(
             {
                 "traj": torch.zeros(length, dtype=torch.long),
@@ -1580,7 +1677,9 @@ class TestSamplers:
             ("next", "truncated"),
         ):
             torch.testing.assert_close(sample[key], data[key][index])
-        assert sample["is_init"][:, 0].all()
+        expected_init = is_init[index]
+        expected_init[:, 0] = True
+        torch.testing.assert_close(sample["is_init"], expected_init)
 
         slice_end = sample["metadata", "slice_end"].squeeze(-1)
         if strict_length:

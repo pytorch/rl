@@ -46,7 +46,7 @@ dependencies = [
     "packaging",
     "portalocker[win32]>=4.2; sys_platform == 'win32'",
     "cloudpickle",
-    "tensordict>=0.15.2,<0.16.0",
+    "tensordict>=0.15.2,<0.17.0",
 ]
 
 [dependency-groups]

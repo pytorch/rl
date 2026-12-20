@@ -25,10 +25,18 @@ from typing import Any, Literal
 import numpy as np
 import torch
 from packaging import version
-from tensordict import NestedKey, NonTensorData, pad, TensorDict, TensorDictBase
+from tensordict import (
+    default_is_leaf,
+    LazyStackedTensorDict,
+    NestedKey,
+    NonTensorData,
+    pad,
+    TensorDict,
+    TensorDictBase,
+    UnbatchedTensor,
+)
 from tensordict._tensorcollection import TensorCollection
 from tensordict.nn import TensorDictModule
-from tensordict.utils import expand_right
 from torch import nn, optim
 from torchrl._utils import (
     _CKPT_BACKEND,
@@ -2908,14 +2916,37 @@ class BatchSubSampler(TrainerHookBase):
             )
 
         seq_idx = seq_idx + torch.arange(sub_traj_len, device=seq_idx.device)
-        td = batch[traj_idx].clone()
-        td = td.apply(
-            lambda t: t.gather(
-                dim=1,
-                index=expand_right(seq_idx, (batch_size, sub_traj_len, *t.shape[2:])),
-            ),
-            batch_size=(batch_size, sub_traj_len),
-        )
+        rows = traj_idx.unsqueeze(-1)
+
+        def select_steps(value, rows):
+            if isinstance(value, NonTensorData):
+                return value.empty(batch_size=seq_idx.shape).clone()
+            if isinstance(value, UnbatchedTensor):
+                return value.clone()
+            return value[rows, seq_idx]
+
+        def select_window(value):
+            if not isinstance(value, LazyStackedTensorDict):
+                return select_steps(value, rows)
+            # Excluded trajectories can hide keys or have incompatible shapes.
+            # Select lazy rows first, then index time within those rows.
+            local_rows = torch.arange(batch_size, device=traj_idx.device)[:, None]
+            return value[traj_idx].apply(
+                lambda t: select_steps(t, local_rows),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
+
+        if isinstance(batch, LazyStackedTensorDict):
+            td = select_window(batch)
+        else:
+            td = batch.apply(
+                select_window,
+                is_leaf=lambda cls: default_is_leaf(cls)
+                or issubclass(cls, (NonTensorData, LazyStackedTensorDict)),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
         if ("collector", "mask") in batch.keys(True) and not td.get(
             ("collector", "mask")
         ).all():

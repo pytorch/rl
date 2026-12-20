@@ -541,9 +541,14 @@ def _make_meta_params(param):
 
 
 class _TrajectoryPool:
-    def __init__(self, ctx=None, lock: bool = False):
+    def __init__(self, ctx=None, lock: bool = False, *, device=None):
         self.ctx = ctx
-        self._traj_id = torch.zeros((), device="cpu", dtype=torch.int)
+        # Multiprocessing workers share a host-memory counter.
+        self._traj_id = torch.zeros(
+            (),
+            device="cpu" if ctx is not None or device is None else device,
+            dtype=torch.int if device is None else torch.int64,
+        )
         # Only use shared memory when multiprocessing context is provided
         # This avoids issues with shared memory when the mp subsystem is in a bad state
         if ctx is not None:
@@ -553,11 +558,18 @@ class _TrajectoryPool:
         else:
             self.lock = contextlib.nullcontext() if not lock else ctx.RLock()
 
+    @property
+    def next_id(self) -> torch.Tensor:
+        """Live counter for device-side updates by a single local collector."""
+        return self._traj_id
+
     def get_traj_and_increment(self, n=1, device=None):
         with self.lock:
-            v = self._traj_id.item()
-            out = torch.arange(v, v + n).to(device)
-            self._traj_id.copy_(1 + out[-1].item())
+            start = self._traj_id.item()
+            end = start + int(n)
+            # Without a storage device, policy-visible IDs follow the default device.
+            out = torch.arange(start, end, device=device)
+            self._traj_id.fill_(end)
         return out
 
     def state_dict(self) -> dict[str, torch.Tensor]:

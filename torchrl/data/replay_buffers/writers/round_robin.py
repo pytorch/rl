@@ -295,6 +295,12 @@ class RoundRobinWriter(Writer):
         self._mark_update_entities(index)
         return index
 
+    def _set_batch(self, index, data, start, capacity):
+        if not self._compilable and start + len(index) <= capacity:
+            self._storage._set_contiguous(index, data, start)
+        else:
+            self._storage.set(index, data)
+
     def extend(self, data: Sequence) -> torch.Tensor:
         cur_size = self._cursor
         if is_tensor_collection(data) or isinstance(data, torch.Tensor):
@@ -318,7 +324,7 @@ class RoundRobinWriter(Writer):
         self._write_count += batch_size
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)
@@ -524,7 +530,7 @@ class TensorDictRoundRobinWriter(RoundRobinWriter):
             )
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along_dim0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)
