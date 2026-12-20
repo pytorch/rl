@@ -1,28 +1,28 @@
 {
-  "generated_at": "2026-12-19T06:17:34.975617+00:00",
+  "generated_at": "2026-12-20T06:17:22.153855+00:00",
   "analysis_period": {
-    "start": "2026-12-14",
+    "start": "2026-12-17",
     "end": "2026-12-19",
     "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 33273,
-    "flaky_count": 13,
-    "new_flaky_count": 13,
+    "total_tests": 33286,
+    "flaky_count": 1,
+    "new_flaky_count": 1,
     "resolved_count": 0
   },
   "flaky_tests": [
     {
       "nodeid": "test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[sampler]",
-      "executions": 193,
-      "failures": 33,
-      "failure_rate": 0.171,
-      "flaky_score": 0.342,
-      "passed": 160,
-      "failed": 33,
+      "executions": 192,
+      "failures": 12,
+      "failure_rate": 0.0625,
+      "flaky_score": 0.125,
+      "passed": 180,
+      "failed": 12,
       "error": 0,
       "reruns": 0,
-      "avg_duration": 0.005,
+      "avg_duration": 0.004,
       "recent_failures": [
         "2026-12-18T02:40:35Z",
         "2026-12-18T02:40:35Z",
@@ -30,259 +30,7 @@
         "2026-12-18T02:40:35Z",
         "2026-12-18T02:40:35Z"
       ],
-      "first_seen_flaky": "2026-12-14T08:34:04Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[ensemble]",
-      "executions": 193,
-      "failures": 21,
-      "failure_rate": 0.1088,
-      "flaky_score": 0.2176,
-      "passed": 172,
-      "failed": 21,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.005,
-      "recent_failures": [
-        "2026-12-18T01:22:53Z",
-        "2026-12-18T01:22:53Z",
-        "2026-12-18T01:22:53Z",
-        "2026-12-18T02:40:35Z",
-        "2026-12-18T02:40:35Z"
-      ],
-      "first_seen_flaky": "2026-12-14T08:34:04Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[a2c_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.146,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[cql_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.131,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[ddpg_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.136,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[dqn_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.131,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[iql_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.174,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[ppo_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.148,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[ppo_trainer/config_ewma]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.18,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[reinforce_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.15,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[sac_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.152,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[td3_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.152,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
-      "is_new": true
-    },
-    {
-      "nodeid": "test/test_configs.py::test_sota_trainer_config_runs_in_output_dir[tdmpc2_trainer/config]",
-      "executions": 193,
-      "failures": 12,
-      "failure_rate": 0.0622,
-      "flaky_score": 0.1244,
-      "passed": 181,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.135,
-      "recent_failures": [
-        "2026-12-18T23:24:12Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:05:09Z",
-        "2026-12-19T01:22:05Z",
-        "2026-12-19T01:22:05Z"
-      ],
-      "first_seen_flaky": "2026-12-15T15:19:41Z",
+      "first_seen_flaky": "2026-12-17T23:32:04Z",
       "is_new": true
     }
   ],
