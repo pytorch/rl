@@ -475,7 +475,7 @@ class MinariExperienceReplay(BaseDatasetExperienceReplay):
                             )
                         index += steps
 
-                td_data = td_data.memmap_like(self.data_path_root)
+                td_data = td_data.memmap(self.data_path_root)
                 # Add a "done" entry
                 if self.split_trajs:
                     with td_data.unlock_():
