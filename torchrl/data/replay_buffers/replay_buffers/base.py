@@ -2070,7 +2070,11 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         storage = self._storage
         if "last_cursor_index" in metadata:
             # With shared storage the most recent write may be another writer's.
-            storage._set_last_cursor(metadata["last_cursor_index"])
+            cursor = metadata["last_cursor_index"]
+            # Streaming storage has no cursor. Still clear a stale destination
+            # cursor when the checkpoint has none.
+            if cursor is not None or storage._last_cursor_index is not None:
+                storage._set_last_cursor(cursor)
         elif isinstance(self._writer, RoundRobinWriter) and isinstance(
             storage, TensorStorage
         ):
