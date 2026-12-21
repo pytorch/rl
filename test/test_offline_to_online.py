@@ -178,6 +178,67 @@ class TestOfflineToOnlineReplayBuffer:
         # Flat [64], NOT [2, 32]
         assert batch.batch_size == torch.Size([64])
 
+    def test_sample_drops_offline_sample_metadata(self):
+        # TensorDictReplayBuffer (the base class of the Minari/D4RL datasets)
+        # writes "index" into its samples; the online samples don't have it.
+        offline = TensorDictReplayBuffer(storage=LazyTensorStorage(100))
+        offline.extend(_make_online_data(100))
+        rb = OfflineToOnlineReplayBuffer(
+            offline_dataset=offline,
+            online_capacity=500,
+            batch_size=32,
+        )
+        rb.extend(_make_online_data(50))
+        batch = rb.sample(32)
+        assert batch.batch_size == torch.Size([32])
+        assert "index" not in batch.keys()
+
+    @pytest.mark.parametrize("offline_cls", [ReplayBuffer, TensorDictReplayBuffer])
+    def test_sample_keeps_data_keys_reported_by_sampler(self, offline_cls):
+        # SliceSampler reports the done keys in its info; they are part of the
+        # data and must stay in the mixed sample.
+        done = torch.zeros(100, 1, dtype=torch.bool)
+        done[9::10] = True
+        data = TensorDict(
+            {
+                "observation": torch.randn(100, 4),
+                "episode": torch.arange(100) // 10,
+                "next": {
+                    "done": done,
+                    "terminated": done.clone(),
+                    "truncated": torch.zeros_like(done),
+                },
+            },
+            batch_size=[100],
+        )
+        offline = offline_cls(
+            storage=LazyTensorStorage(100),
+            sampler=SliceSampler(slice_len=4, traj_key="episode"),
+            batch_size=16,
+        )
+        offline.extend(data)
+        rb = OfflineToOnlineReplayBuffer(
+            offline_dataset=offline,
+            online_capacity=500,
+            batch_size=32,
+        )
+        rb.extend(data)
+        batch = rb.sample()
+        assert batch.batch_size == torch.Size([32])
+        assert set(batch.keys(True, True)) == set(data.keys(True, True))
+
+    def test_write_count_and_batch_size(self):
+        rb = OfflineToOnlineReplayBuffer(
+            offline_dataset=_make_offline_buffer(),
+            online_capacity=500,
+            batch_size=32,
+        )
+        assert rb.batch_size == 32
+        assert rb.write_count == 0
+        rb.extend(_make_online_data(50))
+        # Only online writes count: the offline dataset is never written to.
+        assert rb.write_count == 50
+
     def test_sample_uses_default_batch_size(self):
         offline = _make_offline_buffer()
         rb = OfflineToOnlineReplayBuffer(
@@ -1208,13 +1269,21 @@ class TestOfflineToOnlineTrainer:
         not (_has_gym and _LOSS_RUNNABLE),
         reason="needs gym and a tensordict supporting to_module(preserve_module_state)",
     )
-    def test_train_grows_online_and_anneals(self, tmp_path):
+    @pytest.mark.parametrize(
+        "offline_cls, enable_logging",
+        [(ReplayBuffer, False), (TensorDictReplayBuffer, True)],
+    )
+    @pytest.mark.parametrize("offline_schema", ["env", "dataset"])
+    def test_train_grows_online_and_anneals(
+        self, tmp_path, offline_cls, enable_logging, offline_schema
+    ):
         import warnings
 
         from tensordict.nn import NormalParamExtractor, TensorDictModule
         from torch import nn
 
         from torchrl.collectors import Collector
+        from torchrl.envs import SelectTransform
         from torchrl.envs.libs.gym import GymEnv
         from torchrl.modules import MLP, ProbabilisticActor, TanhNormal, ValueOperator
         from torchrl.objectives import SACLoss, SoftUpdate
@@ -1263,10 +1332,29 @@ class TestOfflineToOnlineTrainer:
             init_random_frames=0,
         )
 
-        # Seed an offline dataset from the same env so its keys match the online
-        # transitions (no Minari/D4RL required).
-        offline = ReplayBuffer(storage=LazyTensorStorage(200))
-        offline.extend(env.rollout(50).reshape(-1).exclude("collector"))
+        # Seed an offline dataset from the same env (no Minari/D4RL required).
+        # "env" stores the online transition keys only. "dataset" also stores
+        # fields the online rollouts lack, as Minari/D4RL do, and selects the
+        # transition fields SAC reads, as the example does.
+        data = env.rollout(50).reshape(-1).exclude("collector")
+        offline = offline_cls(storage=LazyTensorStorage(200))
+        if offline_schema == "dataset":
+            data["episode"] = torch.zeros(data.shape, dtype=torch.long)
+            data["info", "qpos"] = torch.randn(*data.shape, 3)
+        offline.extend(data)
+        if offline_schema == "dataset":
+            offline.append_transform(
+                SelectTransform(
+                    "observation",
+                    "action",
+                    ("next", "observation"),
+                    ("next", "reward"),
+                    ("next", "done"),
+                    ("next", "terminated"),
+                    keep_rewards=False,
+                    keep_dones=False,
+                )
+            )
 
         rb = OfflineToOnlineReplayBuffer(
             offline_dataset=offline,
@@ -1288,7 +1376,9 @@ class TestOfflineToOnlineTrainer:
                 optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
                 target_net_updater=target_updater,
                 progress_bar=False,
-                enable_logging=False,
+                enable_logging=enable_logging,
+                # This env has no RewardSum, so there is no episode return.
+                log_rewards=False,
             )
             # extend (pre_epoch), sample (process_optim_batch), anneal (post_steps)
             assert len(trainer._pre_epoch_ops) >= 1
