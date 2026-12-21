@@ -23,6 +23,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torchrl.data.llm import History
 from torchrl.data.tensor_specs import Unbounded
 from torchrl.modules.distributions.discrete import LLMMaskedCategorical
+from torchrl.modules.utils.utils import _unpad_tensors
 
 if TYPE_CHECKING:
     from transformers import AutoTokenizer
@@ -1584,6 +1585,14 @@ class LLMWrapperBase(TensorDictModuleBase):
             if existing is None:
                 return
             existing = existing.bool()
+            if attention_mask is not None and existing.size(-1) < attention_mask.size(
+                -1
+            ):
+                existing = torch.nn.functional.pad(
+                    existing,
+                    (attention_mask.size(-1) - existing.size(-1), 0),
+                    value=False,
+                )
             if response_mask is not None:
                 if num_samples is not None:
                     existing = existing.repeat_interleave(num_samples, dim=0)
@@ -1601,10 +1610,21 @@ class LLMWrapperBase(TensorDictModuleBase):
         if existing is None or any(item is None for item in existing):
             return
         if attention_mask is not None:
-            existing = [
-                item[attn.bool()] if item.shape == attn.shape else item
-                for item, attn in zip(existing, attention_mask.unbind(0), strict=True)
-            ]
+            if len(existing) == attention_mask.shape[0] and all(
+                item.shape == attention_mask.shape[1:] for item in existing
+            ):
+                existing = _unpad_tensors(
+                    torch.stack(existing, dim=0).bool(),
+                    attention_mask.bool(),
+                    as_nested=False,
+                )
+            else:
+                existing = [
+                    item[attn.bool()] if item.shape == attn.shape else item
+                    for item, attn in zip(
+                        existing, attention_mask.unbind(0), strict=True
+                    )
+                ]
         else:
             td_attn_key = (
                 (*self.masks_key, "all_attention_mask")
@@ -1613,10 +1633,20 @@ class LLMWrapperBase(TensorDictModuleBase):
             )
             td_attn = td.get(td_attn_key, default=None, as_list=True)
             if td_attn is not None and all(a is not None for a in td_attn):
-                existing = [
-                    item[attn.bool()] if item.shape == attn.shape else item
+                if existing and all(
+                    item.shape == existing[0].shape and item.shape == attn.shape
                     for item, attn in zip(existing, td_attn, strict=True)
-                ]
+                ):
+                    existing = _unpad_tensors(
+                        torch.stack(existing, dim=0).bool(),
+                        torch.stack(td_attn, dim=0).bool(),
+                        as_nested=False,
+                    )
+                else:
+                    existing = [
+                        item[attn.bool()] if item.shape == attn.shape else item
+                        for item, attn in zip(existing, td_attn, strict=True)
+                    ]
         if response_mask is not None:
             if num_samples is not None:
                 existing = [item for item in existing for _ in range(num_samples)]

@@ -4872,6 +4872,61 @@ class TestMaskPreservation:
                     torch.ones(resp.numel(), dtype=torch.bool, device=actual.device),
                 )
 
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("generate", [False, True], ids=["logprobs", "generate"])
+    def test_transformers_pad_to_multiple_of_aligns_assistant_mask(
+        self,
+        transformers_instance,
+        generate,
+    ):
+        model, tokenizer = transformers_instance
+        texts = ["hi", "hello world"]
+        enc_raw = [tokenizer(t, add_special_tokens=False)["input_ids"] for t in texts]
+        assert [len(ids) for ids in enc_raw] == [1, 2]
+
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="text",
+            generate=generate,
+            return_log_probs=True,
+            generate_kwargs={"max_new_tokens": 2, "do_sample": False}
+            if generate
+            else None,
+            pad_output=True,
+            tokenizer_kwargs={"pad_to_multiple_of": 4},
+        )
+        field = "prompt" if generate else "full"
+        td = TensorDict(
+            {"text": Text(**{field: texts})},
+            batch_size=(2,),
+        ).to_lazystack(0)
+        td[0]["masks"] = Masks(
+            all_attention_mask=torch.tensor([True]),
+            all_assistant_mask=torch.tensor([True]),
+        )
+        td[1]["masks"] = Masks(
+            all_attention_mask=torch.tensor([True, True]),
+            all_assistant_mask=torch.tensor([False, True]),
+        )
+
+        out = wrapper(td)
+        expected_prompt_mask = torch.tensor(
+            [
+                [False, False, False, True],
+                [False, False, False, True],
+            ],
+            dtype=torch.bool,
+        )
+        actual_mask = out.get(("masks", "all_assistant_mask"))
+        full_attn = out.get(("masks", "all_attention_mask"))
+        if generate:
+            assert torch.equal(actual_mask[:, :4], expected_prompt_mask)
+            assert torch.equal(actual_mask[:, 4:], full_attn[:, 4:])
+        else:
+            assert full_attn.shape == (2, 4)
+            assert torch.equal(actual_mask, expected_prompt_mask)
+
 
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()

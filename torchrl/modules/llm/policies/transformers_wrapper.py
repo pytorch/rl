@@ -1184,7 +1184,14 @@ class TransformersWrapper(LLMWrapperBase):
             td,
             masks_obj,
             attention_mask=attention_mask_prompt_padded,
-            response_mask=attention_mask_response_padded,
+            response_mask=(
+                attention_mask_response_padded
+                if self.pad_output
+                else [
+                    torch.ones_like(r, dtype=torch.bool)
+                    for r in tokens_response_unpadded
+                ]
+            ),
         )
         out.set(self.masks_key, masks_obj)
 
@@ -1765,7 +1772,14 @@ class TransformersWrapper(LLMWrapperBase):
             td,
             masks_obj,
             attention_mask=attention_mask_prompt_padded,
-            response_mask=attention_mask_reponse_padded,
+            response_mask=(
+                attention_mask_reponse_padded
+                if self.pad_output
+                else [
+                    torch.ones_like(r, dtype=torch.bool)
+                    for r in tokens_response_unpadded
+                ]
+            ),
         )
         out.set(self.masks_key, masks_obj)
 

@@ -1617,12 +1617,13 @@ class vLLMWrapper(LLMWrapperBase):
         if self.pad_output:
             self._check_padded(attention_mask_full_padded)
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
+            self._preserve_assistant_mask(
+                td, masks_obj, attention_mask=attention_mask_full_padded
+            )
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
-        self._preserve_assistant_mask(
-            td, masks_obj, attention_mask=attention_mask_full_padded
-        )
+            self._preserve_assistant_mask(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
@@ -2097,16 +2098,16 @@ class vLLMWrapper(LLMWrapperBase):
             if assistant_mask_full_padded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_padded
             else:
-                self._preserve_assistant_mask(td, masks_obj)
+                self._preserve_assistant_mask(
+                    td, masks_obj, attention_mask=attention_mask_full_padded
+                )
         else:
             self._check_not_padded(attention_mask_full_unpadded)
             masks_obj.all_attention_mask = attention_mask_full_unpadded
             if assistant_mask_full_unpadded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_unpadded
             else:
-                self._preserve_assistant_mask(
-                    td, masks_obj, attention_mask=attention_mask_full_padded
-                )
+                self._preserve_assistant_mask(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
 
