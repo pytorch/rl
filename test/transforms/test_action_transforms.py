@@ -3244,6 +3244,13 @@ class TestFlattenAction(TransformBase):
         assert t.in_keys == [("agent", "action")]
         assert t.out_keys == [("agent", "action")]
 
+    @pytest.mark.parametrize("key", ["control", ("agent", "action")])
+    def test_forward_preserves_single_in_key(self, key):
+        t = FlattenAction(in_keys=key)
+        td = TensorDict({key: torch.arange(6).reshape(2, 3)}, [])
+        out = t(td)
+        assert torch.equal(out[key], torch.arange(6))
+
     def test_positive_dim_raises(self):
         with pytest.raises(ValueError, match="first_dim"):
             FlattenAction(first_dim=0, last_dim=-1)

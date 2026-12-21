@@ -1946,7 +1946,7 @@ class FlattenAction(Transform):
         if in_keys is None:
             in_keys = copy(list(in_keys_inv))
         if out_keys is None:
-            out_keys = copy(list(in_keys))
+            out_keys = copy(in_keys)
         super().__init__(
             in_keys=in_keys,
             out_keys=out_keys,
