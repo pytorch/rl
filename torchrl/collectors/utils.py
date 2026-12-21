@@ -224,10 +224,8 @@ def split_trajectories(
 
     rollout_tensordict = rollout_tensordict.copy()
     traj_ids = rollout_tensordict.get(traj_ids_key, None)
+    flatten_lanes = traj_ids is None and rollout_tensordict.ndim > 2
     if traj_ids is None:
-        # Each leading batch coordinate is a separate environment lane.
-        if rollout_tensordict.ndim > 2:
-            rollout_tensordict = rollout_tensordict.flatten(0, -2)
         if done_key is None:
             done_key = "done"
         done = rollout_tensordict.get(("next", done_key)).reshape(
@@ -235,7 +233,12 @@ def split_trajectories(
         )
         # Start a trajectory at every lane boundary and after each terminal step.
         starts = torch.nn.functional.pad(done[..., :-1], (1, 0), value=1)
-        traj_ids = starts.flatten().cumsum(0).sub_(1).view(rollout_tensordict.shape)
+        traj_ids = (
+            starts.flatten()
+            .cumsum(0, dtype=torch.long)
+            .sub_(1)
+            .view(rollout_tensordict.shape)
+        )
         rollout_tensordict.set(traj_ids_key, traj_ids)
 
     _, splits = torch.unique_consecutive(traj_ids.reshape(-1), return_counts=True)
@@ -252,6 +255,10 @@ def split_trajectories(
         )
         if rollout_tensordict.ndimension() == 1:
             rollout_tensordict = rollout_tensordict.unsqueeze(0)
+        elif flatten_lanes:
+            # Flatten can return a view. Keep the independent storage of the
+            # split-and-stack path for multidimensional rollouts.
+            rollout_tensordict = rollout_tensordict.flatten(0, -2).clone()
         return rollout_tensordict
 
     out_splits = rollout_tensordict.reshape(-1)

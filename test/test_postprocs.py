@@ -273,10 +273,19 @@ class TestSplits:
             result["traj_ids"], torch.arange(6)[:, None].expand(6, 4)
         )
 
+        result["step"].zero_()
+        torch.testing.assert_close(steps.flatten(), torch.arange(24))
+
         done[0, 1, 1] = True
         result = split_trajectories(rollout)
         assert result["mask"].sum(-1).tolist() == [4, 2, 2, 4, 4, 4, 4]
         torch.testing.assert_close(result["step"][result["mask"]], steps.flatten())
+
+    def test_inferred_trajectory_ids_low_precision_done(self):
+        # 257 is the first positive integer that bfloat16 cannot represent.
+        done = torch.ones(257, 1, dtype=torch.bfloat16)
+        result = split_trajectories(TensorDict({("next", "done"): done}, [257]))
+        torch.testing.assert_close(result["traj_ids"], torch.arange(257)[:, None])
 
     @staticmethod
     def create_fake_trajs(
