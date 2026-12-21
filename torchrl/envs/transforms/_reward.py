@@ -18,6 +18,7 @@ from torch import Tensor
 from torchrl._utils import _replace_last
 
 from torchrl.data.tensor_specs import (
+    _minmax_dtype,
     Binary,
     Bounded,
     BoundedContinuous,
@@ -280,7 +281,9 @@ class RewardClipping(Transform):
 
     At least one of ``clamp_min`` and ``clamp_max`` must be provided. When only
     one bound is given, the transformed reward spec is bounded by that value on
-    one side and by the most extreme value of the reward dtype on the other.
+    one side and by the most extreme value of the clipped reward's dtype on
+    the other. For example, a floating-point bound promotes integer rewards
+    to floating point.
 
     Examples:
         >>> import torch
@@ -322,28 +325,38 @@ class RewardClipping(Transform):
         self.register_buffer("clamp_max", clamp_max)
 
     def _apply_transform(self, reward: torch.Tensor) -> torch.Tensor:
-        if self.clamp_max is not None and self.clamp_min is not None:
-            reward = reward.clamp(self.clamp_min, self.clamp_max)
-        elif self.clamp_min is not None:
-            reward = reward.clamp_min(self.clamp_min)
-        elif self.clamp_max is not None:
-            reward = reward.clamp_max(self.clamp_max)
-        return reward
+        low, high = self.clamp_min, self.clamp_max
+        if low is not None and high is not None:
+            # PyTorch's two-sided clamp has no boolean kernel.
+            if torch.bool == reward.dtype == low.dtype == high.dtype:
+                return reward.clamp_min(low).clamp_max(high)
+            return reward.clamp(low, high)
+        if low is not None:
+            return reward.clamp_min(low)
+        return reward.clamp_max(high)
 
     @_apply_to_composite
     def transform_reward_spec(self, reward_spec: TensorSpec) -> TensorSpec:
         if isinstance(reward_spec, Unbounded):
-            dtype_info = (
-                torch.finfo(reward_spec.dtype)
-                if reward_spec.dtype.is_floating_point
-                else torch.iinfo(reward_spec.dtype)
-            )
+            # Let clamp handle promotion, including scalar versus tensor bounds.
+            reward = reward_spec.zero()
+            dtype = self._apply_transform(reward).dtype
+            # Bounded requires non-scalar bounds to match the full reward shape.
+            low, high = self.clamp_min, self.clamp_max
+            if low is None:
+                low = _minmax_dtype(dtype)[0]
+            elif low.ndim:
+                low = low.expand_as(reward)
+            if high is None:
+                high = _minmax_dtype(dtype)[1]
+            elif high.ndim:
+                high = high.expand_as(reward)
             return Bounded(
-                self.clamp_min if self.clamp_min is not None else dtype_info.min,
-                self.clamp_max if self.clamp_max is not None else dtype_info.max,
+                low,
+                high,
                 shape=reward_spec.shape,
                 device=reward_spec.device,
-                dtype=reward_spec.dtype,
+                dtype=dtype,
             )
         else:
             raise NotImplementedError(
@@ -353,11 +366,15 @@ class RewardClipping(Transform):
             )
 
     def __repr__(self) -> str:
-        clamp_min = None if self.clamp_min is None else f"{float(self.clamp_min):.4g}"
-        clamp_max = None if self.clamp_max is None else f"{float(self.clamp_max):.4g}"
+        def format_bound(bound: Tensor | None) -> str:
+            if bound is None or bound.numel() != 1:
+                return repr(bound)
+            return f"{float(bound):.4g}"
+
         return (
             f"{self.__class__.__name__}("
-            f"clamp_min={clamp_min}, clamp_max={clamp_max}, keys={self.in_keys})"
+            f"clamp_min={format_bound(self.clamp_min)}, "
+            f"clamp_max={format_bound(self.clamp_max)}, keys={self.in_keys})"
         )
 
 
