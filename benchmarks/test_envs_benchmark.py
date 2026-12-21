@@ -441,7 +441,7 @@ def test_async_env_pool_rollout(benchmark, exchange):
         )
         try:
             benchmark.extra_info["num_envs"] = ASYNC_POOL_DISPATCH_ENVS
-            benchmark.pedantic(
+            rollout = benchmark.pedantic(
                 pool.rollout,
                 args=(100,),
                 kwargs={"break_when_any_done": False},
@@ -449,6 +449,7 @@ def test_async_env_pool_rollout(benchmark, exchange):
                 warmup_rounds=1,
                 iterations=1,
             )
+            benchmark.extra_info["transitions"] = rollout.numel()
         finally:
             pool._maybe_shutdown()
 
@@ -466,7 +467,10 @@ def test_async_env_pool_batched_child_rollout(benchmark, backend, exchange):
             exchange=exchange,
         )
         try:
-            benchmark.pedantic(pool.rollout, args=(32,), rounds=5, warmup_rounds=1)
+            rollout = benchmark.pedantic(
+                pool.rollout, args=(32,), rounds=5, warmup_rounds=1
+            )
+            benchmark.extra_info["transitions"] = rollout.numel()
         finally:
             pool.close()
 
