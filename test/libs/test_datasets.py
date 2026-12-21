@@ -2663,6 +2663,21 @@ def test_openx_preserves_unowned_staging_directory(tmp_path):
     assert unrelated.read_text() == "keep me"
 
 
+def test_openx_streaming_restore_state_dict(monkeypatch):
+    def load_dataset(repo, dataset_id, **kwargs):
+        return [_openx_episode([7, 8] if dataset_id == "source" else [1, 2])]
+
+    monkeypatch.setitem(
+        sys.modules, "datasets", SimpleNamespace(load_dataset=load_dataset)
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    source = OpenXExperienceReplay("source", streaming=True, shuffle=False)
+    restored = OpenXExperienceReplay("other", streaming=True, shuffle=False)
+    restored.load_state_dict(source.state_dict())
+
+    assert next(iter(restored))["observation", "state"].flatten().tolist() == [7, 8]
+
+
 @pytest.mark.parametrize("slice_len,expected_starts", [[3, {0, 1, 2}], [5, {0}]])
 def test_openx_streaming_samples_every_window(monkeypatch, slice_len, expected_starts):
     steps = [

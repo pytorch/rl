@@ -2052,6 +2052,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         with self._capture_prefetch_state() as prefetch_state:
             return {
                 "_storage": self._storage.state_dict(),
+                "last_cursor_index": self._storage._last_cursor_index,
                 "_sampler": self._sampler.state_dict(),
                 "_writer": self._writer.state_dict(),
                 "_transforms": self._transform.state_dict(),
@@ -2065,6 +2066,24 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 "_prefetch_state": prefetch_state,
             }
 
+    def _restore_storage_cursor(self, metadata: dict[str, Any]) -> None:
+        storage = self._storage
+        if "last_cursor_index" in metadata:
+            # With shared storage the most recent write may be another writer's.
+            cursor = metadata["last_cursor_index"]
+            # Streaming storage has no cursor. Still clear a stale destination
+            # cursor when the checkpoint has none.
+            if cursor is not None or storage._last_cursor_index is not None:
+                storage._set_last_cursor(cursor)
+        elif isinstance(self._writer, RoundRobinWriter) and isinstance(
+            storage, TensorStorage
+        ):
+            # Older checkpoints only saved the next write position.
+            cursor = self._writer._cursor
+            if cursor == 0 and len(storage) and storage._is_full:
+                cursor = storage._len_along_dim0
+            storage._set_last_cursor(cursor - 1 if cursor else None)
+
     @_maybe_delay_init
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         prefetch_state = state_dict.get("_prefetch_state")
@@ -2076,6 +2095,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 self._storage.load_state_dict(state_dict["_storage"])
                 self._sampler.load_state_dict(state_dict["_sampler"])
                 self._writer.load_state_dict(state_dict["_writer"])
+                self._restore_storage_cursor(state_dict)
                 self._transform.load_state_dict(state_dict["_transforms"])
                 self._batch_size = state_dict["_batch_size"]
                 self._consume_after_n_samples = state_dict.get(
@@ -2158,6 +2178,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 json.dump(
                     {
                         "batch_size": self._batch_size,
+                        "last_cursor_index": self._storage._last_cursor_index,
                         "consume_after_n_samples": self._consume_after_n_samples,
                         "sample_calls": self._counter_value(
                             self._sample_call_count_value
@@ -2202,6 +2223,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                     self._transform.load_state_dict(torch.load(path / "transform.t"))
                 with open(path / "buffer_metadata.json") as file:
                     metadata = json.load(file)
+                self._restore_storage_cursor(metadata)
                 self._batch_size = metadata["batch_size"]
                 self._consume_after_n_samples = metadata.get("consume_after_n_samples")
                 self._set_counter(
