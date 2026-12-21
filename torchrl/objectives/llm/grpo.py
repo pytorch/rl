@@ -629,7 +629,7 @@ class GRPOLoss(LossModule):
             isinstance(self.actor_network, LLMWrapperBase)
             or type(self.actor_network).__name__ == "RemoteTransformersWrapper"
         ):
-            masks_key = getattr(self.actor_network, "masks_key", "masks")
+            masks_key = self.actor_network.masks_key
             mask_field = {
                 "sft": "all_response_mask",
                 "rlhf": "all_assistant_mask",

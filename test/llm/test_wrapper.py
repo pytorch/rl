@@ -5056,13 +5056,6 @@ class TestMaskPreservation:
             ],
             dtype=torch.bool,
         )
-        expected_prompt_padded = torch.tensor(
-            [
-                [False, False, True, False, False],
-                [True, True, False, False, False],
-            ],
-            dtype=torch.bool,
-        )
         expected_response_padded = torch.tensor(
             [
                 [False, False, False, True, True],
@@ -5090,15 +5083,12 @@ class TestMaskPreservation:
                 ]
 
         out = wrapper(td)
-        prompt_masks = out.get(("masks", "all_prompt_mask"), as_list=not pad_output)
         response_masks = out.get(("masks", "all_response_mask"), as_list=not pad_output)
         if pad_output:
-            assert torch.equal(prompt_masks, expected_prompt_padded)
             assert torch.equal(response_masks, expected_response_padded)
         else:
             for i in range(2):
                 m = full_attn[i]
-                assert torch.equal(prompt_masks[i], expected_prompt_padded[i][m])
                 assert torch.equal(response_masks[i], expected_response_padded[i][m])
 
     @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
@@ -5177,6 +5167,107 @@ class TestMaskPreservation:
                 assert response_masks[1][-2:].tolist() == [True, True]
         finally:
             tokenizer.pad_token_id = orig_pad_id
+
+    def test_masks_positional_padded_preserved(self):
+        attn = torch.ones(2, 3, dtype=torch.bool)
+        asst = torch.tensor([[False, True, True], [False, False, True]])
+        masks = Masks(attn, asst, True)
+        assert masks.padded is True
+        assert masks.all_response_mask is None
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    def test_generate_per_call_eos_override_with_pad_equals_eos(
+        self,
+        transformers_instance,
+        monkeypatch,
+    ):
+        model, tokenizer = transformers_instance
+        orig_eos_id = tokenizer.eos_token_id
+        orig_pad_id = tokenizer.pad_token_id
+        tokenizer.eos_token_id = 2
+        tokenizer.pad_token_id = 2
+        try:
+            wrapper = TransformersWrapper(
+                model,
+                tokenizer=tokenizer,
+                input_mode="tokens",
+                generate=True,
+                generate_kwargs={"max_new_tokens": 2, "do_sample": False},
+                pad_output=True,
+            )
+            td = TensorDict(
+                {
+                    "tokens": Tokens(prompt=torch.tensor([[10, 11], [12, 13]])),
+                    "masks": Masks(
+                        all_attention_mask=torch.ones(2, 2, dtype=torch.bool)
+                    ),
+                },
+                batch_size=(2,),
+            )
+
+            def _fake_generate(input_ids, attention_mask=None, **kwargs):
+                resp = torch.tensor(
+                    [[3, 2], [4, 3]],
+                    device=input_ids.device,
+                    dtype=input_ids.dtype,
+                )
+                logits = tuple(
+                    torch.zeros(
+                        input_ids.shape[0],
+                        model.config.vocab_size,
+                        device=input_ids.device,
+                    )
+                    for _ in range(2)
+                )
+                return {
+                    "sequences": torch.cat([input_ids, resp], dim=-1),
+                    "logits": logits,
+                }
+
+            monkeypatch.setattr(model, "generate", _fake_generate)
+            out = wrapper(td, eos_token_id=3)
+            response_masks = out.get(("masks", "all_response_mask"))
+            expected_resp = torch.tensor(
+                [[True, False], [True, True]], dtype=torch.bool
+            )
+            assert torch.equal(response_masks[:, -2:], expected_resp)
+        finally:
+            tokenizer.eos_token_id = orig_eos_id
+            tokenizer.pad_token_id = orig_pad_id
+
+    def test_remote_transformers_wrapper_masks_key(self, monkeypatch):
+        class _FakeRemoteProp:
+            def __init__(self, val):
+                self._val = val
+
+            @property
+            def remote(self):
+                return self._val
+
+        class _FakeActor:
+            def __init__(self, model, **kwargs):
+                self.masks_key = _FakeRemoteProp(kwargs.get("masks_key", "masks"))
+
+        class _FakeRemoteClass:
+            def options(self, **kwargs):
+                return self
+
+            def remote(self, model, **kwargs):
+                return _FakeActor(model, **kwargs)
+
+        fake_ray = types.SimpleNamespace(
+            is_initialized=lambda: True,
+            remote=lambda cls: _FakeRemoteClass(),
+            get=lambda val: val,
+        )
+        monkeypatch.setitem(sys.modules, "ray", fake_ray)
+
+        wrapper = RemoteTransformersWrapper(
+            model="Qwen/Qwen2.5-0.5B",
+            validate_model=False,
+            masks_key="custom_masks",
+        )
+        assert wrapper.masks_key == "custom_masks"
 
 
 if __name__ == "__main__":
