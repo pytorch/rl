@@ -81,6 +81,10 @@ Parameters:
 - **step** (*int*) - current training step (0-indexed).
 - **total_steps** (*int*) - step at which `offline_fraction` reaches 0.
 
+*property*batch_size*: int | None*
+
+The default batch size for `sample()`.
+
 extend(*data*) → [Tensor](https://docs.pytorch.org/docs/stable/tensors.html#torch.Tensor)[[source]](../../_modules/torchrl/data/replay_buffers/offline_to_online.html#OfflineToOnlineReplayBuffer.extend)
 
 Add new online experience to the online buffer.
@@ -121,3 +125,10 @@ to the `batch_size` set in `__init__`.
 Returns:
 
 TensorDictBase with batch size `[batch_size]`.
+
+*property*write_count*: int*
+
+The number of transitions written to the online buffer.
+
+The offline dataset is never written to, so this counts online data
+only (it is what [`UTDRHook`](torchrl.trainers.UTDRHook.html#torchrl.trainers.UTDRHook) reads).
