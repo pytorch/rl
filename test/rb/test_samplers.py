@@ -196,6 +196,40 @@ def test_prioritized_slice_sampler_load_state_dict_decouples_from_source():
     assert sampler2._sum_tree[0] == before
 
 
+@pytest.mark.parametrize("checkpoint", ["disk", "state_dict", "legacy"])
+def test_slice_sampler_restores_wrapped_history(tmp_path, checkpoint):
+    # A full-length slice has exactly one legal start, even without episode ends.
+    def make_buffer():
+        return ReplayBuffer(
+            storage=LazyTensorStorage(8),
+            sampler=SliceSampler(slice_len=8, traj_key="episode", cache_values=True),
+        )
+
+    data = TensorDict(
+        {"episode": torch.zeros(11, dtype=torch.long), "step": torch.arange(11)},
+        batch_size=[11],
+    )
+    source = make_buffer()
+    source.extend(data[:8])
+    # New checkpoints must also preserve writes from another buffer.
+    writer = source if checkpoint == "legacy" else ReplayBuffer(storage=source.storage)
+    writer.extend(data[8:])
+
+    restored = make_buffer()
+    restored.extend(data[:8])
+    restored.sample(8)  # Populate the destination's boundary cache.
+    if checkpoint == "disk":
+        source.dumps(tmp_path)
+        restored.loads(tmp_path)
+    else:
+        state = source.state_dict()
+        if checkpoint == "legacy":
+            state.pop("last_cursor_index", None)
+        restored.load_state_dict(state)
+
+    torch.testing.assert_close(restored.sample(8)["step"], torch.arange(3, 11))
+
+
 def test_slice_sampler_without_replacement_dumps_restores_cursor(tmp_path):
     # SliceSamplerWithoutReplacement overrides state_dict/load_state_dict but its
     # dumps/loads used to fall through to the SliceSampler no-ops, so the memmap
