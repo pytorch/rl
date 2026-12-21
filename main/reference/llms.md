@@ -258,6 +258,7 @@ See [Service Registry](services.html) for more details on the service registry s
 ```
 >>> from torchrl.envs.llm.transforms import PythonInterpreter
 >>> from torchrl.envs.llm import ChatEnv
+>>> from torchrl.data.llm import History
 >>> from tensordict import TensorDict, set_list_to_stack
 >>> from transformers import AutoTokenizer
 >>> from pprint import pprint
@@ -271,10 +272,10 @@ See [Service Registry](services.html) for more details on the service registry s
 ... batch_size=[1],
 ... )
 >>> env = base_env.append_transform(PythonInterpreter())
->>> env.set_seed(0)
+>>> _ = env.set_seed(0)
 >>> # Pass the reset data - the prompt - to the environment
 >>> reset_data = env.reset(TensorDict(
-... text="Let's write a Python function that returns the square of a number.",
+... query="Let's write a Python function that returns the square of a number.",
 ... batch_size=[1])
 ... )
 >>> # Simulate an action - i.e., a response from the LLM (as if we were an LLM)
@@ -283,14 +284,16 @@ See [Service Registry](services.html) for more details on the service registry s
 ... def square(x):
 ... return x * x
 ... print('testing the square function with input 2:', square(2))
-... ```
-... <|im_end|>
-... """
->>> step_data = reset_data.set("text_response", [action])
->>> s, s_ = env.step_and_maybe_reset(reset_data)
+... ```"""
+>>> step_data = reset_data.clone()
+>>> step_data["history"].response = History(content=action, role="assistant").view(1, 1)
+>>> step_data["history"].full = step_data["history"].prompt.extend(
+... step_data["history"].response, dim=-1
+... )
+>>> stepped_data, next_data = env.step_and_maybe_reset(step_data)
 >>> # The history is a stack of chat messages.
 >>> # The python interpreter transform has executed the code in the last message.
->>> pprint(s_["history"].apply_chat_template(tokenizer=tokenizer))
+>>> pprint(next_data["history"].prompt.apply_chat_template(tokenizer=tokenizer))
 ['<|im_start|>system\n'
  'You are an assistant that can execute Python code. Decorate your code with '
  '```python``` tags.<|im_end|>\n'
@@ -304,7 +307,7 @@ See [Service Registry](services.html) for more details on the service registry s
  ' return x * x\n'
  "print('testing the square function with input 2:', square(2))\n"
  '```<|im_end|>\n'
- '<|im_start|>user\n'
+ '<|im_start|>tool\n'
  '<tool_response>\n'
  'Code block 1 executed successfully:\n'
  'testing the square function with input 2: 4\n'
