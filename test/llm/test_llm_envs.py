@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 import random
-import re
 import time
 from functools import partial
 
@@ -730,7 +729,7 @@ class TestTools:
             "```python\n"
             "print(1 + 1)\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "2\n"
@@ -759,7 +758,7 @@ class TestTools:
         ).all()
         # Check what happens if there is no tool response
         r = rc.clone()
-        r["history"].full = h.extend(
+        r["history"].full = r["history"].prompt.extend(
             History(
                 role="assistant",
                 content="Here is a response without a python code to execute.",
@@ -776,18 +775,11 @@ class TestTools:
             "<|im_start|>user\n"
             "This is the user prompt<|im_end|>\n"
             "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "print(1 + 1)\n"
-            "```<|im_end|>\n"
-            "    <|im_start|>assistant\n"
             "Here is a response without a python code to execute.<|im_end|>\n"
-            "    <|im_start|>assistant\n"
+            "<|im_start|>assistant\n"
         ]
 
     def test_python_interpreter_persistent(self):
-        pass
-
         from transformers import AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-3B")
@@ -832,7 +824,7 @@ class TestTools:
             "```python\n"
             "a=1\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "\n"
@@ -843,7 +835,7 @@ class TestTools:
             "a+=1\n"
             "assert a == 2\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "\n"
@@ -881,45 +873,12 @@ class TestTools:
             dim=-1,
         )
         s, s_ = env.step_and_maybe_reset(s_)
-        assert re.match(
-            s_["history"].prompt.apply_chat_template(
-                tokenizer=tokenizer, add_generation_prompt=True
-            )[0],
-            r"<|im_start|>system\n"
-            "I'm the system, do as I say<|im_end|>\n"
-            "<|im_start|>user\n"
-            "This is the user prompt<|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            'raise ValueError("This is an error")\n'
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 failed:\n"
-            "Error: This is an error\n"
-            "Traceback:\n"
-            "Traceback (most recent call last):\n"
-            '  File "*.py", '
-            "line 12, in run_code\n"
-            "    exec(compiled, globals(), locals_dict)\n"
-            '  File "<string>", line 1, in <module>\n'
-            "ValueError: This is an error\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "a=1\n"
-            "assert a == 1\n"
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 executed successfully:\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n",
-        )
+        history = s_["history"].prompt[0]
+        assert history[-3].role == "tool"
+        assert history[-3].content.startswith("Code block 1 failed:\n")
+        assert "ValueError: This is an error" in history[-3].content
+        assert history[-1].role == "tool"
+        assert history[-1].content == "Code block 1 executed successfully:\n"
 
     def test_python_interpreter_persistent_reset(self):
         from transformers import AutoTokenizer
@@ -953,30 +912,12 @@ class TestTools:
             dim=-1,
         )
         s, s_ = env.step_and_maybe_reset(r)
-        assert re.match(
-            s_["history"].prompt.apply_chat_template(
-                tokenizer=tokenizer, add_generation_prompt=True
-            )[0],
-            "<|im_start|>system\n"
-            "I'm the system, do as I say<|im_end|>\n"
-            "<|im_start|>user\n"
-            "This is the user prompt<|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "# check if a is still defined\n"
-            'if "a" in globals():\n'
-            '    raise RuntimeError("a is still defined")\n'
-            "else:\n"
-            '    print("a is not defined")\n'
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 executed successfully:\n"
-            "a is not defined\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n",
+        history = s_["history"].prompt[0]
+        assert len(history) == 4
+        assert history[-1].role == "tool"
+        assert (
+            history[-1].content
+            == "Code block 1 executed successfully:\na is not defined\n"
         )
 
     @pytest.mark.skipif(not _has_transformers, reason="requires transformers")
