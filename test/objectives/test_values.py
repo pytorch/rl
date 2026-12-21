@@ -777,10 +777,8 @@ class TestValues:
         last_valid = valid & ~next_valid
         td = td.clone()
         done = done.clone()
-        terminated = td["next", "terminated"].clone()
         done[last_valid] = True
         td["next", "done"] = done
-        td["next", "terminated"] = terminated
         return td, valid
 
     @pytest.mark.parametrize("reset_steps", [[2], [1, 3]])
