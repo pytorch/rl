@@ -80,6 +80,7 @@ deno --version || echo "Warning: Deno not installed"
 # Pre-download models for LLM tests to avoid timeout during test execution
 printf "* Pre-downloading models for LLM tests\n"
 python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen2.5-0.5B')"
+python -c "import nltk; nltk.download('punkt_tab', quiet=True, raise_on_error=True)"
 
 printf "* Installed LLM backend versions:\n"
 python - <<'PY'

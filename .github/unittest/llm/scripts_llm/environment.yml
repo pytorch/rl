@@ -32,3 +32,5 @@ dependencies:
     # due to Triton version conflicts with vLLM
     - mcp
     - langdetect
+    - nltk
+    - immutabledict
