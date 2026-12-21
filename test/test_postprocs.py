@@ -324,6 +324,26 @@ class TestSplits:
         out = torch.stack(out, 1).contiguous()
         return out
 
+    def test_equal_length_splits_own_storage(self):
+        ids = torch.tensor([7, 7, 3, 3, 7, 7])
+        values = torch.arange(12).reshape(2, 6).t()
+        rollout = TensorDict(
+            {("collector", "trajectory"): ids, "obs": values},
+            batch_size=[6],
+            names=["time"],
+        )
+
+        result = split_trajectories(rollout, trajectory_key=("collector", "trajectory"))
+        assert result.names == [None, "time"]
+        torch.testing.assert_close(result["collector", "trajectory"], ids.reshape(3, 2))
+        torch.testing.assert_close(
+            result["collector", "mask"], torch.ones(3, 2, dtype=torch.bool)
+        )
+        torch.testing.assert_close(result["obs"], values.reshape(3, 2, 2))
+        assert result["obs"].is_contiguous()
+        result["collector", "trajectory"].zero_()
+        torch.testing.assert_close(ids, torch.tensor([7, 7, 3, 3, 7, 7]))
+
     def test_consecutive_trajectory_lengths(self):
         trajectory = torch.tensor([7, 7, 3, 3, 3, 9, 4, 4, 4, 4])
         rollout = TensorDict(

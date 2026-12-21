@@ -243,8 +243,8 @@ def split_trajectories(
 
     _, splits = torch.unique_consecutive(traj_ids.reshape(-1), return_counts=True)
     splits = splits.tolist()
-    # if all splits are identical then we can skip this function
-    if len(set(splits)) == 1 and splits[0] == traj_ids.shape[-1]:
+    equal_lengths = len(set(splits)) == 1
+    if equal_lengths and splits[0] == traj_ids.shape[-1]:
         rollout_tensordict.set(
             mask_key,
             torch.ones(
@@ -304,6 +304,24 @@ def split_trajectories(
                 *out_splits[1:],
                 batch_size=[len(out_splits), *out_splits[0].batch_size[:-1], -1],
             )
+
+    if (
+        equal_lengths
+        and type(out_splits) is TensorDict
+        and all(
+            type(value) in (torch.Tensor, TensorDict)
+            for value in out_splits.values(include_nested=True)
+        )
+    ):
+        # Keep stack's independent, contiguous output without building one
+        # TensorDict and one all-true mask per trajectory.
+        result = out_splits.unflatten(0, (len(splits), splits[0])).apply(
+            lambda value: value.clone(memory_format=torch.contiguous_format)
+        )
+        result.set(
+            mask_key, torch.ones(result.shape, dtype=torch.bool, device=result.device)
+        )
+        return result
 
     out_splits = out_splits.split(splits, 0)
 

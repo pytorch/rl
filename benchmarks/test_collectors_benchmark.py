@@ -68,6 +68,8 @@ def test_split_trajectories_many_short(benchmark):
         batch_size=[num_steps],
     )
 
+    benchmark.extra_info["transitions"] = num_steps
+    benchmark.extra_info["trajectories"] = num_trajectories
     benchmark(split_trajectories, rollout, trajectory_key="trajectory")
 
 
