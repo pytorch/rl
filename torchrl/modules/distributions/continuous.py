@@ -554,9 +554,6 @@ class TanhNormal(FasterTransformedDistribution):
     def update(self, loc: torch.Tensor, scale: torch.Tensor) -> None:
         if self.tanh_loc:
             loc = (loc / self.upscale).tanh() * self.upscale
-            # loc must be rescaled if tanh_loc
-            if is_compiling() or (self.non_trivial_max or self.non_trivial_min):
-                loc = loc + (self.high - self.low) / 2 + self.low
         # Support callable scale (e.g., torch.ones_like) for compile-friendliness
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
