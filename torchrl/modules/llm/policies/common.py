@@ -187,9 +187,8 @@ class Masks(TensorClass["nocast"]):
             are produced by the assistant.
             This is recovered from the the `assistant_masks` output of :meth:`~torchrl.data.llm.History.apply_chat_template`,
             if the chat template supports it.
-        all_prompt_mask (torch.Tensor | None): The prompt mask across all tokens, i.e. the tokens belonging to the prompt.
-        all_response_mask (torch.Tensor | None): The response mask across all tokens, i.e. the tokens belonging to the response.
         padded (bool | None): Whether the masks are padded.
+        all_response_mask (torch.Tensor | None): The response mask across all tokens, i.e. the tokens belonging to the response.
 
     The masks always have the same shape as the `full` tensor in :class:`~torchrl.modules.llm.policies.common.Tokens`,
     and :class:`~torchrl.modules.llm.policies.common.LogProbs`.
@@ -198,9 +197,8 @@ class Masks(TensorClass["nocast"]):
 
     all_attention_mask: torch.Tensor | None = None
     all_assistant_mask: torch.Tensor | None = None
-    all_prompt_mask: torch.Tensor | None = None
-    all_response_mask: torch.Tensor | None = None
     padded: bool | None = None
+    all_response_mask: torch.Tensor | None = None
 
     @classmethod
     def default_spec(
@@ -210,7 +208,6 @@ class Masks(TensorClass["nocast"]):
             Literal[
                 "all_attention_mask",
                 "all_assistant_mask",
-                "all_prompt_mask",
                 "all_response_mask",
             ]
         ]
@@ -1586,31 +1583,115 @@ class LLMWrapperBase(TensorDictModuleBase):
         masks_obj: Masks,
         keys: tuple[str, ...] = (
             "all_assistant_mask",
-            "all_prompt_mask",
             "all_response_mask",
         ),
+        attention_mask: torch.Tensor | None = None,
+        response_mask: torch.Tensor | list[torch.Tensor] | None = None,
     ) -> None:
         """Preserve existing mask fields from ``td`` onto ``masks_obj``."""
         if td is None:
             return
+        num_samples = getattr(self, "num_samples", None)
         for field in keys:
             mask_key = (
                 (*self.masks_key, field)
                 if isinstance(self.masks_key, tuple)
                 else (self.masks_key, field)
             )
+            if self.pad_output:
+                existing = td.get(
+                    mask_key,
+                    default=None,
+                    as_padded_tensor=True,
+                    padding_value=False,
+                    padding_side="left",
+                )
+                if existing is None:
+                    continue
+                existing = existing.bool()
+                if attention_mask is not None and existing.size(
+                    -1
+                ) < attention_mask.size(-1):
+                    existing = torch.nn.functional.pad(
+                        existing,
+                        (attention_mask.size(-1) - existing.size(-1), 0),
+                        value=False,
+                    )
+                if field == "all_assistant_mask" and response_mask is not None:
+                    if num_samples is not None:
+                        existing = existing.repeat_interleave(num_samples, dim=0)
+                    existing = torch.cat([existing, response_mask.bool()], dim=-1)
+                    if masks_obj.ndim == 2:
+                        existing = existing.unflatten(0, (-1, num_samples))
+                setattr(masks_obj, field, existing)
+                continue
+
             existing = td.get(
                 mask_key,
                 default=None,
-                as_list=not self.pad_output,
+                as_list=True,
             )
-            if existing is not None and (
-                self.pad_output or all(item is not None for item in existing)
-            ):
-                setattr(masks_obj, field, existing)
+            if existing is None or any(item is None for item in existing):
+                continue
+            if attention_mask is not None:
+                if len(existing) == attention_mask.shape[0] and all(
+                    item.shape == attention_mask.shape[1:] for item in existing
+                ):
+                    existing = _unpad_tensors(
+                        torch.stack(existing, dim=0).bool(),
+                        attention_mask.bool(),
+                        as_nested=False,
+                    )
+                else:
+                    existing = [
+                        item[attn.bool()] if item.shape == attn.shape else item
+                        for item, attn in zip(
+                            existing, attention_mask.unbind(0), strict=True
+                        )
+                    ]
+            else:
+                td_attn_key = (
+                    (*self.masks_key, "all_attention_mask")
+                    if isinstance(self.masks_key, tuple)
+                    else (self.masks_key, "all_attention_mask")
+                )
+                td_attn = td.get(td_attn_key, default=None, as_list=True)
+                if td_attn is not None and all(a is not None for a in td_attn):
+                    if existing and all(
+                        item.shape == existing[0].shape and item.shape == attn.shape
+                        for item, attn in zip(existing, td_attn, strict=True)
+                    ):
+                        existing = _unpad_tensors(
+                            torch.stack(existing, dim=0).bool(),
+                            torch.stack(td_attn, dim=0).bool(),
+                            as_nested=False,
+                        )
+                    else:
+                        existing = [
+                            item[attn.bool()] if item.shape == attn.shape else item
+                            for item, attn in zip(existing, td_attn, strict=True)
+                        ]
+            if field == "all_assistant_mask" and response_mask is not None:
+                if num_samples is not None:
+                    existing = [item for item in existing for _ in range(num_samples)]
+                resp_list = (
+                    [r[r.bool()].bool() for r in response_mask.unbind(0)]
+                    if isinstance(response_mask, torch.Tensor)
+                    else [r.bool() for r in response_mask]
+                )
+                existing = [
+                    torch.cat([p.bool(), r], dim=-1)
+                    for p, r in zip(existing, resp_list, strict=True)
+                ]
+                if masks_obj.ndim == 2:
+                    with masks_obj.view(-1) as masks_obj_flat:
+                        masks_obj_flat.all_assistant_mask = existing
+                    continue
+            setattr(masks_obj, field, existing)
 
         if (
-            masks_obj.get(
+            "all_response_mask" in keys
+            and masks_obj.get(
                 "all_response_mask", default=None, as_list=not self.pad_output
             )
             is None
@@ -1640,13 +1721,25 @@ class LLMWrapperBase(TensorDictModuleBase):
                 pad_val = getattr(tokenizer, "pad_token_id", None)
                 if pad_val is None:
                     pad_val = getattr(self, "padding_value", None)
-
+                tokens_padded = td.get(
+                    (*tokens_key, "padded")
+                    if isinstance(tokens_key, tuple)
+                    else (tokens_key, "padded"),
+                    default=None,
+                )
                 target_device = (
                     attn_mask.device if self.pad_output else attn_mask[0].device
                 )
 
-                def _valid_prompt_len(pt: torch.Tensor) -> torch.Tensor:
-                    if pad_val is None:
+                def _valid_prompt_len(
+                    pt: torch.Tensor, row_has_pad: bool
+                ) -> torch.Tensor:
+                    if (
+                        pad_val is None
+                        or not self.pad_output
+                        or tokens_padded is False
+                        or not row_has_pad
+                    ):
                         return torch.full(
                             pt.shape[:-1],
                             pt.size(-1),
@@ -1663,30 +1756,22 @@ class LLMWrapperBase(TensorDictModuleBase):
                 if self.pad_output:
                     am_b = attn_mask.bool()
                     valid_idx = am_b.cumsum(dim=-1)
+                    has_pad = not am_b.all()
                     n_prompt = torch.stack(
-                        [_valid_prompt_len(pt) for pt in prompt_tokens], dim=0
+                        [_valid_prompt_len(pt, has_pad) for pt in prompt_tokens],
+                        dim=0,
                     )
                     while n_prompt.ndim < am_b.ndim:
                         n_prompt = n_prompt.unsqueeze(-1)
-                    prompt_mask = am_b & (valid_idx <= n_prompt)
-                    response_mask = am_b & (valid_idx > n_prompt)
+                    response_mask_out = am_b & (valid_idx > n_prompt)
                 else:
-                    prompt_mask = []
-                    response_mask = []
+                    response_mask_out = []
                     for am, pt in zip(attn_mask, prompt_tokens, strict=True):
                         am_b = am.bool()
                         valid_idx = am_b.cumsum(dim=-1)
-                        n_p = _valid_prompt_len(pt).unsqueeze(-1)
-                        prompt_mask.append(am_b & (valid_idx <= n_p))
-                        response_mask.append(am_b & (valid_idx > n_p))
-                if (
-                    masks_obj.get(
-                        "all_prompt_mask", default=None, as_list=not self.pad_output
-                    )
-                    is None
-                ):
-                    masks_obj.all_prompt_mask = prompt_mask
-                masks_obj.all_response_mask = response_mask
+                        n_p = _valid_prompt_len(pt, not am_b.all()).unsqueeze(-1)
+                        response_mask_out.append(am_b & (valid_idx > n_p))
+                masks_obj.all_response_mask = response_mask_out
             else:
                 asst_mask = masks_obj.get(
                     "all_assistant_mask", default=None, as_list=not self.pad_output
@@ -1695,113 +1780,6 @@ class LLMWrapperBase(TensorDictModuleBase):
                     self.pad_output or all(item is not None for item in asst_mask)
                 ):
                     masks_obj.all_response_mask = asst_mask
-
-    def _preserve_assistant_mask(
-        self,
-        td: TensorDictBase | None,
-        masks_obj: Masks,
-        attention_mask: torch.Tensor | None = None,
-        response_mask: torch.Tensor | list[torch.Tensor] | None = None,
-    ) -> None:
-        """Preserve an existing ``all_assistant_mask`` from ``td`` onto ``masks_obj``."""
-        if td is None:
-            return
-        assistant_mask_key = (
-            (*self.masks_key, "all_assistant_mask")
-            if isinstance(self.masks_key, tuple)
-            else (self.masks_key, "all_assistant_mask")
-        )
-        num_samples = getattr(self, "num_samples", None)
-        if self.pad_output:
-            existing = td.get(
-                assistant_mask_key,
-                default=None,
-                as_padded_tensor=True,
-                padding_value=False,
-                padding_side="left",
-            )
-            if existing is None:
-                return
-            existing = existing.bool()
-            if attention_mask is not None and existing.size(-1) < attention_mask.size(
-                -1
-            ):
-                existing = torch.nn.functional.pad(
-                    existing,
-                    (attention_mask.size(-1) - existing.size(-1), 0),
-                    value=False,
-                )
-            if response_mask is not None:
-                if num_samples is not None:
-                    existing = existing.repeat_interleave(num_samples, dim=0)
-                existing = torch.cat([existing, response_mask.bool()], dim=-1)
-                if masks_obj.ndim == 2:
-                    existing = existing.unflatten(0, (-1, num_samples))
-            masks_obj.all_assistant_mask = existing
-            return
-
-        existing = td.get(
-            assistant_mask_key,
-            default=None,
-            as_list=True,
-        )
-        if existing is None or any(item is None for item in existing):
-            return
-        if attention_mask is not None:
-            if len(existing) == attention_mask.shape[0] and all(
-                item.shape == attention_mask.shape[1:] for item in existing
-            ):
-                existing = _unpad_tensors(
-                    torch.stack(existing, dim=0).bool(),
-                    attention_mask.bool(),
-                    as_nested=False,
-                )
-            else:
-                existing = [
-                    item[attn.bool()] if item.shape == attn.shape else item
-                    for item, attn in zip(
-                        existing, attention_mask.unbind(0), strict=True
-                    )
-                ]
-        else:
-            td_attn_key = (
-                (*self.masks_key, "all_attention_mask")
-                if isinstance(self.masks_key, tuple)
-                else (self.masks_key, "all_attention_mask")
-            )
-            td_attn = td.get(td_attn_key, default=None, as_list=True)
-            if td_attn is not None and all(a is not None for a in td_attn):
-                if existing and all(
-                    item.shape == existing[0].shape and item.shape == attn.shape
-                    for item, attn in zip(existing, td_attn, strict=True)
-                ):
-                    existing = _unpad_tensors(
-                        torch.stack(existing, dim=0).bool(),
-                        torch.stack(td_attn, dim=0).bool(),
-                        as_nested=False,
-                    )
-                else:
-                    existing = [
-                        item[attn.bool()] if item.shape == attn.shape else item
-                        for item, attn in zip(existing, td_attn, strict=True)
-                    ]
-        if response_mask is not None:
-            if num_samples is not None:
-                existing = [item for item in existing for _ in range(num_samples)]
-            resp_list = (
-                [r[r.bool()].bool() for r in response_mask.unbind(0)]
-                if isinstance(response_mask, torch.Tensor)
-                else [r.bool() for r in response_mask]
-            )
-            existing = [
-                torch.cat([p.bool(), r], dim=-1)
-                for p, r in zip(existing, resp_list, strict=True)
-            ]
-            if masks_obj.ndim == 2:
-                with masks_obj.view(-1) as masks_obj_flat:
-                    masks_obj_flat.all_assistant_mask = existing
-                return
-        masks_obj.all_assistant_mask = existing
 
     @property
     def log_prob_keys(self) -> list[NestedKey]:

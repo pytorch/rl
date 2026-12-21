@@ -1823,13 +1823,6 @@ class vLLMWrapper(LLMWrapperBase):
                     ],
                     dim=-1,
                 )
-                masks_obj_flat.all_prompt_mask = torch.cat(
-                    [
-                        prompt_mask.bool(),
-                        torch.zeros_like(response_mask, dtype=torch.bool),
-                    ],
-                    dim=-1,
-                )
                 masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
             else:
                 # Get "real" attention masks
@@ -1854,31 +1847,21 @@ class vLLMWrapper(LLMWrapperBase):
                         prompt_list, tokens_response_unpadded, strict=True
                     )
                 ]
-                masks_obj_flat.all_prompt_mask = [
-                    torch.cat(
-                        [
-                            torch.ones_like(prompt, dtype=torch.bool),
-                            torch.zeros_like(response, dtype=torch.bool),
-                        ],
-                        dim=-1,
-                    )
-                    for prompt, response in zip(
-                        prompt_list, tokens_response_unpadded, strict=True
-                    )
-                ]
                 masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
         masks_obj.padded = MetaData(self.pad_output)
         if self.pad_output:
-            self._preserve_assistant_mask(
+            self._preserve_masks(
                 td,
                 masks_obj,
+                keys=("all_assistant_mask",),
                 attention_mask=empirical_attention_mask,
                 response_mask=response_mask,
             )
         else:
-            self._preserve_assistant_mask(
+            self._preserve_masks(
                 td,
                 masks_obj,
+                keys=("all_assistant_mask",),
                 response_mask=[
                     torch.ones_like(r, dtype=torch.bool)
                     for r in tokens_response_unpadded
@@ -2128,9 +2111,7 @@ class vLLMWrapper(LLMWrapperBase):
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
             if assistant_mask_full_padded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_padded
-                self._preserve_masks(
-                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
-                )
+                self._preserve_masks(td, masks_obj, keys=("all_response_mask",))
             else:
                 self._preserve_masks(
                     td, masks_obj, attention_mask=attention_mask_full_padded
@@ -2140,9 +2121,7 @@ class vLLMWrapper(LLMWrapperBase):
             masks_obj.all_attention_mask = attention_mask_full_unpadded
             if assistant_mask_full_unpadded is not None:
                 masks_obj.all_assistant_mask = assistant_mask_full_unpadded
-                self._preserve_masks(
-                    td, masks_obj, keys=("all_prompt_mask", "all_response_mask")
-                )
+                self._preserve_masks(td, masks_obj, keys=("all_response_mask",))
             else:
                 self._preserve_masks(td, masks_obj)
         masks_obj.padded = MetaData(self.pad_output)

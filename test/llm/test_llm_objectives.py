@@ -1876,6 +1876,74 @@ class TestGRPOLossRefactorBehavior:
 
         assert len(set(losses_by_strategy.values())) == len(expected_masks)
 
+    def test_grpo_sft_bos_equals_pad_ignores_prompt_ratio(
+        self, mock_transformer_model, monkeypatch
+    ):
+        vocab_size = 1024
+        device = torch.device("cpu")
+        model = mock_transformer_model(vocab_size=vocab_size, device=device)
+        monkeypatch.setattr(
+            model,
+            "forward",
+            lambda input_ids, attention_mask=None, **kw: {
+                "logits": torch.zeros(
+                    input_ids.shape[0],
+                    input_ids.shape[1],
+                    vocab_size,
+                    device=input_ids.device,
+                )
+            },
+        )
+        actor_network = TransformersWrapper(
+            model,
+            tokenizer="Qwen/Qwen2.5-0.5B",
+            generate=False,
+            pad_output=False,
+            input_mode="tokens",
+        )
+        actor_network.tokenizer.pad_token_id = 2
+        actor_network.tokenizer.bos_token_id = 2
+
+        loss_fn = GRPOLoss(
+            actor_network,
+            clip_epsilon=0.2,
+            masking_strategy="sft",
+            entropy_bonus=False,
+        )
+
+        def _run_with_prompt_ratio(prompt_ratio: float) -> torch.Tensor:
+            base_lp = -torch.log(torch.tensor(float(vocab_size), device=device))
+            old_lp = torch.tensor(
+                [
+                    base_lp - torch.log(torch.tensor(prompt_ratio, device=device)),
+                    base_lp,
+                ],
+                device=device,
+            )
+            td = TensorDict(
+                {
+                    "tokens": Tokens(
+                        prompt=torch.tensor([[2]], dtype=torch.long),
+                        full=torch.tensor([[2, 4]], dtype=torch.long),
+                        padded=False,
+                    ),
+                    "masks": Masks(
+                        all_attention_mask=torch.ones(1, 2, dtype=torch.bool)
+                    ),
+                    "log_probs": TensorDict(
+                        {"full": old_lp.unsqueeze(0)}, batch_size=[1]
+                    ),
+                    "advantage": torch.ones(1, 1, 1, device=device),
+                },
+                batch_size=[1],
+            ).to_lazystack(0)
+            return loss_fn(td).loss_objective
+
+        loss_half = _run_with_prompt_ratio(0.5)
+        loss_one = _run_with_prompt_ratio(1.0)
+        torch.testing.assert_close(loss_half, torch.tensor(-1.0))
+        torch.testing.assert_close(loss_one, torch.tensor(-1.0))
+
 
 @pytest.mark.slow
 @pytest.mark.integration
