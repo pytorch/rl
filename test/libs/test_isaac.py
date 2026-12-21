@@ -411,38 +411,12 @@ def test_isaaclab_camera_config(version, camera_class, order):
         process.close()
 
 
-@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
-@pytest.mark.parametrize(
-    "data_type,proxy_output,pixels_dtype,pixels_channels",
-    [
-        pytest.param("rgba", False, None, None, id="rgba-tensor-infer-both"),
-        pytest.param("rgb", True, None, 3, id="rgb-proxy-infer-dtype"),
-        pytest.param("rgba", True, torch.uint8, None, id="rgba-proxy-keep-alpha"),
-        pytest.param("rgba", True, torch.uint8, 3, id="rgba-proxy-drop-alpha"),
-        pytest.param("rgb", True, torch.uint8, None, id="rgb-spec-before-first-frame"),
-    ],
-)
-def test_isaaclab_camera_pixels(
-    monkeypatch, data_type, proxy_output, pixels_dtype, pixels_channels
-):
+@pytest.fixture
+def isaaclab_camera_env_cls(monkeypatch):
     ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
     monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
     monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
     gym = gym_lib.gym_backend()
-    values = [0.0, 0.5, 1.0] if data_type == "rgb" else [0.0, 0.5, 1.0, 0.25]
-    pixels = torch.tensor(values).reshape(1, 1, 1, -1)
-    pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
-
-    class ProxyArray:
-        # Deliberately not a Torch dtype; metadata must come from the Torch view.
-        dtype = object()
-        torch = pixels
-
-    frame = ProxyArray() if proxy_output else pixels
-    # Known RGB shape and dtype let the wrapper build its spec before any frame is available.
-    output = (
-        {} if data_type == "rgb" and pixels_dtype is not None else {data_type: frame}
-    )
 
     class CameraEnv(ManagerBasedEnv, gym.Env):
         num_envs = 1
@@ -456,7 +430,7 @@ def test_isaaclab_camera_pixels(
         )
         action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
 
-        def __init__(self):
+        def __init__(self, output):
             self.scene = types.SimpleNamespace(
                 sensors={
                     "tiled_camera": types.SimpleNamespace(
@@ -481,8 +455,40 @@ def test_isaaclab_camera_pixels(
                 {},
             )
 
+    return CameraEnv
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+@pytest.mark.parametrize(
+    "data_type,proxy_output,pixels_dtype,pixels_channels",
+    [
+        pytest.param("rgba", False, None, None, id="rgba-tensor-infer-both"),
+        pytest.param("rgb", True, None, 3, id="rgb-proxy-infer-dtype"),
+        pytest.param("rgba", True, torch.uint8, None, id="rgba-proxy-keep-alpha"),
+        pytest.param("rgba", True, torch.uint8, 3, id="rgba-proxy-drop-alpha"),
+        pytest.param("rgb", True, torch.uint8, None, id="rgb-spec-before-first-frame"),
+    ],
+)
+def test_isaaclab_camera_pixels(
+    isaaclab_camera_env_cls, data_type, proxy_output, pixels_dtype, pixels_channels
+):
+    values = [0.0, 0.5, 1.0] if data_type == "rgb" else [0.0, 0.5, 1.0, 0.25]
+    pixels = torch.tensor(values).reshape(1, 1, 1, -1)
+    pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
+
+    class ProxyArray:
+        # Deliberately not a Torch dtype; metadata must come from the Torch view.
+        dtype = object()
+        torch = pixels
+
+    frame = ProxyArray() if proxy_output else pixels
+    # Known RGB shape and dtype let the wrapper build its spec before any frame is available.
+    output = (
+        {} if data_type == "rgb" and pixels_dtype is not None else {data_type: frame}
+    )
+
     env = IsaacLabWrapper(
-        CameraEnv(),
+        isaaclab_camera_env_cls(output),
         device=torch.device("cpu"),
         from_tiled_camera=True,
         tiled_camera_data_type=data_type,
@@ -507,6 +513,31 @@ def test_isaaclab_camera_pixels(
             torch.testing.assert_close(
                 td["camera", "exposure"], torch.full((1, 2, 1), 0.25)
             )
+    finally:
+        env.close()
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+def test_isaaclab_rollout_preserves_camera_frames(isaaclab_camera_env_cls):
+    pixels = torch.ones(1, 1, 1, 3, dtype=torch.uint8)
+
+    class ReusingCameraEnv(isaaclab_camera_env_cls):
+        def step(self, action):
+            # Isaac Lab writes each frame into the same sensor buffer.
+            pixels.add_(1)
+            return super().step(action)
+
+    env = IsaacLabWrapper(
+        ReusingCameraEnv({"rgb": types.SimpleNamespace(torch=pixels)}),
+        device=torch.device("cpu"),
+        from_tiled_camera=True,
+    )
+    try:
+        rollout = env.rollout(2)
+        frames = torch.tensor([1, 2, 3], dtype=torch.uint8)
+        frames = frames.reshape(1, 3, 1, 1, 1).expand(1, 3, 1, 1, 3)
+        torch.testing.assert_close(rollout["pixels"], frames[:, :-1])
+        torch.testing.assert_close(rollout["next", "pixels"], frames[:, 1:])
     finally:
         env.close()
 
