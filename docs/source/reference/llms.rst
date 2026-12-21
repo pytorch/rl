@@ -305,7 +305,7 @@ See :doc:`services` for more details on the service registry system.
     ...     batch_size=[1],
     ... )
     >>> env = base_env.append_transform(PythonInterpreter())
-    >>> env.set_seed(0)
+    >>> _ = env.set_seed(0)
     >>> # Pass the reset data - the prompt - to the environment
     >>> reset_data = env.reset(TensorDict(
     ...     query="Let's write a Python function that returns the square of a number.",
@@ -340,7 +340,7 @@ See :doc:`services` for more details on the service registry system.
      '    return x * x\n'
      "print('testing the square function with input 2:', square(2))\n"
      '```<|im_end|>\n'
-     '<|im_start|>user\n'
+     '<|im_start|>tool\n'
      '<tool_response>\n'
      'Code block 1 executed successfully:\n'
      'testing the square function with input 2: 4\n'
