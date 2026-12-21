@@ -2847,6 +2847,29 @@ def test_openx_keeps_one_final_step(monkeypatch, tmp_path, mode):
         assert data["next", "reward"].squeeze(-1).tolist() == [0, 0, 1] * 2 + [0] * 3
 
 
+@pytest.mark.parametrize("mode", ["iterate", "sample"])
+def test_openx_streaming_slices_start_with_is_init(monkeypatch, mode):
+    episode = _openx_episode(list(range(10)))
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(load_dataset=lambda *args, **kwargs: [episode]),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    dataset = OpenXExperienceReplay(
+        "fake_id",
+        streaming=True,
+        shuffle=False,
+        slice_len=4,
+        batch_size=4 if mode == "sample" else None,
+    )
+    torch.manual_seed(0)
+    window = dataset.sample() if mode == "sample" else next(iter(dataset))
+    # the window starts mid-episode
+    assert window["observation", "state"][0, 0] > 0
+    assert window["is_init"].tolist() == [True, False, False, False]
+
+
 @pytest.mark.skipif(not _has_sklearn, reason="Scikit-learn not found")
 @pytest.mark.parametrize(
     "dataset",
