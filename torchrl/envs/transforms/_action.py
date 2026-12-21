@@ -1496,7 +1496,7 @@ class ActionScaling(Transform):
     ):
         if in_keys_inv is None:
             in_keys_inv = ["action"]
-        if not isinstance(in_keys_inv, (list, tuple)):
+        if isinstance(in_keys_inv, NestedKey):
             in_keys_inv = [in_keys_inv]
         if len(in_keys_inv) > 1:
             raise ValueError(
@@ -1939,14 +1939,14 @@ class FlattenAction(Transform):
     ):
         if in_keys_inv is None:
             in_keys_inv = ["action"]
-        if not isinstance(in_keys_inv, (list, tuple)):
+        if isinstance(in_keys_inv, NestedKey):
             in_keys_inv = [in_keys_inv]
         if out_keys_inv is None:
             out_keys_inv = copy(list(in_keys_inv))
         if in_keys is None:
             in_keys = copy(list(in_keys_inv))
         if out_keys is None:
-            out_keys = copy(list(in_keys))
+            out_keys = copy(in_keys)
         super().__init__(
             in_keys=in_keys,
             out_keys=out_keys,
