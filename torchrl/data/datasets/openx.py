@@ -808,6 +808,17 @@ def _slice_data(data: TensorDict, slice_len, pad_value):
     else:
         raise NotImplementedError(data)
     data = data[..., random_range]
+    # a slice can start mid-episode: mark its first step so recurrent state resets
+    is_init = data.get("is_init")
+    data.set(
+        "is_init",
+        torch.index_fill(
+            is_init,
+            dim=data.ndim - 1,
+            value=True,
+            index=torch.as_tensor(0, device=is_init.device),
+        ),
+    )
     truncated = data.get(("next", "truncated"))
     truncated = torch.index_fill(
         truncated,
