@@ -224,25 +224,21 @@ def split_trajectories(
 
     rollout_tensordict = rollout_tensordict.copy()
     traj_ids = rollout_tensordict.get(traj_ids_key, None)
+    flatten_lanes = traj_ids is None and rollout_tensordict.ndim > 2
     if traj_ids is None:
         if done_key is None:
             done_key = "done"
-        done_key = ("next", done_key)
-        done = rollout_tensordict.get(done_key)
-        idx = (slice(None),) * (rollout_tensordict.ndim - 1) + (slice(None, -1),)
-        done_sel = done[idx]
-        pads = [1, 0]
-        pads = [0, 0] * (done.ndim - rollout_tensordict.ndim) + pads
-        done_sel = torch.nn.functional.pad(done_sel, pads)
-        if done_sel.shape != done.shape:
-            raise RuntimeError(
-                f"done and done_sel have different shape {done.shape} - {done_sel.shape} "
-            )
-        traj_ids = done_sel.cumsum(rollout_tensordict.ndim - 1)
-        traj_ids = traj_ids.squeeze(-1)
-        if rollout_tensordict.ndim > 1:
-            for i in range(1, rollout_tensordict.shape[0]):
-                traj_ids[i] += traj_ids[i - 1].max() + 1
+        done = rollout_tensordict.get(("next", done_key)).reshape(
+            rollout_tensordict.shape
+        )
+        # Start a trajectory at every lane boundary and after each terminal step.
+        starts = torch.nn.functional.pad(done[..., :-1], (1, 0), value=1)
+        traj_ids = (
+            starts.flatten()
+            .cumsum(0, dtype=torch.long)
+            .sub_(1)
+            .view(rollout_tensordict.shape)
+        )
         rollout_tensordict.set(traj_ids_key, traj_ids)
 
     _, splits = torch.unique_consecutive(traj_ids.reshape(-1), return_counts=True)
@@ -259,6 +255,10 @@ def split_trajectories(
         )
         if rollout_tensordict.ndimension() == 1:
             rollout_tensordict = rollout_tensordict.unsqueeze(0)
+        elif flatten_lanes:
+            # Flatten can return a view. Keep the independent storage of the
+            # split-and-stack path for multidimensional rollouts.
+            rollout_tensordict = rollout_tensordict.flatten(0, -2).clone()
         return rollout_tensordict
 
     out_splits = rollout_tensordict.reshape(-1)
