@@ -1,25 +1,18 @@
-# Flaky Test Report - 2026-12-20
+# Flaky Test Report - 2026-12-21
 
 ## Summary
 
-- **Flaky tests**: 1
-- **Newly flaky** (last 7 days): 1
+- **Flaky tests**: 0
+- **Newly flaky** (last 7 days): 0
 - **Resolved**: 0
-- **Total tests analyzed**: 33286
+- **Total tests analyzed**: 33300
 - **CI runs analyzed**: 60
 
 ---
 
-## Flaky Tests
+## No Flaky Tests Detected! 🎉
 
-| Test | Failure Rate | Failures | Flaky Score | Last Failed |
-|------|--------------|----------|-------------|-------------|
-| `...st_fractions_change_during_prefetch_keeps_labels[sampler]` 🆕 | 6.2% (12/192) | 12 | 0.12 | 2026-12-18 |
-
-
-### Newly Flaky Tests
-
-- `test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[sampler]`
+All tests are passing consistently.
 
 ---
 
@@ -32,4 +25,4 @@
 
 ---
 
-*Generated at 2026-12-20T06:17:22.153855+00:00*
+*Generated at 2026-12-21T06:27:19.914434+00:00*

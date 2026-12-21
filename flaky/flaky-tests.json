@@ -1,39 +1,17 @@
 {
-  "generated_at": "2026-12-20T06:17:22.153855+00:00",
+  "generated_at": "2026-12-21T06:27:19.914434+00:00",
   "analysis_period": {
-    "start": "2026-12-17",
-    "end": "2026-12-19",
+    "start": "2026-12-19",
+    "end": "2026-12-21",
     "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 33286,
-    "flaky_count": 1,
-    "new_flaky_count": 1,
+    "total_tests": 33300,
+    "flaky_count": 0,
+    "new_flaky_count": 0,
     "resolved_count": 0
   },
-  "flaky_tests": [
-    {
-      "nodeid": "test/rb/test_ensemble.py::TestEnsemble::test_fractions_change_during_prefetch_keeps_labels[sampler]",
-      "executions": 192,
-      "failures": 12,
-      "failure_rate": 0.0625,
-      "flaky_score": 0.125,
-      "passed": 180,
-      "failed": 12,
-      "error": 0,
-      "reruns": 0,
-      "avg_duration": 0.004,
-      "recent_failures": [
-        "2026-12-18T02:40:35Z",
-        "2026-12-18T02:40:35Z",
-        "2026-12-18T02:40:35Z",
-        "2026-12-18T02:40:35Z",
-        "2026-12-18T02:40:35Z"
-      ],
-      "first_seen_flaky": "2026-12-17T23:32:04Z",
-      "is_new": true
-    }
-  ],
+  "flaky_tests": [],
   "thresholds": {
     "min_failure_rate": 0.05,
     "max_failure_rate": 0.95,
