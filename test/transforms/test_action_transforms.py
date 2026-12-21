@@ -960,7 +960,6 @@ class TestActionScaling(TransformBase):
         assert torch.allclose(base_env.last_action, torch.full((7,), -2.0))
 
     def test_nested_key_tuple_in_keys_inv(self):
-        # Bare NestedKey tuple, not a list of keys.
         t = ActionScaling(in_keys_inv=("agent", "action"))
         assert t.in_keys_inv == [("agent", "action")]
         assert t.out_keys_inv == [("agent", "action")]
@@ -3239,7 +3238,6 @@ class TestFlattenAction(TransformBase):
         check_env_specs(env)
 
     def test_nested_key_tuple_in_keys_inv(self):
-        # Bare NestedKey tuple, not a list of keys.
         t = FlattenAction(first_dim=-2, last_dim=-1, in_keys_inv=("agent", "action"))
         assert t.in_keys_inv == [("agent", "action")]
         assert t.out_keys_inv == [("agent", "action")]
