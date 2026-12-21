@@ -278,7 +278,7 @@ class TestRewardClipping(TransformBase):
     @pytest.mark.parametrize(
         "clamp_min,clamp_max,expected",
         [
-            (-0.1, None, [-0.1, -0.05, 0.05, 1.0]),
+            (0.0, None, [0.0, 0.0, 0.05, 1.0]),
             (None, 0.1, [-1.0, -0.05, 0.05, 0.1]),
         ],
     )
@@ -328,12 +328,22 @@ class TestRewardClipping(TransformBase):
         finally:
             env.close()
 
-    @pytest.mark.parametrize("arg,side", [("clamp_min", "low"), ("clamp_max", "high")])
-    def test_batched_vector_bound(self, arg, side):
+    @pytest.mark.parametrize(
+        "arg,side,expected",
+        [
+            ("clamp_min", "low", [[1.0, 3.0], [3.0, 2.0], [1.5, 2.0]]),
+            ("clamp_max", "high", [[-1.0, 2.0], [1.0, -1.0], [1.0, 1.5]]),
+        ],
+    )
+    def test_batched_vector_bound(self, arg, side, expected):
         transform = RewardClipping(**{arg: torch.tensor([1.0, 2.0])})
-        spec = transform.transform_reward_spec(Unbounded(shape=(4, 2)))
-        expected = torch.tensor([[1.0, 2.0]] * 4)
-        torch.testing.assert_close(getattr(spec.space, side), expected)
+        reward = torch.tensor([[-1.0, 3.0], [3.0, -1.0], [1.5, 1.5]])
+        out = transform(TensorDict(reward=reward, batch_size=[3]))["reward"]
+        torch.testing.assert_close(out, torch.tensor(expected))
+        spec = transform.transform_reward_spec(Unbounded(shape=reward.shape))
+        torch.testing.assert_close(
+            getattr(spec.space, side), torch.tensor([[1.0, 2.0]] * 3)
+        )
 
     def test_no_bound_raises(self):
         with pytest.raises(ValueError, match="At least one of"):
@@ -343,8 +353,8 @@ class TestRewardClipping(TransformBase):
         assert repr(RewardClipping(-0.1, 0.1)) == (
             "RewardClipping(clamp_min=-0.1, clamp_max=0.1, keys=['reward'])"
         )
-        assert repr(RewardClipping(clamp_max=1e-5)) == (
-            "RewardClipping(clamp_min=None, clamp_max=1e-05, keys=['reward'])"
+        assert repr(RewardClipping(clamp_max=1.23456e-5)) == (
+            "RewardClipping(clamp_min=None, clamp_max=1.235e-05, keys=['reward'])"
         )
         bounds = torch.tensor([1.0, 2.0])
         assert f"clamp_max={bounds!r}" in repr(RewardClipping(clamp_max=bounds))
