@@ -297,7 +297,7 @@ class TD3Trainer(Trainer):
                 iterate=True,
             )
             if not self.async_collection:
-                self.register_op("pre_epoch", rb_trainer.extend)
+                self.register_op("batch_process", rb_trainer.extend)
             self.register_op("process_optim_batch", rb_trainer.sample)
         # Note: the replay buffer priorities are updated as part of the optimization
         # stepper, as this step requires access to the critic loss.
