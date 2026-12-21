@@ -1,4 +1,4 @@
-# Pinned async trend v1 dependencies: CPython 3.10, Linux x86-64, CUDA 12.6.
+# Pinned async trend v2 dependencies: CPython 3.10, Linux x86-64, CUDA 12.6.
 # Use stable wheels so a cache eviction cannot depend on expired nightly wheels.
 # TensorDict source is pinned in benchmarks.yml; bump the trend version with this lock.
 antlr4-python3-runtime==4.9.3
