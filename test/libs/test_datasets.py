@@ -1020,7 +1020,7 @@ class TestGenDGRL:
 
         new_storage = dataset.preprocess(
             fn,
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=1000,
             num_frames=100,
             dest=tmpdir / "2",
@@ -1093,7 +1093,7 @@ class TestD4RL:
 
         new_storage = dataset.preprocess(
             fn,
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=1000,
             mp_start_method="fork",
             dest=tmpdir / "2",
@@ -1698,7 +1698,7 @@ class TestMinari:
 
         new_storage = dataset.preprocess(
             fn,
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=1000,
             mp_start_method="fork",
             num_frames=100,
@@ -1920,7 +1920,7 @@ class TestRoboset:
 
         new_storage = dataset.preprocess(
             func,
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=1000,
             mp_start_method="fork",
             dest=tmpdir,
@@ -1975,7 +1975,7 @@ class TestVD4RL:
         )
         new_storage = dataset.preprocess(
             func,
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=1000,
             mp_start_method="fork",
             dest=tmpdir,
@@ -2046,7 +2046,6 @@ class TestAtariDQN:
             slice_len=None,
             num_slices=8,
             batch_size=64,
-            # num_procs=max(0, os.cpu_count() - 4),
             num_procs=0,
         )
 
@@ -2063,7 +2062,7 @@ class TestAtariDQN:
 
         new_storage = dataset.preprocess(
             preproc,
-            num_workers=max(1, os.cpu_count() - 4),
+            num_workers=2,
             num_chunks=1000,
             # mp_start_method="fork",
             pbar=True,
@@ -2269,7 +2268,7 @@ class TestOpenX:
 
         new_storage = dataset.preprocess(
             CloudpickleWrapper(fn),
-            num_workers=max(1, os.cpu_count() - 2),
+            num_workers=2,
             num_chunks=500,
             # mp_start_method="fork",
             dest=tmpdir,
