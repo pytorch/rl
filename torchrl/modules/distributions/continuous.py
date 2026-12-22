@@ -407,7 +407,7 @@ class TanhNormal(FasterTransformedDistribution):
         # Support callable scale (e.g., torch.ones_like) for compile-friendliness
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
-        elif isinstance(scale, Number):
+        elif type(scale) in (int, float):
             scale = loc.new_full((), scale)
         elif not isinstance(scale, torch.Tensor):
             scale = torch.as_tensor(scale, device=loc.device, dtype=loc.dtype)
@@ -430,13 +430,13 @@ class TanhNormal(FasterTransformedDistribution):
 
         # Create scalar bounds directly on the device. Copying a host scalar
         # with as_tensor is not allowed during CUDA graph capture.
-        if isinstance(high, Number):
+        if type(high) in (int, float):
             high = torch.full((), high, device=loc.device)
         elif not isinstance(high, torch.Tensor):
             high = torch.as_tensor(high, device=loc.device)
         elif high.device != loc.device:
             high = high.to(loc.device, non_blocking=_non_blocking)
-        if isinstance(low, Number):
+        if type(low) in (int, float):
             low = torch.full((), low, device=loc.device)
         elif not isinstance(low, torch.Tensor):
             low = torch.as_tensor(low, device=loc.device)

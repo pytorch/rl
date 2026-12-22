@@ -156,6 +156,12 @@ def _map_all(*tensors_or_other, device):
 
 
 class TestTanhNormal:
+    def test_numpy_scalar_bounds_preserve_dtype(self):
+        import numpy as np
+
+        dist = TanhNormal(torch.zeros(3), 0.5, low=np.float64(-2), high=np.float64(3))
+        assert dist.low.dtype == dist.high.dtype == torch.float64
+
     @pytest.mark.gpu
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
     @pytest.mark.parametrize("bounds", [{}, {"low": -2.0, "high": 3.0}])
