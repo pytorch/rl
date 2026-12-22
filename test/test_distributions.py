@@ -384,6 +384,25 @@ class TestTanhNormal:
         assert mode.shape == loc.shape
         assert (mode.std(0).max() < 0.1).all(), mode.std(0)
 
+    @pytest.mark.parametrize("low, high", [(-1.0, 1.0), (-2.0, 3.0), (5.0, 10.0)])
+    def test_tanhnormal_tanh_loc_bounds(self, low, high):
+        # tanh_loc squashes the pre-tanh location; the bounds must not shift it
+        upscale = 5.0
+        loc = torch.tensor([-8.0, -0.5, 0.0, 0.5, 8.0], dtype=torch.double)
+        scale = torch.full_like(loc, 0.1)
+        dist = TanhNormal(
+            loc, scale, upscale=upscale, low=low, high=high, tanh_loc=True
+        )
+        expected = torch.tensor(
+            [
+                low
+                + (high - low) * (1 + math.tanh(upscale * math.tanh(x / upscale))) / 2
+                for x in loc.tolist()
+            ],
+            dtype=torch.double,
+        )
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+
     @pytest.mark.parametrize("event_dims", [0, 1, 2])
     def test_tanhnormal_event_dims(self, event_dims):
         scale = 1
