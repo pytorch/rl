@@ -156,6 +156,33 @@ def _map_all(*tensors_or_other, device):
 
 
 class TestTanhNormal:
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    @pytest.mark.parametrize("bounds", [{}, {"low": -2.0, "high": 3.0}])
+    def test_cuda_graph_scalar_parameters(self, bounds):
+        loc = torch.zeros(8, 3, device="cuda")
+
+        scale = 0.5 if bounds else torch.ones_like(loc)
+
+        def sample():
+            return TanhNormal(loc, scale, **bounds).rsample_and_log_prob()
+
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            sample()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            actual = sample()
+        for seed in (1, 2):
+            loc.fill_(0.2 * seed)
+            torch.manual_seed(seed)
+            expected = sample()
+            torch.manual_seed(seed)
+            graph.replay()
+            torch.testing.assert_close(actual, expected)
+
     @pytest.mark.parametrize(
         "low", [-torch.ones(3), -1, 3 * torch.tensor([-1.0, -2.0, -0.5]), -0.1]
     )
