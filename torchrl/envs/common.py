@@ -3838,7 +3838,7 @@ class EnvBase(nn.Module, metaclass=_EnvPostInit):
             truncated_key = _replace_last(key, "truncated")
             self.full_done_spec[truncated_key] = self.full_done_spec[key].clone()
         if i == 0:
-            raise KeyError(f"Couldn't find done keys. done_spec={self.full_done_specs}")
+            raise KeyError(f"Couldn't find done keys. done_spec={self.full_done_spec}")
 
         return self
 

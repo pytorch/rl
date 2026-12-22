@@ -1536,7 +1536,7 @@ class KLComputation(Transform):
 
         if gen_log_probs is None or ref_log_probs is None:
             raise ValueError(
-                f"Log-probs not found. Expected keys: {self.gen_log_probs_key}, {self.ref_log_probs_key}"
+                f"Log-probs not found. Expected keys: {self.gen_log_probs_full_key}, {self.ref_log_probs_full_key}"
             )
 
         # Debug: Check lengths and shapes

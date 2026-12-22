@@ -1736,5 +1736,30 @@ class TestQMixer(LossModuleTestBase):
         )
 
 
+def test_distributional_dqn_batch_dims_error():
+    actor = DistributionalQValueActor(
+        TensorDictModule(
+            nn.Unflatten(-1, (5, 4)), in_keys=["observation"], out_keys=["action_value"]
+        ),
+        spec=OneHot(4),
+        support=torch.arange(5.0),
+        action_space="one-hot",
+    )
+    loss_fn = DistributionalDQNLoss(actor, gamma=0.9, delay_value=False)
+    with pytest.raises(RuntimeError, match="DistributionalDQNLoss expects a 1-dim"):
+        loss_fn(TensorDict(observation=torch.zeros(2, 3, 20), batch_size=[2, 3]))
+
+
+def test_qmixer_missing_action_space_error():
+    value = TensorDictModule(
+        nn.Linear(3, 4), in_keys=["observation"], out_keys=["action_value"]
+    )
+    mixer = TensorDictModule(
+        nn.Linear(1, 1), in_keys=["chosen_action_value"], out_keys=["global_value"]
+    )
+    with pytest.raises(ValueError, match="action space could not be retrieved"):
+        QMixerLoss(value, mixer)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
