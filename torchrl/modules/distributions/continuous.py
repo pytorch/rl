@@ -404,15 +404,9 @@ class TanhNormal(FasterTransformedDistribution):
         if not isinstance(loc, torch.Tensor):
             loc = torch.as_tensor(loc, dtype=torch.get_default_dtype())
         _non_blocking = loc.device.type == "cuda"
-        # Support callable scale (e.g., torch.ones_like) for compile-friendliness
+        # Evaluate scale on the original location before update applies tanh_loc.
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
-        elif type(scale) in (int, float):
-            scale = loc.new_full((), scale)
-        elif not isinstance(scale, torch.Tensor):
-            scale = torch.as_tensor(scale, device=loc.device, dtype=loc.dtype)
-        elif scale.device != loc.device:
-            scale = scale.to(loc.device, non_blocking=_non_blocking)
         if event_dims is None:
             event_dims = min(1, loc.ndim)
 
@@ -559,7 +553,11 @@ class TanhNormal(FasterTransformedDistribution):
         self._warn_minmax()
         return self.high
 
-    def update(self, loc: torch.Tensor, scale: torch.Tensor) -> None:
+    def update(
+        self,
+        loc: torch.Tensor,
+        scale: torch.Tensor | float | Callable[[torch.Tensor], torch.Tensor],
+    ) -> None:
         if self.tanh_loc:
             loc = (loc / self.upscale).tanh() * self.upscale
             # loc must be rescaled if tanh_loc
@@ -568,6 +566,8 @@ class TanhNormal(FasterTransformedDistribution):
         # Support callable scale (e.g., torch.ones_like) for compile-friendliness
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
+        elif type(scale) in (int, float):
+            scale = loc.new_full((), scale)
         elif not isinstance(scale, torch.Tensor):
             scale = torch.as_tensor(scale, device=loc.device, dtype=loc.dtype)
         elif scale.device != loc.device:

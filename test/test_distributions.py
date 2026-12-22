@@ -11,6 +11,7 @@ import sys
 import warnings
 from functools import partial
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -157,21 +158,22 @@ def _map_all(*tensors_or_other, device):
 
 class TestTanhNormal:
     def test_numpy_scalar_bounds_preserve_dtype(self):
-        import numpy as np
-
         dist = TanhNormal(torch.zeros(3), 0.5, low=np.float64(-2), high=np.float64(3))
         assert dist.low.dtype == dist.high.dtype == torch.float64
 
     @pytest.mark.gpu
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-    @pytest.mark.parametrize("bounds", [{}, {"low": -2.0, "high": 3.0}])
-    def test_cuda_graph_scalar_parameters(self, bounds):
+    @pytest.mark.parametrize("update", [False, True])
+    def test_cuda_graph_scalar_parameters(self, update):
         loc = torch.zeros(8, 3, device="cuda")
 
-        scale = 0.5 if bounds else torch.ones_like(loc)
-
         def sample():
-            return TanhNormal(loc, scale, **bounds).rsample_and_log_prob()
+            if update:
+                dist = TanhNormal(loc, 0.5, low=-2.0, high=3.0)
+                dist.update(loc, 0.75)
+            else:
+                dist = TanhNormal(loc, torch.ones_like(loc))
+            return dist.rsample_and_log_prob()
 
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
