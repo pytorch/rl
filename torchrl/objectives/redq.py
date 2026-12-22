@@ -20,6 +20,7 @@ from torchrl.data.tensor_specs import Composite
 from torchrl.envs.utils import ExplorationType, set_exploration_type, step_mdp
 from torchrl.modules.distributions.utils import rsample_and_log_prob
 from torchrl.objectives.common import LossModule
+from torchrl.objectives.sac import _delezify
 from torchrl.objectives.utils import (
     _cache_values,
     _GAMMA_LMBDA_DEPREC_ERROR,
@@ -441,6 +442,10 @@ class REDQLoss(LossModule):
             )
             return self.target_entropy_buffer
         return target_entropy
+
+    # The entropy buffer is created on first use: make sure it is there on save and load.
+    state_dict = _delezify(LossModule.state_dict)
+    load_state_dict = _delezify(LossModule.load_state_dict)
 
     def _forward_value_estimator_keys(self, **kwargs) -> None:
         if self._value_estimator is not None:
