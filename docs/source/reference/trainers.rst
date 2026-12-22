@@ -85,12 +85,21 @@ Capture warms up on the first minibatch, restores registered buffers and global
 random number generators, then performs one real update. Keep minibatch keys,
 shapes, dtypes and device fixed. Use detached CUDA tensors, drop incomplete
 minibatches and avoid losses that write priorities back into their input.
-The optimizer, scheduler and trainer hooks remain outside the graph. Python
-side effects inside the loss do not run during replay. The gradient norm
-metric stays on the gradient device. Update scheduled coefficient buffers in
-place and keep parameter and gradient storage stable. Loading a checkpoint
-invalidates capture. Losses that write priorities into their input, such as
+The stepper handles backward and clipping, bypassing the trainer's
+``process_loss`` and optimizer hooks. The trainer runs ``post_loss`` after the
+stepper returns and then runs ``post_optim``. The optimizer and scheduler run
+outside the graph. Losses that write priorities into their input, such as
 SAC, require a stepper that handles those writes explicitly.
+
+Keep module training modes and other Python settings fixed during replay.
+Python side effects inside the loss do not run again. Update scheduled
+coefficient buffers in place and keep parameter and gradient storage stable.
+Loading the trainer checkpoint invalidates capture. For a standalone loop,
+rebuild the stepper if a restore replaces captured tensors.
+
+Eager trainer updates use the default device and floating dtype for
+``grad_norm``. Compiled, captured and standalone updates keep the metric on
+the gradient device. Use ``metrics["grad_norm"].cpu()`` for CPU logging.
 
 For a custom loop, build the forward and backward operation once. Each call
 clears gradients and returns detached metrics. The caller controls the

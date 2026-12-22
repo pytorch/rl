@@ -363,9 +363,13 @@ class DefaultOptimizationStepper(OptimizationStepper):
         warmup_steps (int, optional): Number of calls to prepare CUDA capture
             without updating parameters. Defaults to ``5``.
 
-    Keep the module, optimizer, gradients and clipping settings stable during
-    replay. Avoid concurrent CUDA work during the initial capture. Loading a
-    checkpoint rebuilds the graph on the next step.
+    Keep training modes, parameter and gradient storage, and clipping settings
+    stable during replay. Avoid concurrent CUDA work during initial capture.
+    Loading the stepper's state rebuilds the graph on the next step.
+
+    Eager trainer updates keep the default device and floating dtype for
+    ``grad_norm``. Compiled, captured and standalone updates return the norm
+    on the gradient device without converting it to a Python scalar.
 
     Use :meth:`make_forward_backward` to control the optimizer from a custom loop.
     See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
@@ -489,6 +493,11 @@ class DefaultOptimizationStepper(OptimizationStepper):
             sub_batch,
             trainer=trainer,
         )
+        if not self.cudagraph and self.compile_kwargs is None:
+            # Preserve the original eager Trainer metric for logging callbacks.
+            metrics["grad_norm"] = metrics["grad_norm"].to(
+                device=torch.get_default_device(), dtype=torch.get_default_dtype()
+            )
         trainer.optimizer.step()
         if self.cudagraph:
             trainer.optimizer.zero_grad(set_to_none=False)
@@ -572,18 +581,18 @@ class DefaultOptimizationStepper(OptimizationStepper):
             )
         signature = (clip_grad_norm, clip_norm)
         if self.cudagraph:
-            signature = (*self._batch_signature(sub_batch), *signature)
+            if not isinstance(loss_module, nn.Module):
+                raise TypeError("CUDA graph warmup requires an nn.Module loss.")
+            modes = tuple(module.training for module in loss_module.modules())
+            signature = (*self._batch_signature(sub_batch), *signature, modes)
         elif signature != self._graph_signature:
             # Rebind the compiled callable when its clipping options change.
             self._reset_execution()
         if self._train_step is None:
-            if self.cudagraph:
-                if not isinstance(loss_module, nn.Module):
-                    raise TypeError("CUDA graph warmup requires an nn.Module loss.")
-                if any(p.device != signature[0] for p in params):
-                    raise ValueError(
-                        "Optimizer parameters must be on the input CUDA device."
-                    )
+            if self.cudagraph and any(p.device != signature[0] for p in params):
+                raise ValueError(
+                    "Optimizer parameters must be on the input CUDA device."
+                )
             self._train_step = _prepare_optimization_step(
                 partial(
                     self._forward_backward,
@@ -619,7 +628,7 @@ class DefaultOptimizationStepper(OptimizationStepper):
                 )
             if signature != self._graph_signature:
                 raise ValueError(
-                    "CUDA graph input keys, shapes, dtypes, device and clipping settings must stay fixed."
+                    "CUDA graph input keys, shapes, dtypes, device, clipping settings and module training modes must stay fixed."
                 )
             if self.cudagraph:
                 if self._storage_signature(loss_module) != self._module_storage:

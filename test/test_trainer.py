@@ -2607,7 +2607,12 @@ class TestDefaultOptimizationStepper:
             expected = eager.optimization_stepper.step(eager, data)
             torch.manual_seed(10 + index)
             actual = fast.optimization_stepper.step(fast, data)
+            assert expected["grad_norm"].device.type == "cpu"
+            assert expected["grad_norm"].dtype == torch.get_default_dtype()
+            assert actual["grad_norm"].device == data["agent", "x"].device
             for key, value in expected.items():
+                if key == "grad_norm":
+                    value = value.to(actual[key].device)
                 torch.testing.assert_close(actual[key], value)
                 assert not actual[key].requires_grad
             torch.testing.assert_close(
@@ -2622,6 +2627,13 @@ class TestDefaultOptimizationStepper:
         for key in saved.keys():
             torch.testing.assert_close(first[key], saved[key])
         return fast
+
+    def test_eager_grad_norm_uses_default_dtype(self):
+        trainer = self._trainer("cpu")
+        trainer.loss_module.double()
+        data = TensorDict({("agent", "x"): torch.ones(4, 2, dtype=torch.double)}, [4])
+        metrics = trainer.optimization_stepper.step(trainer, data)
+        assert metrics["grad_norm"].dtype == torch.get_default_dtype()
 
     def test_compiled_ppo_stepper(self):
         trainer = self._check_updates("cpu", compile={"backend": "eager"})
@@ -2709,6 +2721,10 @@ class TestDefaultOptimizationStepper:
                 optimizer.state_dict(), trainer.optimizer.state_dict()
             )
         if options.get("cudagraph"):
+            module.actor_network.eval()
+            with pytest.raises(ValueError, match="training modes"):
+                compute(batch)
+            module.actor_network.train()
             module.count = module.count.clone()
             with pytest.raises(RuntimeError, match="parameters or buffers changed"):
                 compute(batch)
