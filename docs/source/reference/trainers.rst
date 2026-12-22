@@ -53,6 +53,67 @@ Documentation Sections
    trainers_loggers
    trainers_hooks
 
+Single-optimizer updates
+------------------------
+
+Pass a :class:`~torchrl.trainers.DefaultOptimizationStepper` to a trainer to
+compile its loss and gradient computation or replay a fixed CUDA graph. For
+example, with a PPO loss and an optimizer built over its parameters:
+
+.. code-block:: python
+
+    from torchrl.trainers import DefaultOptimizationStepper
+    from torchrl.trainers.algorithms import PPOTrainer
+
+    trainer = PPOTrainer(
+        collector=collector,
+        total_frames=1_000_000,
+        frame_skip=1,
+        optim_steps_per_batch=1,
+        loss_module=loss,
+        optimizer=optimizer,
+        optimization_stepper=DefaultOptimizationStepper(cudagraph=True),
+        clip_norm=1.0,
+    )
+
+For compilation alone, use ``DefaultOptimizationStepper(compile=True)``.
+A dictionary such as ``compile={"backend": "inductor"}`` supplies compiler
+options. Avoid compiler modes that also capture CUDA graphs when using
+``cudagraph=True``.
+
+Capture warms up on the first minibatch, restores registered buffers and global
+random number generators, then performs one real update. Keep minibatch keys,
+shapes, dtypes and device fixed. Use detached CUDA tensors, drop incomplete
+minibatches and avoid losses that write priorities back into their input.
+The optimizer, scheduler and trainer hooks remain outside the graph. Python
+side effects inside the loss do not run during replay. The gradient norm
+metric stays on the gradient device. Update scheduled coefficient buffers in
+place and keep parameter and gradient storage stable. Loading a checkpoint
+invalidates capture. Losses that write priorities into their input, such as
+SAC, require a stepper that handles those writes explicitly.
+
+For a custom loop, build the forward and backward operation once. Each call
+clears gradients and returns detached metrics. The caller controls the
+optimizer and can adjust its learning rate before applying the update.
+
+.. code-block:: python
+
+    stepper = DefaultOptimizationStepper(cudagraph=True)
+    compute = stepper.make_forward_backward(loss, optimizer, clip_norm=1.0)
+    for minibatch in minibatches:
+        metrics = compute(minibatch)
+        optimizer.step()
+
+Only enable capture with a graph-safe loss. A Python branch on a CUDA
+tensor, for example, cannot run during CUDA graph capture.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.DefaultOptimizationStepper
+   ~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig
+
 DreamerV3 optimization
 ----------------------
 

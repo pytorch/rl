@@ -2557,6 +2557,175 @@ class TestPostOptimCompleteLog:
 
 
 class TestDefaultOptimizationStepper:
+    @staticmethod
+    def _trainer(device, **options):
+        class Loss(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.actor_network = nn.Linear(2, 1, device=device)
+                self.register_buffer("count", torch.zeros((), device=device))
+
+            def forward(self, td):
+                self.count.add_(1)
+                pred = self.actor_network(td["agent", "x"])
+                return TensorDict(
+                    {
+                        "loss_actor": pred.square().mean(),
+                        "loss_aux": pred.mean(),
+                        "count": self.count.clone(),
+                        "random": torch.rand((), device=device),
+                    },
+                    [],
+                )
+
+        loss = Loss()
+        optimizer = torch.optim.Adam(loss.parameters(), lr=0.01)
+        return PPOTrainer(
+            collector=MockingCollector(),
+            total_frames=12,
+            frame_skip=1,
+            optim_steps_per_batch=1,
+            loss_module=loss,
+            optimizer=optimizer,
+            optimization_stepper=DefaultOptimizationStepper(["loss_actor"], **options),
+            add_gae=False,
+            clip_norm=0.1,
+            enable_logging=False,
+        )
+
+    def _check_updates(self, device, **options):
+        eager = self._trainer(device)
+        fast = self._trainer(device, **options)
+        fast.loss_module.load_state_dict(eager.loss_module.state_dict())
+        for index in range(4):
+            if index == 2:
+                checkpoint = deepcopy(fast.state_dict())
+                fast.optimizer.zero_grad(set_to_none=True)
+                fast.load_state_dict(checkpoint)
+            data = TensorDict({("agent", "x"): torch.randn(4, 2, device=device)}, [4])
+            torch.manual_seed(10 + index)
+            expected = eager.optimization_stepper.step(eager, data)
+            torch.manual_seed(10 + index)
+            actual = fast.optimization_stepper.step(fast, data)
+            for key, value in expected.items():
+                torch.testing.assert_close(actual[key], value)
+                assert not actual[key].requires_grad
+            torch.testing.assert_close(
+                fast.loss_module.state_dict(), eager.loss_module.state_dict()
+            )
+            torch.testing.assert_close(
+                fast.optimizer.state_dict(), eager.optimizer.state_dict()
+            )
+            if index == 0:
+                first = actual
+                saved = actual.clone()
+        for key in saved.keys():
+            torch.testing.assert_close(first[key], saved[key])
+        return fast
+
+    def test_compiled_ppo_stepper(self):
+        trainer = self._check_updates("cpu", compile={"backend": "eager"})
+        scheduler = torch.optim.lr_scheduler.StepLR(
+            trainer.optimizer, step_size=1, gamma=0.5
+        )
+        LRSchedulerHook(scheduler, interval="optim").register(trainer)
+        trainer.optim_steps(
+            TensorDict({("agent", "x"): torch.randn(4, 2)}, [4]),
+            optim_steps_per_batch=1,
+            num_epochs=1,
+        )
+        assert trainer.optimizer.param_groups[0]["lr"] == pytest.approx(0.005)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    @pytest.mark.parametrize("compile", [False, {"backend": "eager"}])
+    def test_cudagraph_updates(self, compile):
+        trainer = self._check_updates(
+            "cuda", cudagraph=True, compile=compile, warmup_steps=2
+        )
+        changed = TensorDict({("agent", "x"): torch.randn(3, 2, device="cuda")}, [3])
+        with pytest.raises(ValueError, match="must stay fixed"):
+            trainer.optimization_stepper.step(trainer, changed)
+
+        if compile:
+            grad = next(trainer.loss_module.parameters()).grad
+            grad.set_(torch.zeros_like(grad))
+        else:
+            trainer.optimizer.zero_grad(set_to_none=True)
+        with pytest.raises(RuntimeError, match="gradient buffers changed"):
+            trainer.optimization_stepper.step(
+                trainer,
+                TensorDict({("agent", "x"): torch.randn(4, 2, device="cuda")}, [4]),
+            )
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_capture_rejects_batch_writeback(self):
+        trainer = self._trainer("cuda", cudagraph=True)
+        data = TensorDict({("agent", "x"): torch.randn(4, 2, device="cuda")}, [4])
+
+        def write_priority(module, args, output):
+            args[0].set("td_error", args[0]["agent", "x"].sum(-1))
+
+        trainer.loss_module.register_forward_hook(write_priority)
+        rng = torch.cuda.get_rng_state()
+        with pytest.raises(RuntimeError, match="must not modify"):
+            trainer.optimization_stepper.step(trainer, data)
+        assert "td_error" not in data.keys()
+        assert not trainer.optimizer.state
+        assert trainer.loss_module.count.item() == 0
+        assert torch.equal(torch.cuda.get_rng_state(), rng)
+
+    def test_standalone_update(self):
+        self._check_standalone("cpu", compile={"backend": "eager"})
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_standalone_capture(self):
+        self._check_standalone("cuda", cudagraph=True)
+
+    def _check_standalone(self, device, **options):
+        trainer = self._trainer(device)
+        module = deepcopy(trainer.loss_module)
+        optimizer = torch.optim.Adam(module.parameters(), lr=0.01)
+        stepper = DefaultOptimizationStepper(["loss_actor"], **options)
+        compute = stepper.make_forward_backward(module, optimizer, clip_norm=0.1)
+        batch = TensorDict({("agent", "x"): torch.ones(8, 2, device=device)}, [8])
+        for lr in (0.1, 0.01):
+            metrics = compute(batch)
+            assert not metrics["loss_actor"].requires_grad
+            torch.testing.assert_close(
+                optimizer.state_dict(), trainer.optimizer.state_dict()
+            )
+            trainer.optimizer.param_groups[0]["lr"] = optimizer.param_groups[0][
+                "lr"
+            ] = lr
+            optimizer.step()
+            trainer.optimization_stepper.step(trainer, batch)
+            torch.testing.assert_close(
+                module.state_dict(), trainer.loss_module.state_dict()
+            )
+            torch.testing.assert_close(
+                optimizer.state_dict(), trainer.optimizer.state_dict()
+            )
+        if options.get("cudagraph"):
+            module.count = module.count.clone()
+            with pytest.raises(RuntimeError, match="parameters or buffers changed"):
+                compute(batch)
+
+    def test_capture_requirements(self):
+        with pytest.raises(ValueError, match="warmup_steps"):
+            DefaultOptimizationStepper(warmup_steps=0)
+        with pytest.raises(ValueError, match="compiler CUDA graphs"):
+            DefaultOptimizationStepper(
+                cudagraph=True, compile={"mode": "reduce-overhead"}
+            )
+        trainer = self._trainer("cpu", cudagraph=True)
+        with pytest.raises(ValueError, match="detached CUDA tensors"):
+            trainer.optimization_stepper.step(
+                trainer, TensorDict({"x": torch.ones(2)}, [2])
+            )
+
     def test_returns_detached_metrics(self):
         model = nn.Linear(1, 1, bias=False)
 
