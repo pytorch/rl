@@ -30,6 +30,7 @@ from torch import distributions as d
 
 from torchrl._utils import _standardize
 from torchrl.modules.distributions.utils import (
+    _entropy_with_fallback,
     _warn_mc_entropy,
     _warn_mc_kl,
     composite_entropy,
@@ -225,6 +226,9 @@ class PPOLoss(LossModule):
             The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
             and preventing large updates. However, it will have no impact if the value estimate was done by the current
             version of the value estimator. Defaults to ``None``.
+            CUDA graph replay requires old values for a scheduled threshold,
+            including at zero, when the clipping fraction is zero.
+            Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -755,26 +759,7 @@ class PPOLoss(LossModule):
                         log_prob = log_prob.select(*self.tensor_keys.sample_log_prob)
                 entropy = -log_prob.mean(0)
         else:
-            analytic_entropy = has_analytic_entropy(dist)
-            if analytic_entropy:
-                entropy = dist.entropy()
-            compiling = is_dynamo_compiling()
-            needs_mc = not analytic_entropy or compiling
-            if analytic_entropy and not compiling and not entropy.isfinite().all():
-                needs_mc = True
-            if needs_mc:
-                if not compiling:
-                    _warn_mc_entropy(dist)
-                _, log_prob = sample_and_log_prob(
-                    dist,
-                    (self.samples_mc_entropy,),
-                    reparameterize=dist.has_rsample,
-                )
-                sampled_entropy = -log_prob.mean(0)
-                if analytic_entropy and compiling:
-                    entropy = torch.where(entropy.isfinite(), entropy, sampled_entropy)
-                else:
-                    entropy = sampled_entropy
+            entropy = _entropy_with_fallback(dist, self.samples_mc_entropy)
         if is_composite:
             if is_tensor_collection(entropy) and entropy.batch_size != adv_shape:
                 entropy.batch_size = adv_shape
@@ -957,9 +942,27 @@ class PPOLoss(LossModule):
             )
 
         old_state_value = None
-        if self.clip_value:
-            old_state_value = tensordict.get(self.tensor_keys.value)
+        clip_value = self.clip_value
+        use_clip = None
+        if clip_value is not None:
+            # Captured schedules can cross zero. Keep the output keys fixed
+            # and never read a CUDA threshold into Python during capture.
+            old_state_value = tensordict.get(self.tensor_keys.value, None)
+            if is_dynamo_compiling():
+                # Preserve the disabled eager path for batches without old values.
+                if old_state_value is not None:
+                    use_clip = clip_value != 0
+            elif clip_value.is_cuda and torch.cuda.is_current_stream_capturing():
+                use_clip = clip_value != 0
+            if use_clip is None and not clip_value:
+                clip_value = old_state_value = None
+        if clip_value is not None:
             if old_state_value is None:
+                if use_clip is not None:
+                    raise KeyError(
+                        f"Scheduled clipping requires {self.tensor_keys.value} "
+                        "even at zero. Set clip_value=None to disable clipping."
+                    )
                 raise KeyError(
                     f"clip_value is set to {self.clip_value}, but "
                     f"the key {self.tensor_keys.value} was not found in the input tensordict. "
@@ -997,15 +1000,24 @@ class PPOLoss(LossModule):
         )
 
         clip_fraction = None
-        if self.clip_value:
+        if clip_value is not None:
+            unclipped = loss_value
+            if use_clip is not None:
+                # Ignore stale (possibly nonfinite) values in the inactive branch.
+                old_state_value = torch.where(
+                    use_clip, old_state_value, state_value.detach()
+                )
             loss_value, clip_fraction = _clip_value_loss(
                 old_state_value,
                 state_value,
-                self.clip_value,
+                clip_value,
                 target_return,
                 loss_value,
                 self.loss_critic_type,
             )
+            if use_clip is not None:
+                loss_value = torch.where(use_clip, loss_value, unclipped)
+                clip_fraction = torch.where(use_clip, clip_fraction, 0.0)
 
         explained_variance = None
         if self.log_explained_variance:
@@ -1347,6 +1359,9 @@ class ClipPPOLoss(PPOLoss):
             ``clip_epsilon`` parameter will be used as the clipping threshold (this is only compatible with a
             scalar ``clip_epsilon``; with an asymmetric ``(low, high)`` tuple, pass an explicit float threshold
             instead). If not provided or ``False``, no clipping will be performed. Defaults to ``False``.
+            CUDA graph replay requires old values for a scheduled threshold,
+            including at zero, when the clipping fraction is zero.
+            Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy*: the clipping acts on
             ``pi_theta / pi_prox`` while the surrogate is re-weighted by ``pi_prox / pi_behav``, where
@@ -1769,6 +1784,9 @@ class KLPENPPOLoss(PPOLoss):
             The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
             and preventing large updates. However, it will have no impact if the value estimate was done by the current
             version of the value estimator. Defaults to ``None``.
+            CUDA graph replay requires old values for a scheduled threshold,
+            including at zero, when the clipping fraction is zero.
+            Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the

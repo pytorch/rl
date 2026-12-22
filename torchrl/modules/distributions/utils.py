@@ -257,6 +257,44 @@ def _warn_mc_kl(p: d.Distribution, q: d.Distribution) -> None:
     )
 
 
+def _entropy_with_fallback(
+    dist: d.Distribution, samples_mc: int, *, require_rsample: bool = False
+) -> torch.Tensor:
+    """Use analytic entropy when available, with a sampling fallback."""
+    analytic = has_analytic_entropy(dist)
+    compiling = is_dynamo_compiling()
+    if analytic:
+        entropy = dist.entropy()
+        # A valid Normal has finite entropy. Sampling an unused fallback
+        # advances the generator shared with the next policy action. Check
+        # the exact implementation so overrides still get the fallback.
+        if type(dist) is d.Normal or (
+            isinstance(dist, Independent)
+            and type(dist).entropy is Independent.entropy
+            and type(dist.base_dist) is d.Normal
+        ):
+            return entropy
+        compiling = compiling or (
+            entropy.is_cuda and torch.cuda.is_current_stream_capturing()
+        )
+        if not compiling and entropy.isfinite().all():
+            return entropy
+    elif require_rsample and not dist.has_rsample:
+        raise NotImplementedError(
+            f"Entropy is not implemented for {type(dist)} and "
+            "the component does not support reparameterized sampling."
+        )
+    if not compiling:
+        _warn_mc_entropy(dist)
+    _, log_prob = sample_and_log_prob(
+        dist, (samples_mc,), reparameterize=dist.has_rsample
+    )
+    sampled = -log_prob.mean(0)
+    if analytic and compiling:
+        return torch.where(entropy.isfinite(), entropy, sampled)
+    return sampled
+
+
 def composite_entropy(
     distribution: CompositeDistribution,
     samples_mc: int = 1,
@@ -278,34 +316,7 @@ def composite_entropy(
     """
     entropies = {}
     for name, component in distribution.dists.items():
-        analytic_entropy = has_analytic_entropy(component)
-        if analytic_entropy:
-            entropy = component.entropy()
-        compiling = is_dynamo_compiling()
-        needs_mc = not analytic_entropy or compiling
-        if analytic_entropy and not compiling and not entropy.isfinite().all():
-            needs_mc = True
-        if needs_mc:
-            if not analytic_entropy and not component.has_rsample:
-                raise NotImplementedError(
-                    f"Entropy is not implemented for {type(component)} and "
-                    "the component does not support reparameterized sampling."
-                )
-            if not compiling:
-                _warn_mc_entropy(component)
-            if analytic_entropy:
-                _, log_prob = sample_and_log_prob(
-                    component,
-                    (samples_mc,),
-                    reparameterize=component.has_rsample,
-                )
-            else:
-                _, log_prob = rsample_and_log_prob(component, (samples_mc,))
-            sampled_entropy = -log_prob.mean(0)
-            if analytic_entropy and compiling:
-                entropy = torch.where(entropy.isfinite(), entropy, sampled_entropy)
-            else:
-                entropy = sampled_entropy
+        entropy = _entropy_with_fallback(component, samples_mc, require_rsample=True)
         if isinstance(name, str):
             entropy_name = name + "_entropy"
         else:

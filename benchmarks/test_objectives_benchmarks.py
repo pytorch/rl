@@ -1081,11 +1081,20 @@ def test_a2c_speed(
 
 
 @pytest.mark.parametrize("backward", [None, "backward"])
-@pytest.mark.parametrize("compile", [False, True, "reduce-overhead"])
+@pytest.mark.parametrize(
+    "compile,distribution_class",
+    [
+        (False, TanhNormal),
+        (True, TanhNormal),
+        ("reduce-overhead", TanhNormal),
+        (False, IndependentNormal),
+    ],
+)
 def test_ppo_speed(
     benchmark,
     backward,
     compile,
+    distribution_class,
     n_obs=8,
     n_act=4,
     n_hidden=64,
@@ -1148,8 +1157,10 @@ def test_ppo_speed(
         ProbMod(
             in_keys=["loc", "scale"],
             out_keys=["action"],
-            distribution_class=TanhNormal,
-            distribution_kwargs={"safe_tanh": False},
+            distribution_class=distribution_class,
+            distribution_kwargs={"safe_tanh": False}
+            if distribution_class is TanhNormal
+            else {},
         ),
     )
     critic = Seq(common, Mod(value_net, in_keys=["hidden"], out_keys=["state_value"]))
