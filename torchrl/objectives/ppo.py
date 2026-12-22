@@ -159,6 +159,9 @@ class PPOLoss(LossModule):
     Keyword Args:
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -226,9 +229,12 @@ class PPOLoss(LossModule):
             The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
             and preventing large updates. However, it will have no impact if the value estimate was done by the current
             version of the value estimator. Defaults to ``None``.
+            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
+            Compiled and captured calls fix this output at construction. A nonzero
+            initial threshold keeps the metric, reporting zero when disabled.
+            Starting at zero omits the metric even if clipping is enabled later.
             CUDA graph replay requires old values for a scheduled threshold,
-            including at zero, when the clipping fraction is zero.
-            Use ``None`` to disable clipping permanently.
+            including at zero. Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -655,6 +661,8 @@ class PPOLoss(LossModule):
         )
 
         self.register_coeff_buffer("clip_value", clip_value, device=device)
+        # Replay can change the threshold, but cannot add or remove outputs.
+        self._graph_clip_fraction = bool(clip_value)
         if max_importance_ratio is not None and max_importance_ratio <= 0:
             raise ValueError(
                 f"max_importance_ratio must be > 0, got {max_importance_ratio}."
@@ -700,6 +708,15 @@ class PPOLoss(LossModule):
     def in_keys(self, values):
         self._in_keys = values
 
+    def _reports_clip_fraction(self) -> bool:
+        clip = self.clip_value
+        if isinstance(clip, torch.Tensor) and (
+            is_dynamo_compiling()
+            or (clip.is_cuda and torch.cuda.is_current_stream_capturing())
+        ):
+            return self._graph_clip_fraction
+        return bool(clip)
+
     @property
     def out_keys(self):
         if self._out_keys is None:
@@ -708,9 +725,9 @@ class PPOLoss(LossModule):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter
@@ -948,12 +965,12 @@ class PPOLoss(LossModule):
             # Captured schedules can cross zero. Keep the output keys fixed
             # and never read a CUDA threshold into Python during capture.
             old_state_value = tensordict.get(self.tensor_keys.value, None)
-            if is_dynamo_compiling():
-                # Preserve the disabled eager path for batches without old values.
-                if old_state_value is not None:
-                    use_clip = clip_value != 0
-            elif clip_value.is_cuda and torch.cuda.is_current_stream_capturing():
-                use_clip = clip_value != 0
+            if isinstance(clip_value, torch.Tensor):
+                if is_dynamo_compiling():
+                    if old_state_value is not None:
+                        use_clip = clip_value.reshape(()) != 0
+                elif clip_value.is_cuda and torch.cuda.is_current_stream_capturing():
+                    use_clip = clip_value.reshape(()) != 0
             if use_clip is None and not clip_value:
                 clip_value = old_state_value = None
         if clip_value is not None:
@@ -1017,7 +1034,10 @@ class PPOLoss(LossModule):
             )
             if use_clip is not None:
                 loss_value = torch.where(use_clip, loss_value, unclipped)
-                clip_fraction = torch.where(use_clip, clip_fraction, 0.0)
+                if self._graph_clip_fraction:
+                    clip_fraction = torch.where(use_clip, clip_fraction, 0.0)
+                else:
+                    clip_fraction = None
 
         explained_variance = None
         if self.log_explained_variance:
@@ -1292,6 +1312,9 @@ class ClipPPOLoss(PPOLoss):
               float threshold instead).
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -1359,9 +1382,12 @@ class ClipPPOLoss(PPOLoss):
             ``clip_epsilon`` parameter will be used as the clipping threshold (this is only compatible with a
             scalar ``clip_epsilon``; with an asymmetric ``(low, high)`` tuple, pass an explicit float threshold
             instead). If not provided or ``False``, no clipping will be performed. Defaults to ``False``.
+            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
+            Compiled and captured calls fix this output at construction. A nonzero
+            initial threshold keeps the metric, reporting zero when disabled.
+            Starting at zero omits the metric even if clipping is enabled later.
             CUDA graph replay requires old values for a scheduled threshold,
-            including at zero, when the clipping fraction is zero.
-            Use ``None`` to disable clipping permanently.
+            including at zero. Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy*: the clipping acts on
             ``pi_theta / pi_prox`` while the surrogate is re-weighted by ``pi_prox / pi_behav``, where
@@ -1588,10 +1614,10 @@ class ClipPPOLoss(PPOLoss):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
             keys.extend(["ESS", "kl_approx", "max_ratio", "mean_ratio"])
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter
@@ -1721,6 +1747,9 @@ class KLPENPPOLoss(PPOLoss):
             default: ``2.0``.
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies. Defaults to ``True``.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -1784,9 +1813,12 @@ class KLPENPPOLoss(PPOLoss):
             The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
             and preventing large updates. However, it will have no impact if the value estimate was done by the current
             version of the value estimator. Defaults to ``None``.
+            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
+            Compiled and captured calls fix this output at construction. A nonzero
+            initial threshold keeps the metric, reporting zero when disabled.
+            Starting at zero omits the metric even if clipping is enabled later.
             CUDA graph replay requires old values for a scheduled threshold,
-            including at zero, when the clipping fraction is zero.
-            Use ``None`` to disable clipping permanently.
+            including at zero. Use ``None`` to disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -1970,9 +2002,9 @@ class KLPENPPOLoss(PPOLoss):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter

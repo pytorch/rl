@@ -2123,9 +2123,59 @@ def test_ppo_ess_preserves_feature_shape_for_singleton_batch():
     assert torch.stack(ess).shape == (2, chunk_size, action_dim)
 
 
+class TestPPOValueClipSchedule:
+    @pytest.mark.parametrize("initial", [None, False, torch.tensor([0.2])])
+    @pytest.mark.parametrize("compiled", [False, True])
+    def test_enable_value_clipping_after_init(self, compiled, initial):
+        actor, _ = TestPPO()._create_mock_actor_value()
+        critic = TensorDictModule(nn.Identity(), ["state"], ["state_value"])
+        loss = ClipPPOLoss(actor, critic, loss_critic_type="l2", clip_value=initial)
+        loss.clip_value = 0.2
+        batch = TensorDict(
+            {
+                "state": torch.ones(4, 1),
+                "state_value": torch.zeros(4, 1),
+                "value_target": torch.ones(4, 1),
+            },
+            [4],
+        )
+        evaluate = loss.loss_critic
+        if compiled:
+            evaluate = torch.compile(evaluate, backend="eager")
+        value_loss, fraction, _ = evaluate(batch)
+        torch.testing.assert_close(value_loss, torch.full_like(value_loss, 0.64))
+        torch.testing.assert_close(fraction, torch.ones(()))
+
+    @pytest.mark.parametrize("initial", [0.0, 0.2])
+    def test_value_clip_fraction_dispatch(self, initial):
+        actor, critic = TestPPO()._create_mock_actor_value()
+        loss = ClipPPOLoss(actor, critic, clip_value=initial, entropy_bonus=False)
+        batch = TestPPO()._create_mock_data_ppo()
+        kwargs = batch.exclude("loc", "scale").flatten_keys("_").to_dict()
+        declared = list(loss.out_keys)
+        assert ("value_clip_fraction" in declared) == bool(initial)
+        compiled = torch.compile(loss, backend="eager")
+        for threshold in (initial, 0.2, 0.0):
+            loss.clip_value = threshold
+            eager = loss(batch)
+            assert ("value_clip_fraction" in eager.keys()) == bool(threshold)
+            assert ("value_clip_fraction" in loss.out_keys) == bool(threshold)
+            assert len(loss(**kwargs)) == len(loss.out_keys)
+            actual = compiled(batch)
+            assert ("value_clip_fraction" in actual.keys()) == bool(initial)
+            outputs = compiled(**kwargs)
+            assert len(outputs) == len(declared)
+            for key, value in zip(declared, outputs):
+                torch.testing.assert_close(value, actual[key])
+            torch.testing.assert_close(actual["loss_critic"], eager["loss_critic"])
+            if initial and not threshold:
+                assert actual["value_clip_fraction"].item() == 0.0
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_ppo_capture_scheduled_clipping():
+@pytest.mark.parametrize("initial", [0.0, 0.2])
+def test_ppo_capture_scheduled_clipping(initial):
     actor = ProbabilisticActor(
         Mod(
             nn.Sequential(nn.Linear(3, 4, device="cuda"), NormalParamExtractor()),
@@ -2138,7 +2188,7 @@ def test_ppo_capture_scheduled_clipping():
     )
     critic = ValueOperator(nn.Linear(3, 1, device="cuda"), in_keys=["obs"])
     loss = ClipPPOLoss(
-        actor, critic, clip_value=0.2, device=torch.device("cuda"), functional=False
+        actor, critic, clip_value=initial, device=torch.device("cuda"), functional=False
     )
     batch = TensorDict(
         {
@@ -2180,10 +2230,12 @@ def test_ppo_capture_scheduled_clipping():
         rng = torch.cuda.get_rng_state()
         graph.replay()
         assert torch.equal(rng, torch.cuda.get_rng_state())
+        assert ("value_clip_fraction" in observed.keys()) == bool(initial)
         for key, value in expected.items():
-            torch.testing.assert_close(observed[key], value)
+            if key != "value_clip_fraction" or initial:
+                torch.testing.assert_close(observed[key], value)
         torch.testing.assert_close(grads, expected_grads)
-        if threshold == 0:
+        if initial and threshold == 0:
             assert observed["value_clip_fraction"].item() == 0.0
 
     loss.clip_value = 0.0
