@@ -1324,7 +1324,12 @@ class vLLMWrapper(LLMWrapperBase):
         tokens_prompt_padded = None
         tokens_prompt_unpadded = None
         if self.pad_output:
-            tokens_prompt_padded = td.get(self.input_key)
+            tokens_prompt_padded = td.get(
+                self.input_key,
+                as_padded_tensor=True,
+                padding_value=self.padding_value,
+                padding_side="left",
+            )
         else:
             tokens_prompt_unpadded = list(td.get(self.input_key, as_list=True))
             # make sure we remove the padding tokens
@@ -1366,7 +1371,12 @@ class vLLMWrapper(LLMWrapperBase):
         tokens_full_padded = None
         tokens_full_unpadded = None
         if self.pad_output:
-            tokens_full_padded = td.get(self.input_key)
+            tokens_full_padded = td.get(
+                self.input_key,
+                as_padded_tensor=True,
+                padding_value=self.padding_value,
+                padding_side="left",
+            )
         else:
             tokens_full_unpadded = list(td.get(self.input_key, as_list=True))
             # make sure we remove the padding tokens
