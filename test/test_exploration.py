@@ -687,6 +687,49 @@ class TestOrnsteinUhlenbeckProcess:
 
         return
 
+    @pytest.mark.parametrize(
+        "action_keys",
+        [
+            [("agents_a", "action"), ("agents_b", "action")],
+            ["action_a", "action_b"],
+        ],
+    )
+    def test_multiple_modules_keep_separate_noise(self, device, action_keys):
+        # Non-regression test: modules acting on different actions used to share
+        # one noise and step entry, so they advanced each other's process.
+        action_dims = [2, 3]
+        policy = TensorDictSequential(
+            *[
+                OrnsteinUhlenbeckProcessModule(
+                    spec=Bounded(-1, 1, (action_dim,), device=device),
+                    action_key=action_key,
+                    theta=1.0,
+                    mu=1.0,
+                    sigma=0.0,
+                    dt=0.1,
+                    device=device,
+                )
+                for action_key, action_dim in zip(action_keys, action_dims)
+            ]
+        )
+        td = TensorDict(
+            {"is_init": torch.ones(4, 1, dtype=torch.bool, device=device)},
+            batch_size=[4],
+            device=device,
+        )
+        for step in range(1, 6):
+            for action_key, action_dim in zip(action_keys, action_dims):
+                td[action_key] = torch.zeros(4, action_dim, device=device)
+            td = policy(td)
+            td["is_init"] = torch.zeros(4, 1, dtype=torch.bool, device=device)
+            # Without the random term, the noise closes 10% of its distance to mu
+            # at each step.
+            for action_key, action_dim in zip(action_keys, action_dims):
+                torch.testing.assert_close(
+                    td[action_key],
+                    torch.full((4, action_dim), 1 - 0.9**step, device=device),
+                )
+
     def test_no_spec_error(self, device):
         with pytest.raises(RuntimeError, match="spec cannot be None."):
             OrnsteinUhlenbeckProcessModule(spec=None).to(device)

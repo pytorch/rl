@@ -582,8 +582,10 @@ class OrnsteinUhlenbeckProcessModule(TensorDictModuleBase):
     .. math::
         \sigma_t = max(\sigma^{min, (-(\sigma_{t-1} - \sigma^{min}) / (n^{\text{steps annealing}}) * n^{\text{steps}} + \sigma))
 
-    To keep track of the steps and noise from sample to sample, an :obj:`"ou_prev_noise{id}"` and :obj:`"ou_steps{id}"` keys
-    will be written in the input/output tensordict. It is expected that the tensordict will be zeroed at reset,
+    To keep track of the steps and noise from sample to sample, :obj:`"_ou_prev_noise"` and :obj:`"_ou_steps"` entries
+    will be written in the input/output tensordict. If ``action_key`` is not ``"action"``, it is appended to these names
+    (e.g. ``"_ou_steps_agents.action"`` for ``("agents", "action")``), so that several modules acting on different actions
+    can be used together. It is expected that the tensordict will be zeroed at reset,
     indicating that a new trajectory is being collected. If not, and is the same tensordict is used for consecutive
     trajectories, the step count will keep on increasing across rollouts. Note that the collector classes take care of
     zeroing the tensordict at reset time.
@@ -684,7 +686,7 @@ class OrnsteinUhlenbeckProcessModule(TensorDictModuleBase):
             x0=x0,
             sigma_min=sigma_min,
             n_steps_annealing=n_steps_annealing,
-            key=action_key,
+            key=unravel_key(action_key),
             device=device,
         )
 
@@ -805,8 +807,13 @@ class _OrnsteinUhlenbeckProcess(nn.Module):
         self.x0 = x0 if x0 is not None else 0.0
         self.key = key
         self.is_init_key = is_init_key
-        self._noise_key = "_ou_prev_noise"
-        self._steps_key = "_ou_steps"
+        # Each action needs its own state: modules acting on different actions may
+        # run on the same tensordict.
+        suffix = ""
+        if key != "action":
+            suffix = "_" + (key if isinstance(key, str) else ".".join(key))
+        self._noise_key = f"_ou_prev_noise{suffix}"
+        self._steps_key = f"_ou_steps{suffix}"
         self.out_keys = [self.noise_key, self.steps_key]
         self._auto_buffer()
 
