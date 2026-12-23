@@ -319,31 +319,22 @@ class PrioritizedSliceSampler(SliceSampler, PrioritizedSampler):
         preceding_stop_idx = self._cache.get("preceding_stop_idx")
         if preceding_stop_idx is not None:
             return preceding_stop_idx
-        arange = torch.arange(storage.shape.numel())
-        shapes = lengths.view(-1, 1).cpu()
-        if not shapes.sum() - 1 == arange[-1]:
-            raise RuntimeError("Wrong shapes / arange configuration")
+        shapes = lengths.view(-1).cpu()
+        # end (exclusive) of each trajectory, when laid out back to back
+        ends = shapes.cumsum(0)
+        if ends[-1] != storage.shape.numel():
+            raise RuntimeError("Trajectory lengths do not sum to the storage size")
         if not self.strict_length:
-            # First, remove the starts from the arange
-            # We do this because each traj can be sampled
-            all_but_starts = torch.ones(arange.shape, dtype=torch.bool)
-            starts = lengths.cumsum(0)
-            starts = torch.cat([torch.zeros_like(starts[:1]), starts[:-1]])
-            all_but_starts[starts] = False
-            arange = arange[all_but_starts]
+            # each traj can be sampled from its start, so never exclude the starts
             shapes = shapes - 1
         _, span_right = self.span[0], self.span[1]
         if span_right and isinstance(span_right, bool):
             num_forbidden = 1
         else:
             num_forbidden = seq_length - 1 - span_right
-        # Take the last num_forbidden entries of each trajectory in arange
-        # (all of them if it is shorter) without padding the trajectories.
-        shapes = shapes.view(-1)
         counts = shapes.clamp(max=max(num_forbidden, 0))
-        positions = torch.repeat_interleave(shapes.cumsum(0) - counts.cumsum(0), counts)
-        positions += torch.arange(positions.numel())
-        preceding_stop_idx = arange[positions]
+        positions = torch.repeat_interleave(ends - counts.cumsum(0), counts)
+        preceding_stop_idx = positions + torch.arange(positions.numel())
         if storage._is_full:
             preceding_stop_idx = self._wrap_within_columns(
                 preceding_stop_idx, start_idx, time_length=storage.shape[0]

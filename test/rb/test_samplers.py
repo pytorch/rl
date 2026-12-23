@@ -3765,45 +3765,84 @@ def test_parameter_scheduler_zero_bound(
         )
 
 
+# For each layout: the indices that cannot start a slice of length 4, keyed by
+# span, as (strict_length=True, strict_length=False). The indices are those of
+# the flattened storage with time laid out first, one column after the other.
+_EXCLUDED_STARTS = {
+    # one column, trajectory lengths [1, 3, 9, 2, 5]
+    "not_full": {
+        False: (
+            [0, 1, 2, 3, 10, 11, 12, 13, 14, 17, 18, 19],
+            [2, 3, 10, 11, 12, 14, 17, 18, 19],
+        ),
+        True: ([0, 3, 12, 14, 19], [3, 12, 14, 19]),
+        (0, 1): ([0, 2, 3, 11, 12, 13, 14, 18, 19], [2, 3, 11, 12, 14, 18, 19]),
+        (0, 3): ([], []),
+    },
+    # one column, wrapped: trajectories at [8, 9, 0, 1, 2], [3] and [4, 5, 6, 7]
+    "full": {
+        False: ([0, 1, 2, 3, 5, 6, 7], [0, 1, 2, 5, 6, 7]),
+        True: ([2, 3, 7], [2, 7]),
+        (0, 1): ([1, 2, 3, 6, 7], [1, 2, 6, 7]),
+        (0, 3): ([], []),
+    },
+    # two columns, wrapped: column 0 as above, column 1 (indices 10 to 19)
+    # holds trajectories at [6, 7, 8, 9, 0, 1, 2] and [3, 4, 5]
+    "full_ndim2": {
+        False: (
+            [0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15],
+            [0, 1, 2, 5, 6, 7, 10, 11, 12, 14, 15],
+        ),
+        True: ([2, 3, 7, 12, 15], [2, 7, 12, 15]),
+        (0, 1): ([1, 2, 3, 6, 7, 11, 12, 14, 15], [1, 2, 6, 7, 11, 12, 14, 15]),
+        (0, 3): ([], []),
+    },
+}
+
+
 @pytest.mark.parametrize("strict_length", [True, False])
 @pytest.mark.parametrize("span", [False, True, (0, 1), (0, 3)])
-def test_prioritized_slice_sampler_excluded_starts_uneven_lengths(strict_length, span):
-    lengths = [1, 3, 9, 2, 5]
-    slice_len = 4
-    size = sum(lengths)
+@pytest.mark.parametrize("layout", ["not_full", "full", "full_ndim2"])
+def test_prioritized_slice_sampler_excluded_starts_uneven_lengths(
+    layout, span, strict_length
+):
+    if layout == "not_full":
+        capacity, ndim = 24, 1
+        episode = torch.tensor([0] + [1] * 3 + [2] * 9 + [3] * 2 + [4] * 5)
+    elif layout == "full":
+        capacity, ndim = 10, 1
+        episode = torch.tensor([0] * 4 + [1] * 4 + [2] * 5)
+    else:
+        capacity, ndim = 20, 2
+        episode = torch.tensor(
+            [[0] * 4 + [1] * 4 + [2] * 5, [10] * 6 + [11] * 7]
+        ).T  # [time, column]
     sampler = PrioritizedSliceSampler(
-        max_capacity=size,
+        max_capacity=capacity,
         alpha=0.7,
         beta=0.5,
-        slice_len=slice_len,
+        slice_len=4,
         traj_key="episode",
         strict_length=strict_length,
         span=span,
     )
     rb = TensorDictReplayBuffer(
-        storage=LazyTensorStorage(size), sampler=sampler, batch_size=slice_len
+        storage=LazyTensorStorage(capacity, ndim=ndim),
+        sampler=sampler,
+        batch_size=4,
+        dim_extend=0,  # time is the first dim of the data
     )
-    episode = torch.repeat_interleave(torch.arange(len(lengths)), torch.tensor(lengths))
-    rb.extend(TensorDict({"episode": episode}, [size]))
+    data = TensorDict({"episode": episode}, episode.shape)
+    # two writes, so that the second one wraps around when the buffer is full
+    rb.extend(data[:10])
+    rb.extend(data[10:])
+    assert rb.storage._is_full == (layout != "not_full")
     start_idx, _, traj_lengths = sampler._get_stop_and_length(rb.storage)
 
-    # span=True on the right excludes one step, an int k allows k missing steps
-    num_forbidden = 1 if span == (0, True) or span is True else slice_len - 1
-    if isinstance(span, tuple):
-        num_forbidden = slice_len - 1 - span[1]
-    expected = []
-    start = 0
-    for length in lengths:
-        steps = list(range(start, start + length))
-        if not strict_length:
-            steps = steps[1:]
-        expected += steps[max(len(steps) - num_forbidden, 0) :] if num_forbidden else []
-        start += length
-
     excluded = sampler._preceding_stop_idx(
-        rb.storage, traj_lengths, slice_len, start_idx
+        rb.storage, traj_lengths, sampler.slice_len, start_idx
     )
-    assert excluded.tolist() == expected
+    assert excluded.tolist() == _EXCLUDED_STARTS[layout][span][not strict_length]
 
 
 class TestFindStartStopTraj:
