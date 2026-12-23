@@ -39,6 +39,13 @@ class ExampleSpec:
     warning_filters: tuple[WarningFilter, ...] = ()
 
 
+# TODO: Remove this filter once https://github.com/vmoens/mujoco-torch/pull/90 merges.
+_MUJOCO_APPEND_WARNING = WarningFilter(
+    "ignore:np.append converted Python numeric scalars:FutureWarning:mujoco_torch._src.scan",
+    "mujoco-torch 0.2.0 triggers a NumPy 2.6 warning when building the body tree.",
+)
+
+
 RUNNABLE_EXAMPLES = (
     ExampleSpec("agent-composite-actor", "examples/agents/composite_actor.py"),
     ExampleSpec("agent-composite-ppo", "examples/agents/composite_ppo.py"),
@@ -284,6 +291,7 @@ RUNNABLE_EXAMPLES = (
             "--no-eval",
             "--no-wandb",
         ),
+        warning_filters=(_MUJOCO_APPEND_WARNING,),
     ),
     ExampleSpec(
         "satellite-sac-async",
@@ -309,6 +317,7 @@ RUNNABLE_EXAMPLES = (
             "--no-eval",
             "--no-wandb",
         ),
+        warning_filters=(_MUJOCO_APPEND_WARNING,),
     ),
     ExampleSpec(
         "services-distributed",
