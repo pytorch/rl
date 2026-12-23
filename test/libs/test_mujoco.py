@@ -92,6 +92,10 @@ _VMAP_BACKENDS = [b for b in _AVAILABLE_BACKENDS if b in ("mujoco-torch", "mjx")
 _LOCOMOTION_ENVS = [HumanoidEnv, AntEnv, Walker2dEnv, HopperEnv]
 
 
+# TODO: Remove this filter once https://github.com/vmoens/mujoco-torch/pull/90 merges.
+@pytest.mark.filterwarnings(
+    r"ignore:np\.append converted Python numeric scalars:FutureWarning:mujoco_torch\._src\.scan$"
+)
 @pytest.mark.skipif(
     not _AVAILABLE_BACKENDS,
     reason="No MuJoCo backend installed (mujoco-torch / mjx / mujoco).",
