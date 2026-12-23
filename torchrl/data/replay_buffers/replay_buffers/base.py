@@ -71,6 +71,7 @@ from torchrl.data.replay_buffers.samplers import (
 from torchrl.data.replay_buffers.samplers._trajectory import _FragmentedTrajectoryIndex
 from torchrl.data.replay_buffers.storages import (
     _get_default_collate,
+    DatasetStorage,
     ListStorage,
     Storage,
     StorageEnsemble,
@@ -82,7 +83,11 @@ from torchrl.data.replay_buffers.utils import (
     INT_CLASSES,
     pin_memory_output,
 )
-from torchrl.data.replay_buffers.writers import RoundRobinWriter, Writer
+from torchrl.data.replay_buffers.writers import (
+    ImmutableDatasetWriter,
+    RoundRobinWriter,
+    Writer,
+)
 from torchrl.envs.transforms.transforms import _InvertTransform, Compose, Transform
 
 T = TypeVar("T")
@@ -845,11 +850,15 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 "write_at(index, data) method."
             )
 
+    _default_writer = RoundRobinWriter
+
     def _maybe_make_writer(
         self, writer: Writer | Callable[[], Writer] | None
     ) -> Writer:
         if writer is None:
-            return RoundRobinWriter()
+            if isinstance(self._storage, DatasetStorage):
+                return ImmutableDatasetWriter()
+            return self._default_writer(compilable=self._init_compilable)
         elif isinstance(writer, Writer):
             return writer
         elif callable(writer):
@@ -1032,6 +1041,8 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         """
         prev_storage = self._storage
+        if isinstance(storage, DatasetStorage):
+            self._writer.register_storage(storage)
         self._storage = storage
         self._validate_consuming_sampler()
         self._get_collate_fn(collate_fn)
@@ -1043,8 +1054,8 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
     def set_writer(self, writer: Writer):
         """Sets a new writer in the replay buffer and returns the previous writer."""
         prev_writer = self._writer
+        writer.register_storage(self._storage)
         self._writer = writer
-        self._writer.register_storage(self._storage)
         return prev_writer
 
     @_maybe_delay_init
@@ -1779,8 +1790,15 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         return data
 
+    def _check_writable(self) -> None:
+        # Field updates below mutate a full storage view. On a dataset this
+        # would fetch the whole archive and silently modify a temporary batch.
+        if isinstance(self._storage, DatasetStorage):
+            raise RuntimeError("DatasetStorage is read-only.")
+
     @_maybe_delay_init
     def __setitem__(self, index, value) -> None:
+        self._check_writable()
         if isinstance(index, str) or (isinstance(index, tuple) and unravel_key(index)):
             self[:][index] = value
             return
@@ -1858,6 +1876,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         """
         index = _to_numpy(index)
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].set_at_(key, value, index)
             self._storage._bump_mutation_revision()
@@ -1875,6 +1894,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self
 
         """
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].set_(key, value)
             self._storage._bump_mutation_revision()
@@ -1895,6 +1915,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self
 
         """
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].update_(
                 input_dict_or_td,
@@ -2808,6 +2829,26 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self._prefetch and len(self._prefetch_queue)
         ):
             yield self.sample()
+
+    @classmethod
+    def from_dataset(cls, dataset: Dataset[TensorDictBase], **kwargs: Any) -> Self:
+        """Sample a fixed map-style dataset without copying it into replay.
+
+        Args:
+            dataset (torch.utils.data.Dataset): a dataset of TensorDict rows,
+                e.g. the result of a replay dataset adapter's ``from_external``.
+
+        Keyword Args:
+            **kwargs: other replay buffer arguments, such as ``sampler``,
+                ``batch_size`` and ``transform``. The storage and writer are
+                supplied by this method.
+
+        Returns:
+            A read-only buffer backed by :class:`~torchrl.data.DatasetStorage`.
+        """
+        return cls(
+            storage=DatasetStorage(dataset), writer=ImmutableDatasetWriter(), **kwargs
+        )
 
     def as_dataset(self, *, num_batches: int | None = None) -> ReplayBufferDataset:
         """Returns a :class:`torch.utils.data.IterableDataset` streaming batches from this buffer.

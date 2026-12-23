@@ -36,6 +36,7 @@ from torchrl.trainers.algorithms.configs.collectors import (
 from torchrl.trainers.algorithms.configs.common import ConfigBase
 from torchrl.trainers.algorithms.configs.data import (
     ConsumingSamplerConfig,
+    DatasetStorageConfig,
     LazyMemmapStorageConfig,
     LazyStackStorageConfig,
     LazyTensorStorageConfig,
@@ -426,6 +427,7 @@ __all__ = [
     "VIPRewardTransformConfig",
     "VIPTransformConfig",
     # Storage and Replay Buffers
+    "DatasetStorageConfig",
     "LazyMemmapStorageConfig",
     "LazyStackStorageConfig",
     "LazyTensorStorageConfig",
@@ -788,6 +790,7 @@ def _register_configs():
         node=StreamingSliceSamplerConfig,
     )
     cs.store(group="storage", name="lazy_stack", node=LazyStackStorageConfig)
+    cs.store(group="storage", name="dataset", node=DatasetStorageConfig)
     cs.store(group="storage", name="list", node=ListStorageConfig)
     cs.store(group="storage", name="tensor", node=TensorStorageConfig)
     cs.store(group="storage", name="lazy_tensor", node=LazyTensorStorageConfig)

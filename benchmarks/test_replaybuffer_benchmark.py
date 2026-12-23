@@ -9,7 +9,7 @@ import os
 import pytest
 import torch
 from tensordict import TensorDict
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 from torchrl.data import (
     LazyMemmapStorage,
     LazyStackStorage,
@@ -18,10 +18,12 @@ from torchrl.data import (
     RateLimitedReplayBuffer,
     ReplayBuffer,
     ReplayBufferEnsemble,
+    StorageDataset,
     tensordict_collate,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
     TensorDictRoundRobinWriter,
+    TensorStorage,
 )
 from torchrl.data.replay_buffers import (
     PrioritizedSampler,
@@ -581,6 +583,34 @@ def test_replay_buffer_dataset_workers(benchmark, num_workers):
     )
     iterator = iter(loader)
     benchmark.pedantic(next, args=(iterator,), warmup_rounds=8, rounds=64)
+
+
+@pytest.mark.parametrize("reader", ["native", "scalar", "batched", "owned"])
+def test_dataset_replay(benchmark, reader):
+    rows = TensorDict({"obs": torch.randn(10_000, 32)}, [10_000])
+
+    class Rows(Dataset):
+        def __len__(self):
+            return len(rows)
+
+        def __getitem__(self, i):
+            return rows[i]
+
+    class BulkRows(Rows):
+        def read_batch(self, index):
+            return rows[index]
+
+    storage = TensorStorage(rows)
+    if reader == "native":
+        rb = ReplayBuffer(storage=storage)
+    else:
+        datasets = {
+            "scalar": Rows(),
+            "batched": StorageDataset(storage, share_memory=False),
+            "owned": BulkRows(),
+        }
+        rb = ReplayBuffer.from_dataset(datasets[reader])
+    benchmark.pedantic(rb.sample, args=(256,), warmup_rounds=8, rounds=64)
 
 
 @pytest.mark.parametrize("adapter", [True, False], ids=["as_dataset", "storage"])

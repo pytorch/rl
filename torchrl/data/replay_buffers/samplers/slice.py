@@ -14,7 +14,7 @@ from tensordict import is_tensor_collection
 from tensordict.utils import NestedKey, unravel_key
 
 from torchrl._utils import _replace_last, logger
-from torchrl.data.replay_buffers.storages import Storage, TensorStorage
+from torchrl.data.replay_buffers.storages import DatasetStorage, Storage, TensorStorage
 from torchrl.data.replay_buffers.utils import (
     _auto_device,
     _end_to_start_stop,
@@ -799,6 +799,12 @@ class SliceSampler(Sampler):
     def _get_stop_and_length(self, storage, fallback=True):
         if self.cache_values and "static-stop-and-length" in self._cache:
             return self._cache.get("static-stop-and-length")
+
+        if isinstance(storage, DatasetStorage):
+            raise RuntimeError(
+                "SliceSampler requires explicit boundaries for DatasetStorage. "
+                "Provide static ends or trajectories with cache_values=True."
+            )
 
         if getattr(self, "_traj_key_auto", False):
             self._resolve_traj_key(storage)

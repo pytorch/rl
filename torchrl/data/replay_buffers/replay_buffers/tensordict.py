@@ -16,7 +16,6 @@ try:
 except ImportError:
     from torch._dynamo import is_compiling
 
-from functools import partial
 from typing import TYPE_CHECKING, TypeVar
 
 from tensordict import is_tensor_collection, is_tensorclass, TensorDictBase
@@ -219,13 +218,9 @@ class TensorDictReplayBuffer(ReplayBuffer):
     """
 
     _is_tensordict = True
+    _default_writer = TensorDictRoundRobinWriter
 
     def __init__(self, *, priority_key: str = "td_error", **kwargs) -> None:
-        writer = kwargs.get("writer", None)
-        if writer is None:
-            kwargs["writer"] = partial(
-                TensorDictRoundRobinWriter, compilable=kwargs.get("compilable")
-            )
         super().__init__(**kwargs)
         self.priority_key = priority_key
 
