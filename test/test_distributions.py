@@ -134,6 +134,32 @@ class TestDelta:
         assert d.log_prob(d.mode).shape == x.shape[:-1]
         assert (d.log_prob(d.mode) == float("inf")).all()
 
+    @pytest.mark.parametrize("low, high", [(-1.0, 1.0), (-2.0, 3.0), (0.0, 10.0)])
+    def test_tanhdelta_bounds(self, device, low, high):
+        # The bounds rescale the squashed param, they must not shift it before.
+        param = torch.tensor([-2.0, -0.5, 0.0, 0.5], device=device, dtype=torch.double)
+        expected = torch.tensor(
+            [low + (high - low) * (1 + math.tanh(x)) / 2 for x in param.tolist()],
+            device=device,
+            dtype=torch.double,
+        )
+        dist = TanhDelta(param, low, high)
+        torch.testing.assert_close(dist.mode, expected)
+        dist.update(param.flip(0))
+        torch.testing.assert_close(dist.mode, expected.flip(0))
+
+    def test_tanhdelta_tensor_bounds(self, device):
+        # Tensor bounds set the batch shape and the dtype of the distribution.
+        param = torch.tensor([-4.0, 0.0, 4.0], device=device)
+        low = torch.zeros(4, 3, device=device, dtype=torch.double)
+        high = low + torch.arange(1, 5, device=device).unsqueeze(-1)
+        dist = TanhDelta(param, low, high)
+        expected = (high * (1 + param.double().tanh()) / 2).expand(5, 4, 3)
+        torch.testing.assert_close(dist.sample((5,)), expected)
+        dist.update(param)
+        torch.testing.assert_close(dist.sample((5,)), expected)
+        assert (dist.log_prob(dist.mode) == float("inf")).all()
+
     def test_tanhdelta_inv_ones(self, device):
         # Float32 ``tanh`` saturates well before the ``SafeTanhTransform`` clamp
         # limit (1 - finfo.resolution = 1 - 1e-6), so values where
