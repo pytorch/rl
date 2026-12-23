@@ -3765,6 +3765,47 @@ def test_parameter_scheduler_zero_bound(
         )
 
 
+@pytest.mark.parametrize("strict_length", [True, False])
+@pytest.mark.parametrize("span", [False, True, (0, 1), (0, 3)])
+def test_prioritized_slice_sampler_excluded_starts_uneven_lengths(strict_length, span):
+    lengths = [1, 3, 9, 2, 5]
+    slice_len = 4
+    size = sum(lengths)
+    sampler = PrioritizedSliceSampler(
+        max_capacity=size,
+        alpha=0.7,
+        beta=0.5,
+        slice_len=slice_len,
+        traj_key="episode",
+        strict_length=strict_length,
+        span=span,
+    )
+    rb = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(size), sampler=sampler, batch_size=slice_len
+    )
+    episode = torch.repeat_interleave(torch.arange(len(lengths)), torch.tensor(lengths))
+    rb.extend(TensorDict({"episode": episode}, [size]))
+    start_idx, _, traj_lengths = sampler._get_stop_and_length(rb.storage)
+
+    # span=True on the right excludes one step, an int k allows k missing steps
+    num_forbidden = 1 if span == (0, True) or span is True else slice_len - 1
+    if isinstance(span, tuple):
+        num_forbidden = slice_len - 1 - span[1]
+    expected = []
+    start = 0
+    for length in lengths:
+        steps = list(range(start, start + length))
+        if not strict_length:
+            steps = steps[1:]
+        expected += steps[max(len(steps) - num_forbidden, 0) :] if num_forbidden else []
+        start += length
+
+    excluded = sampler._preceding_stop_idx(
+        rb.storage, traj_lengths, slice_len, start_idx
+    )
+    assert excluded.tolist() == expected
+
+
 class TestFindStartStopTraj:
     """Tests for the shared trajectory-boundary recovery utility.
 
