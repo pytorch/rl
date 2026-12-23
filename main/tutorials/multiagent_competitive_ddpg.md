@@ -1007,16 +1007,16 @@ for iteration, batch in enumerate(collector):
 
 ```
 episode_reward_mean_adversary = 0, episode_reward_mean_agent = 0: 0%| | 0/10 [00:00<?, ?it/s]
-episode_reward_mean_adversary = 3.0, episode_reward_mean_agent = -3.0: 10%|█ | 1/10 [00:02<00:25, 2.87s/it]
-episode_reward_mean_adversary = 4.0, episode_reward_mean_agent = -4.0: 20%|██ | 2/10 [00:07<00:29, 3.65s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 30%|███ | 3/10 [00:11<00:28, 4.05s/it]
-episode_reward_mean_adversary = 120.0, episode_reward_mean_agent = -120.0: 40%|████ | 4/10 [00:14<00:21, 3.56s/it]
-episode_reward_mean_adversary = 191.0, episode_reward_mean_agent = -191.0: 50%|█████ | 5/10 [00:18<00:18, 3.73s/it]
-episode_reward_mean_adversary = 986.0, episode_reward_mean_agent = -986.0: 60%|██████ | 6/10 [00:21<00:14, 3.50s/it]
-episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 70%|███████ | 7/10 [00:23<00:09, 3.07s/it]
-episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 80%|████████ | 8/10 [00:25<00:05, 2.79s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 90%|█████████ | 9/10 [00:28<00:02, 2.60s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 100%|██████████| 10/10 [00:30<00:00, 2.52s/it]
+episode_reward_mean_adversary = 3.0, episode_reward_mean_agent = -3.0: 10%|█ | 1/10 [00:03<00:28, 3.13s/it]
+episode_reward_mean_adversary = 4.0, episode_reward_mean_agent = -4.0: 20%|██ | 2/10 [00:06<00:25, 3.19s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 30%|███ | 3/10 [00:09<00:21, 3.09s/it]
+episode_reward_mean_adversary = 120.0, episode_reward_mean_agent = -120.0: 40%|████ | 4/10 [00:12<00:18, 3.16s/it]
+episode_reward_mean_adversary = 191.0, episode_reward_mean_agent = -191.0: 50%|█████ | 5/10 [00:15<00:15, 3.10s/it]
+episode_reward_mean_adversary = 986.0, episode_reward_mean_agent = -986.0: 60%|██████ | 6/10 [00:18<00:12, 3.10s/it]
+episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 70%|███████ | 7/10 [00:21<00:08, 2.87s/it]
+episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 80%|████████ | 8/10 [00:23<00:05, 2.72s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 90%|█████████ | 9/10 [00:25<00:02, 2.59s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 100%|██████████| 10/10 [00:28<00:00, 2.47s/it]
 ```
 
 ## Results
@@ -1111,7 +1111,7 @@ Here are a few videos of some possible scenarios you can try in VMAS.
 
 Scenarios available in [VMAS](https://github.com/proroklab/VectorizedMultiAgentSimulator)
 
-**Total running time of the script:** (0 minutes 30.733 seconds)
+**Total running time of the script:** (0 minutes 28.315 seconds)
 
 [`Download Jupyter notebook: multiagent_competitive_ddpg.ipynb`](../_downloads/f3b53654a2b96b82010dd96f73ff5151/multiagent_competitive_ddpg.ipynb)
 

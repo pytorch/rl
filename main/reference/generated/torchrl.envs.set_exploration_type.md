@@ -1,6 +1,6 @@
 # set_exploration_type
 
-torchrl.envs.set_exploration_type(*type: InteractionType | str | None = InteractionType.DETERMINISTIC*, ***, *thread_local: bool = False*) → None
+torchrl.envs.set_exploration_type(*type: InteractionType | str | None = InteractionType.DETERMINISTIC*, ***, *thread_local: bool | None = None*) → None
 
 Sets the interaction type of all probabilistic modules inside a block of code, or inside a decorated function.
 
@@ -8,7 +8,8 @@ Inside the block, [`interaction_type()`](https://docs.pytorch.org/tensordict/sta
 returns `type`, and every `ProbabilisticTensorDictModule` uses it
 instead of its `default_interaction_type`. When the block ends, the
 previous value comes back. By default the interaction type applies to
-the whole process (see `thread_local`).
+the whole process (see `thread_local`); starting with TensorDict 0.18,
+it will apply to the calling thread only.
 
 Parameters:
 
@@ -19,13 +20,18 @@ Defaults to `InteractionType.DETERMINISTIC`.
 
 Keyword Arguments:
 
-**thread_local** (*bool**,**optional*) - if `True`, the interaction type
-applies to the calling thread only, and blocks that other threads
-enter do not change it. Inside the block, blocks without this flag
-that the same thread enters stay in that thread too. Threads
-started inside the block see the process-wide interaction type.
-If `False`, the interaction type applies to the whole process.
-Defaults to `False`.
+**thread_local** (*bool**,**optional*) - if `True`, the interaction type applies
+to the calling thread only, and blocks that other threads enter do
+not change it. Inside the block, blocks without this flag that the
+same thread enters stay in that thread too. Threads started inside
+the block see the process-wide interaction type. If `False`, the
+interaction type applies to the whole process. If unspecified
+(`None`), it applies to the whole process, as with `False`, and
+a thread that reads it while the block is open in another thread,
+and that will read another mode in TensorDict 0.18, gets a
+`FutureWarning`, once per thread. Starting with TensorDict
+0.18, the default will change to `True`. See
+thread-safety-modes. Defaults to `None`.
 
 Examples
 
