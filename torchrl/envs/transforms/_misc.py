@@ -764,6 +764,14 @@ class ConditionalSkip(Transform):
     def _inv_call(self, tensordict: TensorDictBase) -> TensorDictBase:
         # Run cond
         cond = self.cond(tensordict)
+        if not isinstance(cond, torch.Tensor):
+            # A python bool applies to the whole batch
+            cond = torch.full(
+                tensordict.batch_size,
+                bool(cond),
+                dtype=torch.bool,
+                device=tensordict.device,
+            )
         # Write result in step
         tensordict["_step"] = tensordict.get("_step", True) & ~cond
         if tensordict["_step"].shape != tensordict.batch_size:
