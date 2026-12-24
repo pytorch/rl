@@ -190,6 +190,9 @@ class LLMCollector(Collector):
             weight_updater=weight_updater,
             reset_at_each_iter=reset_at_each_iter,
             trust_policy=True,
+            # Probing specs for recurrent transforms would initialize RetrieveKL
+            # before the collector and its policy are available to the env.
+            auto_register_policy_transforms=False,
             use_buffers=False,
             no_cuda_sync=True,
             extend_buffer=True,

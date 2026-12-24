@@ -866,10 +866,9 @@ class RetrieveLogProb(Transform):
         return next_tensordict
 
     def transform_observation_spec(self, observation_spec: Composite) -> Composite:
-        # Add kl to observation spec
-        observation_spec["kl_penalty"] = Unbounded(
+        observation_spec[self.log_probs_full_key] = Unbounded(
             device=observation_spec.device,
-            shape=observation_spec.shape,
+            shape=(*observation_spec.shape, -1),
         )
         return observation_spec
 
