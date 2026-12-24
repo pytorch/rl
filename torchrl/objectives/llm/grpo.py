@@ -513,6 +513,7 @@ class GRPOLoss(LossModule):
         clip_epsilon: float | tuple[float, float] = 0.2,
         kl_mask_threshold: float | None = None,
         aggregation: str | None = "token_mean",
+        max_tokens: int | None = None,
         entropy_bonus: bool = True,
         samples_mc_entropy: int = 1,
         entropy_coeff: float = 0.01,
@@ -536,6 +537,9 @@ class GRPOLoss(LossModule):
         self.reduction = reduction if reduction is not None else "mean"
         self.kl_mask_threshold = kl_mask_threshold
         self.aggregation = aggregation or "token_mean"
+        if max_tokens is not None and max_tokens <= 0:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}.")
+        self.max_tokens = max_tokens
 
         # Determine device and register clip epsilon as buffer
         if device is None:
@@ -823,6 +827,16 @@ class GRPOLoss(LossModule):
             token_count = mask_exp.sum(dim=-2, keepdim=False).clamp_min(1.0)
             sample_mean = token_sum / token_count
             return sample_mean.mean(dim=0, keepdim=False)
+
+        if self.aggregation == "token_sum_norm":
+            # Dr. GRPO constant-normalizer aggregation: masked token sum divided by
+            # batch_size * max_tokens (defaulting max_tokens to padded sequence length).
+            mask_exp = expand_as_right(mask, value).to(value.dtype)
+            normalizer = value.shape[-2] if self.max_tokens is None else self.max_tokens
+            batch_size = 1
+            for dim in value.shape[:-2]:
+                batch_size *= dim
+            return (value * mask_exp).sum() / max(batch_size * normalizer, 1)
 
         # token_mean (global masked mean)
         mask_exp = expand_as_right(mask, value)
@@ -1257,8 +1271,13 @@ class MCAdvantage(Transform):
         candidate_group_size: int | None = None,
         candidate_selection_min_size: int | None = None,
         candidate_selector: MCAdvantageSelector | None = None,
+        scale_rewards: Literal["group", "none"] = "group",
     ):
         super().__init__()
+        if scale_rewards not in ("group", "none"):
+            raise ValueError(
+                f"scale_rewards must be 'group' or 'none', got {scale_rewards!r}."
+            )
         if trajectory_return not in (None, "sum", "max", "mean"):
             raise ValueError(
                 "trajectory_return must be one of 'sum', 'max', 'mean' or None, "
@@ -1324,6 +1343,7 @@ class MCAdvantage(Transform):
         self.rewards_key = rewards_key
         self.advantage_key = advantage_key
         self.done_key = done_key
+        self.scale_rewards = scale_rewards
         self.grpo_size = grpo_size
         self.candidate_group_size = candidate_group_size
         self.candidate_selection_min_size = candidate_selection_min_size
@@ -1336,6 +1356,7 @@ class MCAdvantage(Transform):
         self.verbose = verbose
         self.trajectory_return = trajectory_return
         self.keep_return_bounds = keep_return_bounds
+        self.scale_rewards = scale_rewards
         self._stats = {}
         self._state_lock = contextlib.nullcontext()
         self._shared_manager = None
@@ -1615,7 +1636,10 @@ class MCAdvantage(Transform):
                 reward = tds.get(self.rewards_key)
             reward_values = reward.values() if reward.is_nested else reward
             reward_mean, reward_scale = _group_mean_std(reward_values)
-            advantage = (reward - reward_mean) / reward_scale.clamp_min(1e-6)
+            if self.scale_rewards == "none":
+                advantage = reward - reward_mean
+            else:
+                advantage = (reward - reward_mean) / reward_scale.clamp_min(1e-6)
             if self.verbose:
                 torchrl_logger.info(f"Advantage: {reward_mean=} {reward_scale=}")
             tds.set(self.advantage_key, advantage)
@@ -1688,7 +1712,10 @@ class MCAdvantage(Transform):
                     )
                 return None
         returns_mean, returns_scale = _group_mean_std(returns)
-        advantage = (returns - returns_mean) / returns_scale.clamp_min(1e-6)
+        if self.scale_rewards == "none":
+            advantage = returns - returns_mean
+        else:
+            advantage = (returns - returns_mean) / returns_scale.clamp_min(1e-6)
         if self.verbose:
             torchrl_logger.info(f"Group returns: {returns=} {advantage=}")
         for traj, reward, adv in zip(trajs, rewards, advantage.unbind(0)):
@@ -1858,6 +1885,7 @@ class RayMCAdvantage(Transform):
         candidate_group_size: int | None = None,
         candidate_selection_min_size: int | None = None,
         candidate_selector: MCAdvantageSelector | None = None,
+        scale_rewards: Literal["group", "none"] = "group",
         ray_init_config: dict | None = None,
         remote_config: dict | None = None,
         actor_name: str | None = None,
@@ -1869,6 +1897,7 @@ class RayMCAdvantage(Transform):
         self.rewards_key = rewards_key
         self.advantage_key = advantage_key
         self.done_key = done_key
+        self.scale_rewards = scale_rewards
         self.grpo_size = grpo_size
         self.candidate_group_size = (
             grpo_size if candidate_group_size is None else int(candidate_group_size)
@@ -1882,6 +1911,7 @@ class RayMCAdvantage(Transform):
         self.verbose = verbose
         self.trajectory_return = trajectory_return
         self.keep_return_bounds = keep_return_bounds
+        self.scale_rewards = scale_rewards
         self._actor_name = actor_name
         self._owns_actor = actor_name is None
         self._remote_config = (
@@ -1934,6 +1964,7 @@ class RayMCAdvantage(Transform):
             "candidate_group_size": self.candidate_group_size,
             "candidate_selection_min_size": self.candidate_selection_min_size,
             "candidate_selector": self.candidate_selector,
+            "scale_rewards": self.scale_rewards,
         }
 
     def _remote_call(self, method: str, tensordict: TensorDictBase | None):
