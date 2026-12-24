@@ -4285,6 +4285,40 @@ class TestReplayBufferExport:
 
 
 class TestTorchDataInterop:
+    @pytest.mark.parametrize(
+        "cls", [PrioritizedReplayBuffer, TensorDictPrioritizedReplayBuffer]
+    )
+    @pytest.mark.parametrize("sync", [True, False])
+    def test_prioritized_from_dataset(self, cls, sync):
+        rows = TensorDict({"obs": torch.arange(4)}, [4])
+        rb = cls.from_dataset(rows, alpha=0.7, beta=0.5, sync=sync)
+        batch, info = rb.sample(8, return_info=True)
+        assert torch.equal(batch["obs"], info["index"])
+        with pytest.raises(RuntimeError, match="writing"):
+            rb.extend(rows)
+
+    def test_rate_limited_from_dataset(self):
+        rows = TensorDict({"obs": torch.arange(4)}, [4])
+        with pytest.raises(ValueError, match="writable storage"):
+            RateLimitedReplayBuffer.from_dataset(rows, samples_per_insert=1)
+
+    def test_dataset_static_boundaries_spawn(self):
+        rows = TensorDict({"obs": torch.arange(6)}, [6])
+        sampler = SliceSampler(
+            slice_len=3, trajectories=torch.arange(6) // 3, cache_values=True
+        )
+        rb = ReplayBuffer.from_dataset(rows, sampler=sampler, batch_size=6)
+        loader = DataLoader(
+            rb.as_dataset(num_batches=1),
+            batch_size=None,
+            num_workers=1,
+            collate_fn=tensordict_collate,
+            multiprocessing_context="spawn",
+            timeout=120,
+        )
+        (batch,) = list(loader)
+        assert torch.equal(batch["obs"] % 3, torch.arange(3).repeat(2))
+
     def test_storage_dataset_sharing_option(self):
         storage = LazyTensorStorage(2)
         storage.set(range(2), TensorDict({"obs": torch.arange(2)}, [2]))

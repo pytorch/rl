@@ -22,7 +22,7 @@ except ImportError:
         return tree_flat
 
 
-from torchrl.data.replay_buffers.storages import DatasetStorage, Storage
+from torchrl.data.replay_buffers.storages import Storage
 from torchrl.data.replay_buffers.utils import _is_int
 
 # Generation buffers for storages up to this many slots are allocated in one
@@ -58,10 +58,10 @@ class Writer(ABC):
     tracks_generations: bool = False
 
     def register_storage(self, storage: Storage) -> None:
-        if isinstance(storage, DatasetStorage) and not isinstance(
-            self, ImmutableDatasetWriter
-        ):
-            raise TypeError("DatasetStorage requires an ImmutableDatasetWriter.")
+        if storage.read_only and not isinstance(self, ImmutableDatasetWriter):
+            raise TypeError(
+                f"{type(storage).__name__} requires an ImmutableDatasetWriter."
+            )
         self._storage = storage
 
     def generations_of(self, index: int | torch.Tensor) -> torch.Tensor:

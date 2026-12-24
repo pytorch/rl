@@ -586,7 +586,8 @@ def test_replay_buffer_dataset_workers(benchmark, num_workers):
 
 
 @pytest.mark.parametrize("reader", ["native", "scalar", "batched", "owned"])
-def test_dataset_replay(benchmark, reader):
+@pytest.mark.parametrize("slices", [False, True])
+def test_dataset_replay(benchmark, reader, slices):
     rows = TensorDict({"obs": torch.randn(10_000, 32)}, [10_000])
 
     class Rows(Dataset):
@@ -601,15 +602,22 @@ def test_dataset_replay(benchmark, reader):
             return rows[index]
 
     storage = TensorStorage(rows)
+    sampler = (
+        SliceSampler(
+            slice_len=16, trajectories=torch.arange(len(rows)) // 100, cache_values=True
+        )
+        if slices
+        else RandomSampler()
+    )
     if reader == "native":
-        rb = ReplayBuffer(storage=storage)
+        rb = ReplayBuffer(storage=storage, sampler=sampler)
     else:
         datasets = {
             "scalar": Rows(),
             "batched": StorageDataset(storage, share_memory=False),
             "owned": BulkRows(),
         }
-        rb = ReplayBuffer.from_dataset(datasets[reader])
+        rb = ReplayBuffer.from_dataset(datasets[reader], sampler=sampler)
     benchmark.pedantic(rb.sample, args=(256,), warmup_rounds=8, rounds=64)
 
 
