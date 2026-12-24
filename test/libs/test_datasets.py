@@ -2299,6 +2299,36 @@ class TestOpenX:
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
 
 
+@pytest.mark.slow
+class TestOpenXRemote:
+    def test_streaming_slice(self, monkeypatch):
+        """Exercise the Hub loader outside the shared local dataset fixture."""
+        datasets = pytest.importorskip("datasets")
+        # Allow the same OpenX loading script as the fixture on a cold cache.
+        monkeypatch.setattr(datasets.config, "HF_DATASETS_TRUST_REMOTE_CODE", True)
+        replay = OpenXExperienceReplay(
+            "cmu_stretch",
+            streaming=True,
+            download=False,
+            shuffle=False,
+            batch_size=4,
+            slice_len=4,
+        )
+        assert isinstance(replay.storage.dataset, datasets.IterableDataset)
+        sample = replay.sample()
+        assert sample["is_init"].tolist() == [True, False, False, False]
+        assert sample["next", "done"].squeeze(-1).tolist() == [
+            False,
+            False,
+            False,
+            True,
+        ]
+        torch.testing.assert_close(
+            sample["next", "observation", "state"][:-1],
+            sample["observation", "state"][1:],
+        )
+
+
 def _openx_episode(values):
     return {
         "data.pickle": {
