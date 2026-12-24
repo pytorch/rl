@@ -990,6 +990,8 @@ class _MockLLMModule(nn.Module):
         self.pad_output = True
 
     def forward(self, tensordict: TensorDict) -> TensorDict:
+        if not self.pad_output and tensordict.ndim:
+            return lazy_stack([self(row) for row in tensordict])
         tokens = tensordict.get(("tokens", "full"))
         tensordict[("log_probs", "full")] = (
             tokens.to(dtype=self.weight.dtype) * self.weight
@@ -1003,6 +1005,32 @@ class _DummyTokensParent:
 
 
 class TestKLRewardTransformKeys:
+    def test_unpadded_assistant_masks(self):
+        model = _MockLLMModule()
+        model.pad_output = False
+        env = TransformedEnv(
+            ChatEnv(batch_size=(2,), input_mode="text"),
+            KLRewardTransform(model, add_to_reward=False),
+        )
+        td = lazy_stack(
+            [
+                TensorDict(
+                    {
+                        ("text", "full"): "response",
+                        ("tokens", "full"): torch.arange(1, length + 1),
+                        ("log_probs", "full"): torch.zeros(length),
+                        ("masks", "all_assistant_mask"): torch.arange(length) > 0,
+                        "next": TensorDict({}),
+                    }
+                )
+                for length in (2, 3)
+            ]
+        )
+        result = env.transform(td)
+        first, second = result.get(("next", "kl_penalty"), as_list=True)
+        torch.testing.assert_close(first.squeeze(-1), torch.tensor([0.0, -2.0]))
+        torch.testing.assert_close(second.squeeze(-1), torch.tensor([0.0, -2.0, -3.0]))
+
     def test_kl_reward_transform_rejects_non_string_key(self):
         # unravel_key turns ("reward", 1) into the empty key (); the transform
         # must reject it rather than read and write the root.
