@@ -3954,7 +3954,7 @@ def test_lerobot_adapter_partial_install(monkeypatch):
 class TestRobomimicDatasetAdapter:
     ENV_ARGS = {
         "env_name": "Lift",
-        "env_type": "robosuite",
+        "type": 1,
         "env_kwargs": {"robots": "Panda"},
     }
 
@@ -4174,8 +4174,12 @@ class TestRobomimicDatasetAdapter:
     def test_export_readable_by_native_robomimic(self, tmp_path):
         import robomimic.utils.obs_utils as ObsUtils
         from robomimic.utils.dataset import SequenceDataset
+        from robomimic.utils.env_utils import get_env_type
 
         out, demos, _ = self._exported(tmp_path, mask={"valid": [5]})
+        with h5py.File(out, "r") as f:
+            env_meta = json.loads(f["data"].attrs["env_args"])
+        assert get_env_type(env_meta=env_meta) == 1
         ObsUtils.initialize_obs_utils_with_obs_specs(
             {"obs": {"low_dim": ["robot0_eef_pos"], "rgb": ["agentview_image"]}}
         )
@@ -4244,6 +4248,8 @@ class TestRobomimicDatasetAdapter:
             ("filter_duplicate", "more than once"),
             ("filter_unknown", "unknown demonstration"),
             ("filter_both_locations", "appears both"),
+            ("bad_total", "attribute is 999"),
+            ("non_canonical_demo", "demo_02"),
         ],
     )
     def test_import_invalid_files(self, tmp_path, case, match):
@@ -4280,6 +4286,10 @@ class TestRobomimicDatasetAdapter:
                 f["data"].create_group("mask").create_dataset(
                     "train", data=np.array([b"demo_0"], dtype="S")
                 )
+            elif case == "bad_total":
+                f["data"].attrs["total"] = 999
+            elif case == "non_canonical_demo":
+                f.copy("data/demo_0", "data/demo_02")
         with pytest.raises(ValueError, match=match):
             RobomimicDatasetAdapter().from_external(path)
 
@@ -4301,6 +4311,7 @@ class TestRobomimicDatasetAdapter:
             ("no_actions", "requires an 'actions'"),
             ("non_tensor", "non-tensor"),
             ("bad_done", "Non-binary done"),
+            ("negative_episode", "Demonstration numbers must be in"),
         ],
     )
     def test_export_validation(self, tmp_path, case, match):
@@ -4310,6 +4321,8 @@ class TestRobomimicDatasetAdapter:
             bad["episode"] = torch.tensor([9, 9, 9, 5, 0, 0, 0, 0])
         elif case == "gap_steps":
             bad["step"][1] = 5
+        elif case == "negative_episode":
+            bad["episode"][0] = -1
         elif case == "missing_next_obs":
             bad = bad.exclude(("next", "robot0_eef_pos"), ("next", "agentview_image"))
         elif case == "nested_obs":
@@ -4413,12 +4426,225 @@ class TestRobomimicDatasetAdapter:
             RobomimicDatasetAdapter(exclude_keys=["action"])
         with pytest.raises(ValueError, match="Invalid filter key name"):
             RobomimicDatasetAdapter(mask={"a/b": [0]})
+        with pytest.raises(ValueError, match="Invalid filter key name"):
+            RobomimicDatasetAdapter(mask={"a\x00b": [0]})
         with pytest.raises(ValueError, match="more than once"):
             RobomimicDatasetAdapter(mask={"train": [0, 0]})
         with pytest.raises(ValueError, match="missing required keys"):
             RobomimicDatasetAdapter(env_args={"env_name": "Lift"})
+        with pytest.raises(ValueError, match="missing required keys"):
+            RobomimicDatasetAdapter(
+                env_args={"env_name": "Lift", "env_type": "robosuite", "env_kwargs": {}}
+            )
+        with pytest.raises(ValueError, match="integer robomimic EnvType"):
+            RobomimicDatasetAdapter(
+                env_args={"env_name": "Lift", "type": "robosuite", "env_kwargs": {}}
+            )
+        with pytest.raises(ValueError, match="integer robomimic EnvType"):
+            RobomimicDatasetAdapter(
+                env_args={"env_name": "Lift", "type": True, "env_kwargs": {}}
+            )
+        with pytest.raises(ValueError, match=r"must be in \[0"):
+            RobomimicDatasetAdapter(demo_ids=[2**63])
+        with pytest.raises(ValueError, match=r"must be in \[0"):
+            RobomimicDatasetAdapter(mask={"train": [2**63]})
+        with pytest.raises(ValueError, match="Invalid key_map observation name"):
+            RobomimicDatasetAdapter(key_map={"a/b": "pos"})
         with pytest.raises(ValueError, match="positive"):
             RobomimicDatasetAdapter(batch_size=0)
+
+    def test_env_args_extra_keys_and_json_string(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        extra = {**self.ENV_ARGS, "seed": 7}
+        out = tmp_path / "extra.hdf5"
+        RobomimicDatasetAdapter(root=out, env_args=json.dumps(extra)).to_external(
+            TensorStorage(frames).as_dataset()
+        )
+        with h5py.File(out, "r") as f:
+            assert json.loads(f["data"].attrs["env_args"]) == extra
+
+    def test_canonical_demo_names_and_splits(self, tmp_path):
+        demos = {2: self._demo(1, 2), 10: self._demo(3, 10)}
+        path = self._fixture(
+            tmp_path / "splits.hdf5", demos, masks={"train": [2], "valid": [10]}
+        )
+        train = RobomimicDatasetAdapter(filter_key="train").from_external(path)
+        assert train.demo_ids == (2,)
+        assert len(train) == 1
+        np.testing.assert_array_equal(
+            train[0]["action"].numpy(), demos[2]["actions"][0]
+        )
+        train.close()
+        valid = RobomimicDatasetAdapter(filter_key="valid").from_external(path)
+        assert valid.demo_ids == (10,)
+        np.testing.assert_array_equal(
+            valid[0]["action"].numpy(), demos[10]["actions"][0]
+        )
+        valid.close()
+        # A leading-zero alias must not silently replace or merge with demo_2.
+        with h5py.File(path, "r+") as f:
+            f.copy("data/demo_2", "data/demo_02")
+            f["data/demo_02/actions"][0] = 0.0
+            f["mask"].create_dataset("alias", data=np.array([b"demo_02"], dtype="S"))
+        with pytest.raises(ValueError, match="demo_02"):
+            RobomimicDatasetAdapter().from_external(path)
+        # A filter naming a non-canonical alias of an existing demo is unknown.
+        phantom = self._fixture(
+            tmp_path / "phantom.hdf5", {2: demos[2]}, masks={"train": [2]}
+        )
+        with h5py.File(phantom, "r+") as f:
+            f["mask"].create_dataset("alias", data=np.array([b"demo_02"], dtype="S"))
+        with pytest.raises(ValueError, match="unknown demonstration"):
+            RobomimicDatasetAdapter().from_external(phantom)
+
+    def test_concurrent_publish_protection(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        rows = frames.unbind(0)
+        out = tmp_path / "race.hdf5"
+
+        class Late(list):
+            def __getitem__(self, index):
+                if index == 0:
+                    out.write_bytes(b"concurrent writer")
+                return super().__getitem__(index)
+
+        with pytest.raises(FileExistsError):
+            RobomimicDatasetAdapter(root=out, env_args=self.ENV_ARGS).to_external(
+                Late(rows)
+            )
+        assert out.read_bytes() == b"concurrent writer"
+        assert not list(tmp_path.glob(".robomimic-*"))
+
+    def test_short_and_over_batches_rejected(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        rows = frames.unbind(0)
+
+        class Short(list):
+            def __getitems__(self, indices):
+                return [self[i] for i in indices[:-1]]
+
+        class Over(list):
+            def __getitems__(self, indices):
+                return [self[i] for i in indices] + [self[0]]
+
+        for source in (Short(rows), Over(rows)):
+            out = tmp_path / "bad.hdf5"
+            with pytest.raises(ValueError, match="rows at offset"):
+                RobomimicDatasetAdapter(
+                    root=out, env_args=self.ENV_ARGS, batch_size=4
+                ).to_external(source)
+            assert not out.exists()
+            assert not list(tmp_path.glob(".robomimic-*"))
+
+    @pytest.mark.parametrize("batch_size", [1, 3, 4, 8])
+    def test_export_batch_sizes_roundtrip(self, tmp_path, batch_size):
+        out, demos, frames = self._exported(tmp_path, batch_size=batch_size)
+        with h5py.File(out, "r") as f:
+            assert f["data"].attrs["total"] == 8
+            for demo_id, d in demos.items():
+                assert (
+                    f[f"data/demo_{demo_id}"].attrs["num_samples"]
+                    == d["actions"].shape[0]
+                )
+        reimported = self._frames(RobomimicDatasetAdapter().from_external(out))
+        assert_allclose_td(reimported, frames)
+
+    @pytest.mark.parametrize("name", ["a/b", "actions", "a\x00b"])
+    def test_export_rejects_bad_obs_names(self, tmp_path, name):
+        _, _, frames = self._exported(tmp_path)
+        bad = frames.clone()
+        bad[name] = bad["robot0_eef_pos"].clone()
+        bad["next", name] = bad["next", "robot0_eef_pos"].clone()
+        out = tmp_path / "bad.hdf5"
+        with pytest.raises(ValueError, match="Invalid observation name|reserved"):
+            RobomimicDatasetAdapter(root=out, env_args=self.ENV_ARGS).to_external(
+                TensorStorage(bad).as_dataset()
+            )
+        assert not out.exists()
+        assert not list(tmp_path.glob(".robomimic-*"))
+
+    @pytest.mark.parametrize("dtype", ["u2", "u4", "u8", ">f4"])
+    def test_batched_dtype_parity(self, tmp_path, dtype):
+        demos = {0: self._demo(3, 0), 5: self._demo(1, 1), 9: self._demo(4, 2)}
+        path = self._fixture(tmp_path / "types.hdf5", demos)
+        raw = {}
+        with h5py.File(path, "r+") as f:
+            for demo_id, d in demos.items():
+                n = d["actions"].shape[0]
+                values = np.arange(n * 2, dtype=dtype).reshape(n, 2)
+                raw[demo_id] = values
+                for group in ("obs", "next_obs"):
+                    f[f"data/demo_{demo_id}/{group}/depth"] = values
+        ds = RobomimicDatasetAdapter().from_external(path)
+        starts = {0: 0, 5: 3, 9: 4}
+        indices = [7, 0, 3, 3, 5, 1]
+        batch = ds.__getitems__(indices)
+        assert batch["depth"].dtype == ds[0]["depth"].dtype
+        for i, index in enumerate(indices):
+            demo_id = max(d for d in starts if starts[d] <= index)
+            expected = raw[demo_id][index - starts[demo_id]]
+            np.testing.assert_array_equal(batch["depth"][i].numpy(), expected)
+            np.testing.assert_array_equal(ds[index]["depth"].numpy(), expected)
+        # Repeated indices must stay independent storage-wise.
+        array = batch["depth"].numpy()
+        before = array[3].copy()
+        array[2] = 0
+        np.testing.assert_array_equal(array[3], before)
+        ds.close()
+
+    def test_custom_fields_ignored_with_warning(self, tmp_path, caplog):
+        path = self._fixture(tmp_path / "fixture.hdf5")
+        with h5py.File(path, "r+") as f:
+            f["data/demo_0"].create_dataset("custom", data=np.zeros(3))
+        logger = robomimic_adapter.torchrl_logger
+        logger.addHandler(caplog.handler)
+        try:
+            ds = RobomimicDatasetAdapter().from_external(path)
+        finally:
+            logger.removeHandler(caplog.handler)
+        assert "custom" not in ds[0].keys()
+        assert any(
+            "non-standard per-demo entries" in record.getMessage()
+            for record in caplog.records
+        )
+        ds.close()
+
+    def test_terminated_truncated_merge_and_exclude(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        frames["next", "terminated"] = frames["next", "done"].clone()
+        frames["next", "truncated"] = torch.zeros(8, dtype=torch.bool)
+        source = TensorStorage(frames).as_dataset()
+        with pytest.raises(ValueError, match="must match"):
+            RobomimicDatasetAdapter(
+                root=tmp_path / "unmerged.hdf5", env_args=self.ENV_ARGS
+            ).to_external(source)
+        out = tmp_path / "merged.hdf5"
+        RobomimicDatasetAdapter(
+            root=out, env_args=self.ENV_ARGS, exclude_keys=["terminated", "truncated"]
+        ).to_external(source)
+        reimported = self._frames(RobomimicDatasetAdapter().from_external(out))
+        keys = reimported.keys(include_nested=True)
+        assert ("next", "terminated") not in keys
+        assert ("next", "truncated") not in keys
+        assert ("next", "done") in keys
+
+    def test_root_next_flags_stored_as_obs(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        frames["flag"] = torch.arange(8, dtype=torch.float32)
+        frames["next", "flag"] = torch.arange(8, dtype=torch.float32) + 100
+        out = tmp_path / "flags.hdf5"
+        RobomimicDatasetAdapter(root=out, env_args=self.ENV_ARGS).to_external(
+            TensorStorage(frames).as_dataset()
+        )
+        with h5py.File(out, "r") as f:
+            np.testing.assert_array_equal(f["data/demo_0/obs/flag"][()], np.arange(3))
+            np.testing.assert_array_equal(
+                f["data/demo_0/next_obs/flag"][()], np.arange(3) + 100
+            )
+        ds = RobomimicDatasetAdapter().from_external(out)
+        assert ds[0]["flag"].item() == 0.0
+        assert ds[0]["next", "flag"].item() == 100.0
+        ds.close()
 
     def test_docstring(self):
         parser = doctest.DocTestParser()

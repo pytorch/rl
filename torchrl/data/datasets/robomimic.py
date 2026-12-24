@@ -37,7 +37,10 @@ _DEFAULT_KEY_MAP: dict[str, NestedKey] = {
     "states": "states",
 }
 _FIXED_FIELDS = ("actions", "rewards", "dones", "states")
-_DEMO_PATTERN = re.compile(r"^demo_(\d+)$")
+# Canonical robomimic names: decimal without leading zeros, so that demo_2
+# and demo_02 can never alias the same demonstration.
+_DEMO_PATTERN = re.compile(r"demo_(0|[1-9][0-9]*)")
+_MAX_DEMO_ID = 2**63 - 1
 _NUMERIC_KINDS = "biuf"
 
 
@@ -58,6 +61,20 @@ def _check_overlap(paths: Sequence[tuple[str, ...]]) -> None:
         )
 
 
+def _check_hdf5_name(name: str, what: str) -> None:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\0" in name
+    ):
+        raise ValueError(
+            f"Invalid {what} {name!r}; names must be non-empty single HDF5 link "
+            "components without '/', NUL, '.' or '..'."
+        )
+
+
 def _as_int(value: Any, what: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
         raise ValueError(f"{what} must be an integer, got {value!r}.")
@@ -65,8 +82,11 @@ def _as_int(value: Any, what: str) -> int:
 
 
 def _demo_id(name: str) -> int | None:
-    match = _DEMO_PATTERN.match(name)
-    return int(match.group(1)) if match is not None else None
+    match = _DEMO_PATTERN.fullmatch(name)
+    if match is None:
+        return None
+    value = int(match.group(1))
+    return value if value <= _MAX_DEMO_ID else None
 
 
 def _read_filter_dataset(
@@ -120,7 +140,8 @@ def _scan_file(
         elif name != "mask":
             raise ValueError(
                 f"Unexpected entry {name!r} under 'data'; expected demonstration "
-                "groups named 'demo_<id>' and an optional 'mask' group."
+                "groups named 'demo_<id>' with canonical decimal ids (no leading "
+                "zeros, at most 2**63 - 1) and an optional 'mask' group."
             )
     if not demo_ids:
         raise ValueError("The dataset contains no demonstration groups.")
@@ -129,6 +150,7 @@ def _scan_file(
 
     lengths: dict[int, int] = {}
     schema: dict[str, tuple[tuple[int, ...], np.dtype]] = {}
+    extra_fields: set[str] = set()
     has_states: bool | None = None
     obs_names: tuple[str, ...] | None = None
     for demo_id in demo_ids:
@@ -193,6 +215,26 @@ def _scan_file(
                     f"demo_{demo_id}/{path} has shape/dtype {signature}, but "
                     f"previous demonstrations have {expected}."
                 )
+        extra_fields.update(
+            entry
+            for entry in grp
+            if entry not in ("actions", "rewards", "dones", "states", "obs", "next_obs")
+        )
+
+    if extra_fields:
+        torchrl_logger.warning(
+            "Ignoring non-standard per-demo entries %s; only actions, rewards, "
+            "dones, states, obs and next_obs are imported.",
+            sorted(extra_fields),
+        )
+    total = data.attrs.get("total")
+    if total is not None:
+        total = _as_int(total, "The 'total' attribute")
+        if total != sum(lengths.values()):
+            raise ValueError(
+                f"The 'total' attribute is {total}, but the demonstrations sum "
+                f"to {sum(lengths.values())} samples."
+            )
 
     env_args = data.attrs.get("env_args")
     if env_args is not None:
@@ -333,15 +375,17 @@ class _RobomimicDataset(Dataset[TensorDictBase]):
         position = bisect_right(self._offsets, index) - 1
         return position, self.demo_ids[position], index - self._offsets[position]
 
-    def _to_tensor(self, array: np.ndarray, *, done: bool, where: str) -> torch.Tensor:
+    def _to_array(self, array: np.ndarray, *, done: bool, where: str) -> np.ndarray:
+        # torch.as_tensor rejects non-native byte order; normalize first.
+        array = array.astype(array.dtype.newbyteorder("="), copy=False)
         if done:
             if not ((array == 0) | (array == 1)).all():
                 raise ValueError(
                     f"Non-binary done value in {where}; robomimic dones must be "
                     "0 or 1 to convert to boolean TensorDict flags."
                 )
-            return torch.as_tensor(array.astype(np.bool_))
-        return torch.as_tensor(array)
+            return array.astype(np.bool_)
+        return array
 
     def __getitem__(self, index: int) -> TensorDictBase:
         position, demo_id, row = self._locate(index)
@@ -350,8 +394,10 @@ class _RobomimicDataset(Dataset[TensorDictBase]):
         for key, path, done in self._entries:
             result.set(
                 key,
-                self._to_tensor(
-                    grp[path][row], done=done, where=f"demo_{demo_id}/{path}"
+                torch.as_tensor(
+                    self._to_array(
+                        grp[path][row], done=done, where=f"demo_{demo_id}/{path}"
+                    )
                 ),
             )
         result.set(self._episode_key, torch.tensor(demo_id, dtype=torch.int64))
@@ -366,28 +412,30 @@ class _RobomimicDataset(Dataset[TensorDictBase]):
         by_demo: dict[int, list[tuple[int, int]]] = {}
         for out_pos, (position, _, row) in enumerate(located):
             by_demo.setdefault(position, []).append((out_pos, row))
-        columns: dict[tuple[str, ...], torch.Tensor] = {}
+        # Gather and scatter in NumPy: torch index_put is not implemented for
+        # uint16/uint32/uint64, which single-row reads support.
+        columns: dict[tuple[str, ...], np.ndarray] = {}
         for position, requests in by_demo.items():
             demo_id = self.demo_ids[position]
             grp = self._h5[f"data/demo_{demo_id}"]
             rows = sorted({row for _, row in requests})
             local = {row: i for i, row in enumerate(rows)}
-            gather = torch.tensor([local[row] for _, row in requests])
-            out_positions = torch.tensor([out_pos for out_pos, _ in requests])
+            gather = np.array([local[row] for _, row in requests])
+            out_positions = np.array([out_pos for out_pos, _ in requests])
             for key, path, done in self._entries:
-                batch = self._to_tensor(
+                batch = self._to_array(
                     grp[path][rows], done=done, where=f"demo_{demo_id}/{path}"
                 )
                 column = columns.get(key)
                 if column is None:
-                    column = torch.empty(
+                    column = np.empty(
                         (len(indices), *batch.shape[1:]), dtype=batch.dtype
                     )
                     columns[key] = column
                 # Advanced indexing copies, so repeated indices stay independent.
                 column[out_positions] = batch[gather]
         for key, column in columns.items():
-            result.set(key, column)
+            result.set(key, torch.as_tensor(column))
         result.set(
             self._episode_key,
             torch.tensor([demo_id for _, demo_id, _ in located], dtype=torch.int64),
@@ -428,9 +476,14 @@ class RobomimicDatasetAdapter:
     ``key_map`` overrides any of these names. Each item also carries the
     original demonstration number and the within-demo step index under
     ``episode_key`` and ``step_key``, preserving episode boundaries and sparse
-    demonstration numbering for trajectory samplers. Stored tensor shapes and
-    dtypes are preserved, except ``dones``, which are normalized to boolean
-    flags (non-binary values are rejected). The returned dataset exposes
+    demonstration numbering for trajectory samplers. Demonstration groups must
+    use canonical names ``demo_<id>`` with decimal ids without leading zeros
+    (``demo_02`` is rejected, not aliased to ``demo_2``); ids must fit in
+    ``[0, 2**63 - 1]``. Stored tensor shapes and dtypes are preserved, except
+    ``dones``, which are normalized to boolean flags (non-binary values are
+    rejected), and non-native byte order, which is converted to native so
+    single-row and batched reads support the same dtypes (including ``uint16``,
+    ``uint32`` and ``uint64``). The returned dataset exposes
     ``demo_ids``, ``env_args`` and ``filter_keys`` attributes and a ``close``
     method; it reopens its HDF5 handle per process, so DataLoader workers
     under both fork and spawn read safely.
@@ -445,21 +498,34 @@ class RobomimicDatasetAdapter:
     never synthesizes ``next_obs`` by shifting observations, so the first
     frame of one demonstration can never leak into the last frame of the
     previous one. Data is streamed to disk in ``batch_size`` chunks through
-    resizable datasets, keeping host memory proportional to one batch.
-    Existing files are protected: export refuses to overwrite ``root`` unless
-    ``overwrite=True``, writes through a temporary file that is atomically
-    renamed on success, and removes the temporary file on failure.
+    resizable datasets, keeping host memory proportional to one batch (plus
+    O(number of demonstrations) bookkeeping). Every batch is checked against
+    the source's declared length, so a source returning short batches fails
+    loudly instead of silently dropping rows. Existing files are protected:
+    export refuses to overwrite ``root`` unless ``overwrite=True`` and
+    publishes atomically and exclusively (a file created concurrently after
+    the initial check is never replaced), writes through a temporary file,
+    and removes the temporary file on failure.
 
     Limitations. robomimic ``dones`` conflate termination and truncation;
     TorchRL ``("next", "terminated")`` and ``("next", "truncated")`` cannot be
-    represented separately and must be merged explicitly by the caller before
-    export. Per-step numbers are not stored in the format, so only the order
-    of steps within a demonstration is preserved, not their absolute values.
-    Per-demo ``model_file`` and other custom attributes are not imported.
+    represented separately: merge them into ``("next", "done")`` explicitly
+    before export and pass both original keys to ``exclude_keys``, otherwise
+    export refuses the unmatched observations. Flags stored under the same
+    name at the root and under ``"next"`` are treated as observation
+    modalities, not terminal flags. Per-step numbers are not stored in the
+    format, so only the order of steps within a demonstration is preserved,
+    not their absolute values. Per-demo ``model_file`` and other custom
+    attributes are not imported; non-standard per-demo datasets are ignored
+    with a warning (only ``actions``, ``rewards``, ``dones``, ``states``,
+    ``obs`` and ``next_obs`` are read). When present, the ``data`` group's
+    ``total`` attribute is checked against the sum of demonstration lengths.
     Non-tensor entries are not supported. robomimic conventions recommend
     ``uint8`` channel-last images and actions normalized to [-1, 1]; the
     adapter preserves whatever is stored and does not enforce these
-    conventions.
+    conventions. Closing the dataset releases its handle, but some platforms
+    keep the file locked briefly afterwards; do not assume the path can be
+    rewritten immediately after ``close`` on every platform.
 
     References:
         Mandlekar et al., "What Matters in Learning from Offline Human
@@ -472,20 +538,25 @@ class RobomimicDatasetAdapter:
             is created if missing.
         overwrite (bool, optional): whether export may replace an existing
             ``root`` file. Defaults to ``False``; an existing file raises
-            ``FileExistsError`` and is left untouched on any failure.
+            ``FileExistsError`` and is left untouched on any failure, including
+            a file created concurrently while the export is running.
         env_args (Mapping or str or None, optional): environment metadata
             written to the ``data`` group's ``env_args`` attribute, as a JSON
-            object with ``env_name``, ``env_type`` and ``env_kwargs`` keys
-            (a JSON string is accepted and validated). Defaults to ``None``;
-            required for export.
+            object with ``env_name``, ``type`` and ``env_kwargs`` keys, matching
+            the native robomimic contract: ``type`` is an integer ``EnvType``
+            (1=robosuite, 2=gym, 3=ig_momart), not a string such as
+            ``"robosuite"``. Extra keys are preserved verbatim. A JSON string
+            is accepted and validated. Defaults to ``None``; required for
+            export.
         key_map (Mapping[str, NestedKey] or None, optional): overrides from
             robomimic field or observation names to TensorDict keys, used in
             both directions. Defaults to ``None``, using ``"action"``,
             ``("next", "reward")``, ``("next", "done")``, ``"states"`` and
-            identity mapping for observation modalities. Observation targets
-            must not start with ``"next"``; duplicate or overlapping targets
-            are refused. Nested source observation keys require an explicit
-            entry on export.
+            identity mapping for observation modalities. Observation names must
+            be valid single HDF5 link components and must not collide with the
+            fixed field names; observation targets must not start with
+            ``"next"``; duplicate or overlapping targets are refused. Nested
+            source observation keys require an explicit entry on export.
         episode_key (NestedKey, optional): source key holding the integer
             demonstration number, and imported key where it is written.
             Defaults to ``"episode"``.
@@ -506,19 +577,22 @@ class RobomimicDatasetAdapter:
             Defaults to ``None``. Mutually exclusive with ``demo_ids``.
         demo_ids (Sequence[int] or None, optional): import-only explicit
             demonstration numbers to expose, in any order (sorted
-            numerically). Defaults to ``None``. Unknown or duplicate numbers
-            are refused. Mutually exclusive with ``filter_key``.
+            numerically). Defaults to ``None``. Numbers must lie in
+            ``[0, 2**63 - 1]``; unknown or duplicate numbers are refused.
+            Mutually exclusive with ``filter_key``.
         load_next_obs (bool, optional): whether import reads the ``next_obs``
             group. Defaults to ``True``. When ``False``, files without
             ``next_obs`` are accepted and items carry no next observations.
         mask (Mapping[str, Sequence[int]] or None, optional): named filter
             keys written on export, mapping split names to demonstration
-            numbers. Defaults to ``None``. Names must be non-empty and free
-            of ``"/"``; numbers must be unique per split and refer to
-            exported demonstrations.
-        batch_size (int, optional): maximum frames read or written at once.
+            numbers. Defaults to ``None``. Names must be valid single HDF5
+            link components (non-empty, no ``"/"``, NUL, ``"."`` or ``".."``);
+            numbers must be unique per split, lie in ``[0, 2**63 - 1]`` and
+            refer to exported demonstrations.
+        batch_size (int, optional): maximum frames written per export batch.
             Defaults to 256. Reduce for large cameras to limit host staging
-            memory.
+            memory. Import batching is controlled by the caller's DataLoader,
+            not by this argument.
 
     Examples:
         >>> import tempfile
@@ -540,7 +614,7 @@ class RobomimicDatasetAdapter:
         >>> with tempfile.TemporaryDirectory() as directory:
         ...     adapter = RobomimicDatasetAdapter(
         ...         root=Path(directory) / "demos.hdf5",
-        ...         env_args={"env_name": "Lift", "env_type": "robosuite", "env_kwargs": {}},
+        ...         env_args={"env_name": "Lift", "type": 1, "env_kwargs": {}},
         ...         mask={"valid": [0]},
         ...     )
         ...     path = replay.export(adapter, trajectory_key="episode", step_key="step")
@@ -606,12 +680,14 @@ class RobomimicDatasetAdapter:
         self.step_key = _key_tuple(step_key)
         _check_overlap([*targets, self.episode_key, self.step_key])
         for name, target in self.key_map.items():
-            if name not in _FIXED_FIELDS and _key_tuple(target)[0] == "next":
-                raise ValueError(
-                    f"Observation mapping {name!r} targets a key under 'next'; "
-                    "imported observations live at the root and their next "
-                    "counterparts are derived automatically."
-                )
+            if name not in _FIXED_FIELDS:
+                _check_hdf5_name(name, "key_map observation name")
+                if _key_tuple(target)[0] == "next":
+                    raise ValueError(
+                        f"Observation mapping {name!r} targets a key under 'next'; "
+                        "imported observations live at the root and their next "
+                        "counterparts are derived automatically."
+                    )
         self.exclude_keys = tuple(_key_tuple(key) for key in (exclude_keys or ()))
         _check_overlap([*targets, self.episode_key, self.step_key, *self.exclude_keys])
 
@@ -631,8 +707,11 @@ class RobomimicDatasetAdapter:
         self.filter_key = filter_key
         if demo_ids is not None:
             demo_ids = tuple(_as_int(demo, "demo_ids entries") for demo in demo_ids)
-            if any(demo < 0 for demo in demo_ids):
-                raise ValueError("demo_ids must be non-negative.")
+            if any(not 0 <= demo <= _MAX_DEMO_ID for demo in demo_ids):
+                raise ValueError(
+                    f"demo_ids must be in [0, {_MAX_DEMO_ID}] to match canonical "
+                    "robomimic demonstration names."
+                )
             if len(set(demo_ids)) != len(demo_ids):
                 raise ValueError("demo_ids contains duplicate demonstration numbers.")
         self.demo_ids = demo_ids
@@ -651,14 +730,23 @@ class RobomimicDatasetAdapter:
                 raise ValueError("env_args must be a valid JSON string.") from error
         if not isinstance(env_args, Mapping):
             raise TypeError("env_args must be a mapping or a JSON string.")
-        missing = {"env_name", "env_type", "env_kwargs"} - set(env_args)
+        missing = {"env_name", "type", "env_kwargs"} - set(env_args)
         if missing:
             raise ValueError(
                 f"env_args is missing required keys {sorted(missing)}; robomimic "
-                "expects env_name, env_type and env_kwargs."
+                "expects env_name, type and env_kwargs."
+            )
+        env_type = env_args["type"]
+        if isinstance(env_type, bool) or not isinstance(env_type, (int, np.integer)):
+            raise ValueError(
+                "env_args['type'] must be an integer robomimic EnvType "
+                "(1=robosuite, 2=gym, 3=ig_momart), not a string such as "
+                "'robosuite'; native robomimic reads this field as an integer."
             )
         try:
-            return json.dumps(dict(env_args))
+            payload = dict(env_args)
+            payload["type"] = int(env_type)
+            return json.dumps(payload)
         except (TypeError, ValueError) as error:
             raise ValueError("env_args must be JSON-serializable.") from error
 
@@ -668,15 +756,12 @@ class RobomimicDatasetAdapter:
     ) -> dict[str, tuple[int, ...]]:
         validated: dict[str, tuple[int, ...]] = {}
         for name, demos in (mask or {}).items():
-            if not isinstance(name, str) or not name or "/" in name:
-                raise ValueError(
-                    f"Invalid filter key name {name!r}; names must be non-empty "
-                    "and cannot contain '/'."
-                )
+            _check_hdf5_name(name, "filter key name")
             ids = tuple(_as_int(demo, f"mask[{name!r}] entries") for demo in demos)
-            if any(demo < 0 for demo in ids):
+            if any(not 0 <= demo <= _MAX_DEMO_ID for demo in ids):
                 raise ValueError(
-                    f"mask[{name!r}] contains negative demonstration numbers."
+                    f"mask[{name!r}] demonstration numbers must be in "
+                    f"[0, {_MAX_DEMO_ID}]."
                 )
             if len(set(ids)) != len(ids):
                 raise ValueError(
@@ -794,6 +879,7 @@ class RobomimicDatasetAdapter:
         }
         metadata = {self.episode_key, self.step_key}
         plan: list[tuple[tuple[str, ...], str, str]] = []
+        seen: set[tuple[str, str]] = set()
         # leaves_only=True hides non-tensor leaves, so iterate all nodes and
         # skip intermediate TensorDicts to catch them. NonTensorStack is a
         # TensorDictBase subclass but is a non-tensor leaf, not a namespace.
@@ -830,6 +916,18 @@ class RobomimicDatasetAdapter:
                     f"Nested observation key {key!r} has no robomimic name; "
                     "add an explicit key_map entry or exclude it."
                 )
+            _check_hdf5_name(name, "observation name")
+            if name in _FIXED_FIELDS:
+                raise ValueError(
+                    f"Observation name {name!r} is reserved for a robomimic fixed "
+                    "field; rename the key or map it to a different name."
+                )
+            if (kind, name) in seen:
+                raise ValueError(
+                    f"Duplicate robomimic {kind} name {name!r}; two source keys "
+                    "would write the same dataset."
+                )
+            seen.add((kind, name))
             plan.append((key, kind, name))
         obs_names = {name for _, kind, name in plan if kind == "obs"}
         next_names = {name for _, kind, name in plan if kind == "next_obs"}
@@ -847,6 +945,17 @@ class RobomimicDatasetAdapter:
         for field in ("rewards", "dones"):
             if not any(kind == field for _, kind, _ in plan):
                 raise ValueError(f"robomimic export requires a {field!r} field.")
+        # The written names must map back to distinct TensorDict keys on import.
+        import_targets: list[tuple[str, ...]] = []
+        for key, kind, name in plan:
+            if kind == "next_obs":
+                continue
+            if kind in _FIXED_FIELDS:
+                import_targets.append(key)
+            else:
+                target = _key_tuple(self.key_map.get(name, name))
+                import_targets.extend((target, ("next", *target)))
+        _check_overlap([*import_targets, self.episode_key, self.step_key])
         return plan
 
     @staticmethod
@@ -884,7 +993,11 @@ class RobomimicDatasetAdapter:
             dataset (Dataset[TensorDictBase]): finite map-style source with
                 unbatched frames, grouped by demonstration number and ordered
                 by consecutive step within each group. Demonstration numbers
-                must increase across groups; sparse numbers are preserved.
+                must increase across groups, lie in ``[0, 2**63 - 1]`` and are
+                preserved as canonical ``demo_<id>`` names. Each batch must
+                return exactly the requested rows; batch lengths are verified
+                against ``len(dataset)`` so short batches fail instead of
+                silently dropping data.
 
         Returns:
             Path: path of the written HDF5 file (``root``), readable by
@@ -897,6 +1010,7 @@ class RobomimicDatasetAdapter:
             raise ValueError("Export requires env_args.")
         if not len(dataset):
             raise ValueError("Cannot export an empty robomimic dataset.")
+        expected_total = len(dataset)
         root = self.root
         if root.exists() and not self.overwrite:
             raise FileExistsError(
@@ -936,6 +1050,13 @@ class RobomimicDatasetAdapter:
                         "robomimic export requires dense, unbatched TensorDict "
                         "source items."
                     )
+                expected = min(self.batch_size, expected_total - offset)
+                if len(batch) != expected:
+                    raise ValueError(
+                        f"The source returned {len(batch)} rows at offset {offset}, "
+                        f"expected {expected}; every requested row must be returned "
+                        "so no demonstration data is silently dropped."
+                    )
                 metadata = []
                 for key in (self.episode_key, self.step_key):
                     value = batch.get(key)
@@ -953,9 +1074,14 @@ class RobomimicDatasetAdapter:
                     ):
                         raise ValueError(f"{key!r} must contain one integer per frame.")
                     metadata.append(value.detach().cpu().numpy().reshape(-1))
-                episodes, steps = metadata
+                episodes, steps = (array.astype(np.int64) for array in metadata)
                 if (steps < 0).any():
                     raise ValueError("Frame steps must be non-negative.")
+                if (episodes < 0).any() or (episodes > _MAX_DEMO_ID).any():
+                    raise ValueError(
+                        f"Demonstration numbers must be in [0, {_MAX_DEMO_ID}] "
+                        "to produce canonical 'demo_<id>' names."
+                    )
                 if plan is None:
                     plan = self._export_plan(batch)
                     for key, value in batch.items(
@@ -1059,6 +1185,11 @@ class RobomimicDatasetAdapter:
                         handle[size:] = chunk
                     current_length += end - start
                 offset += len(batch)
+            if offset != expected_total:
+                raise ValueError(
+                    f"Exported {offset} rows, but the source declared "
+                    f"{expected_total}; the source must be fully consumed."
+                )
             demo_group.attrs["num_samples"] = current_length
             demo_lengths.append(current_length)
             data.attrs["total"] = sum(demo_lengths)
@@ -1078,7 +1209,14 @@ class RobomimicDatasetAdapter:
                     )
             file.close()
             file = None
-            os.replace(tmp_path, root)
+            if self.overwrite:
+                os.replace(tmp_path, root)
+            else:
+                # Hard-linking fails atomically if root appeared after the
+                # initial existence check, so a concurrent writer's file is
+                # never silently replaced. Same directory, same filesystem.
+                os.link(tmp_path, root)
+                os.unlink(tmp_path)
         except BaseException:
             if file is not None:
                 with suppress(Exception):
