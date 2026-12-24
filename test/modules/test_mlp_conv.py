@@ -364,6 +364,23 @@ class TestBatchRenorm:
         brn.eval()
         torch.testing.assert_close(bn(data_test), brn(data_test))
 
+    @pytest.mark.parametrize("shape", [(8, 5), (8, 5, 3), (1, 5, 50), (2, 5, 4, 4)])
+    def test_batchrenorm_running_stats(self, shape):
+        torch.manual_seed(0)
+        bn_cls = torch.nn.BatchNorm2d if len(shape) == 4 else torch.nn.BatchNorm1d
+        bn = bn_cls(5, momentum=0.1, eps=1e-5)
+        brn = BatchRenorm1d(5, momentum=0.1, eps=1e-5, warmup_steps=10)
+        for _ in range(3):
+            data = torch.randn(shape) * 2 + 1
+            torch.testing.assert_close(brn(data), bn(data))
+        torch.testing.assert_close(brn.running_mean, bn.running_mean)
+        torch.testing.assert_close(brn.running_var, bn.running_var)
+
+        bn.eval()
+        brn.eval()
+        data = torch.randn(shape)
+        torch.testing.assert_close(brn(data), bn(data))
+
 
 def test_convnetblock_uses_both_resnets():
     """Regression test for https://github.com/pytorch/rl/issues/3519."""
