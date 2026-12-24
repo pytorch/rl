@@ -1,17 +1,60 @@
 {
-  "generated_at": "2026-12-23T06:18:24.369444+00:00",
+  "generated_at": "2026-12-24T06:16:48.702024+00:00",
   "analysis_period": {
     "start": "2026-12-21",
-    "end": "2026-12-22",
+    "end": "2026-12-24",
     "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 33337,
-    "flaky_count": 0,
-    "new_flaky_count": 0,
+    "total_tests": 33349,
+    "flaky_count": 2,
+    "new_flaky_count": 2,
     "resolved_count": 0
   },
-  "flaky_tests": [],
+  "flaky_tests": [
+    {
+      "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac]",
+      "executions": 19,
+      "failures": 11,
+      "failure_rate": 0.5789,
+      "flaky_score": 0.8421,
+      "passed": 8,
+      "failed": 11,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 1.399,
+      "recent_failures": [
+        "2026-12-21T22:06:29Z",
+        "2026-12-21T22:08:05Z",
+        "2026-12-22T03:54:41Z",
+        "2026-12-22T06:07:10Z",
+        "2026-12-22T06:25:11Z"
+      ],
+      "first_seen_flaky": "2026-12-21T05:27:51Z",
+      "is_new": true
+    },
+    {
+      "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac-async]",
+      "executions": 19,
+      "failures": 11,
+      "failure_rate": 0.5789,
+      "flaky_score": 0.8421,
+      "passed": 8,
+      "failed": 11,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 2.71,
+      "recent_failures": [
+        "2026-12-21T22:06:29Z",
+        "2026-12-21T22:08:05Z",
+        "2026-12-22T03:54:41Z",
+        "2026-12-22T06:07:10Z",
+        "2026-12-22T06:25:11Z"
+      ],
+      "first_seen_flaky": "2026-12-21T05:27:51Z",
+      "is_new": true
+    }
+  ],
   "thresholds": {
     "min_failure_rate": 0.05,
     "max_failure_rate": 0.95,
