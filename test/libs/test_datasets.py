@@ -2076,7 +2076,23 @@ class TestAtariDQN:
 
 @pytest.fixture(scope="class")
 def openx_cache_root(tmp_path_factory):
-    return tmp_path_factory.mktemp("openx")
+    datasets = pytest.importorskip("datasets")
+    source = datasets.load_dataset(
+        "jxu124/OpenX-Embodiment", "cmu_stretch", split="train", trust_remote_code=True
+    )
+
+    # Reuse the local Arrow data, but give each stream its own iterator and shuffle.
+    def load_openx(path, name, *, streaming, split, **kwargs):
+        assert (path, name, split) == (
+            "jxu124/OpenX-Embodiment",
+            "cmu_stretch",
+            "train",
+        )
+        return source.to_iterable_dataset() if streaming else source
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(datasets, "load_dataset", load_openx)
+        yield tmp_path_factory.mktemp("openx")
 
 
 @pytest.mark.parametrize(
