@@ -26,6 +26,7 @@ from tensordict.nn import (
 )
 from tensordict.utils import NestedKey
 
+from torchrl.modules.distributions import Delta, TanhDelta
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import _sum_td_features
 
@@ -274,6 +275,15 @@ class BCLoss(LossModule):
         ):
             tensordict = self.actor_network(tensordict)
 
+            dist = None
+            if self.loss_function is None and isinstance(
+                self.actor_network, ProbabilisticTensorDictSequential
+            ):
+                dist = self.actor_network.get_dist(tensordict)
+                if isinstance(dist, (Delta, TanhDelta)):
+                    # deterministic policy, use a regression loss
+                    dist = None
+
             if self.loss_function is not None:
                 # Use provided loss function on predicted and expert actions
                 action_pred = self._get_prediction(tensordict, action_expert)
@@ -294,10 +304,15 @@ class BCLoss(LossModule):
                         )
                 else:
                     loss = self.loss_function(action_pred, action_expert)
-            elif (
-                not isinstance(self.actor_network, ProbabilisticTensorDictSequential)
-                and self.tensor_keys.action in tensordict
-            ):
+            elif dist is not None:
+                if isinstance(dist, CompositeDistribution):
+                    log_prob = dist.log_prob(expert_tensordict)
+                    if is_tensor_collection(log_prob):
+                        log_prob = _sum_td_features(log_prob)
+                else:
+                    log_prob = dist.log_prob(action_expert)
+                loss = -log_prob
+            elif self.tensor_keys.action in tensordict:
                 # Determine loss type based on action dtype and actor structure
 
                 # Priority 1: If expert actions are discrete (integers), use cross-entropy
@@ -321,12 +336,7 @@ class BCLoss(LossModule):
             else:
                 # Use distribution-based negative log probability
                 dist = self.actor_network.get_dist(tensordict)
-                if isinstance(dist, CompositeDistribution):
-                    log_prob = dist.log_prob(expert_tensordict)
-                    if is_tensor_collection(log_prob):
-                        log_prob = _sum_td_features(log_prob)
-                else:
-                    log_prob = dist.log_prob(action_expert)
+                log_prob = dist.log_prob(action_expert)
                 loss = -log_prob
 
         mask = None

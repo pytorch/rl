@@ -16,7 +16,12 @@ from tensordict.nn import (
 from torch import nn
 
 from torchrl.data.tensor_specs import Bounded
-from torchrl.modules.distributions import NormalParamExtractor, TanhNormal
+from torchrl.modules.distributions import (
+    Delta,
+    NormalParamExtractor,
+    TanhDelta,
+    TanhNormal,
+)
 from torchrl.modules.tensordict_module.actors import Actor, ProbabilisticActor
 from torchrl.objectives import BCLoss
 
@@ -179,6 +184,19 @@ class TestBCLoss:
             batch_size=batch,
         )
         expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("dist_cls", [Delta, TanhDelta])
+    def test_delta_actor_mse(self, dist_cls):
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                nn.Linear(4, 2), in_keys=["observation"], out_keys=["param"]
+            ),
+            in_keys=["param"],
+            distribution_class=dist_cls,
+        )
+        td = self._make_batch()
+        expected = nn.functional.mse_loss(actor(td.clone())["action"], td["action"])
         torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
 
     @pytest.mark.parametrize("aggregate", [False, True])
