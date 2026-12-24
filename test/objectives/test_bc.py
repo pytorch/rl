@@ -7,7 +7,12 @@ from __future__ import annotations
 import pytest
 import torch
 from tensordict import TensorDict
-from tensordict.nn import TensorDictModule
+from tensordict.nn import (
+    CompositeDistribution,
+    set_composite_lp_aggregate,
+    TensorDictModule,
+    TensorDictSequential,
+)
 from torch import nn
 
 from torchrl.data.tensor_specs import Bounded
@@ -175,6 +180,47 @@ class TestBCLoss:
         )
         expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
         torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("aggregate", [False, True])
+    def test_composite_nll(self, aggregate):
+        params = TensorDictSequential(
+            TensorDictModule(
+                nn.Linear(4, 7), in_keys=["observation"], out_keys=["hidden"]
+            ),
+            TensorDictModule(
+                lambda x: (x[..., :2], x[..., 2:4].exp(), x[..., 4:]),
+                in_keys=["hidden"],
+                out_keys=[
+                    ("params", "cont", "loc"),
+                    ("params", "cont", "scale"),
+                    ("params", "disc", "logits"),
+                ],
+            ),
+        )
+        actor = ProbabilisticActor(
+            params,
+            in_keys=["params"],
+            distribution_class=CompositeDistribution,
+            distribution_kwargs={
+                "distribution_map": {
+                    "cont": TanhNormal,
+                    "disc": torch.distributions.Categorical,
+                },
+                "name_map": {"cont": ("action", "cont"), "disc": ("action", "disc")},
+            },
+        )
+        action = TensorDict(
+            cont=torch.rand(8, 2) - 0.5, disc=torch.randint(3, (8,)), batch_size=[8]
+        )
+        td = TensorDict(observation=torch.randn(8, 4), action=action, batch_size=[8])
+        out = params(td.clone())["params"]
+        expected = TanhNormal(**out["cont"]).log_prob(action["cont"])
+        expected += torch.distributions.Categorical(**out["disc"]).log_prob(
+            action["disc"]
+        )
+        with set_composite_lp_aggregate(aggregate):
+            loss = BCLoss(actor)(td)["loss_bc"]
+        torch.testing.assert_close(loss, -expected.mean())
 
     @pytest.mark.parametrize("loss_function", ["cross_entropy", None])
     @pytest.mark.parametrize("trailing_dim", [False, True])

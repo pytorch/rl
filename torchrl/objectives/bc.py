@@ -12,11 +12,22 @@ from typing import Literal
 
 import torch
 import torch.nn.functional as F
-from tensordict import TensorDict, TensorDictBase, TensorDictParams
-from tensordict.nn import dispatch, ProbabilisticTensorDictSequential, TensorDictModule
+from tensordict import (
+    is_tensor_collection,
+    TensorDict,
+    TensorDictBase,
+    TensorDictParams,
+)
+from tensordict.nn import (
+    CompositeDistribution,
+    dispatch,
+    ProbabilisticTensorDictSequential,
+    TensorDictModule,
+)
 from tensordict.utils import NestedKey
 
 from torchrl.objectives.common import LossModule
+from torchrl.objectives.utils import _sum_td_features
 
 
 class BCLoss(LossModule):
@@ -251,6 +262,7 @@ class BCLoss(LossModule):
         Returns:
             TensorDict with key "loss_bc".
         """
+        expert_tensordict = tensordict
         tensordict = tensordict.copy()
 
         # Get expert action
@@ -309,7 +321,12 @@ class BCLoss(LossModule):
             else:
                 # Use distribution-based negative log probability
                 dist = self.actor_network.get_dist(tensordict)
-                log_prob = dist.log_prob(action_expert)
+                if isinstance(dist, CompositeDistribution):
+                    log_prob = dist.log_prob(expert_tensordict)
+                    if is_tensor_collection(log_prob):
+                        log_prob = _sum_td_features(log_prob)
+                else:
+                    log_prob = dist.log_prob(action_expert)
                 loss = -log_prob
 
         mask = None
