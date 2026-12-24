@@ -43,6 +43,13 @@ def rand_one_hot(values: torch.Tensor, do_softmax: bool = True) -> torch.Tensor:
     return out
 
 
+def _one_hot_to_index(value: torch.Tensor) -> torch.Tensor:
+    # argmax does not support boolean tensors, the default dtype of OneHot specs
+    if value.dtype == torch.bool:
+        value = value.int()
+    return value.argmax(dim=-1)
+
+
 class _one_hot_wrapper:
     def __init__(self, parent_dist):
         self.parent_dist = parent_dist
@@ -119,7 +126,7 @@ class OneHotCategorical(D.Categorical):
             self.num_samples = probs.shape[-1]
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
-        return super().log_prob(value.argmax(dim=-1))
+        return super().log_prob(_one_hot_to_index(value))
 
     @property
     def mode(self) -> torch.Tensor:
@@ -550,7 +557,7 @@ class MaskedOneHotCategorical(MaskedCategorical):
         return F.one_hot(self.logits.argmax(dim=-1), self.num_samples)
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
-        return super().log_prob(value.argmax(dim=-1))
+        return super().log_prob(_one_hot_to_index(value))
 
     def rsample(self, sample_shape: torch.Size | Sequence = None) -> torch.Tensor:
         if sample_shape is None:
