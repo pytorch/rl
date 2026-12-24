@@ -13,11 +13,7 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from tensordict import TensorDict, TensorDictBase, TensorDictParams
-from tensordict.nn import (
-    dispatch,
-    ProbabilisticTensorDictSequential,
-    TensorDictModule,
-)
+from tensordict.nn import dispatch, ProbabilisticTensorDictSequential, TensorDictModule
 from tensordict.utils import NestedKey
 
 from torchrl.objectives.common import LossModule
@@ -220,9 +216,7 @@ class BCLoss(LossModule):
             target = target.movedim(-1, class_dim)
         elif target.ndim == logits.ndim:
             target = target.squeeze(-1)
-        return F.cross_entropy(
-            logits.movedim(-1, class_dim), target, reduction="none"
-        )
+        return F.cross_entropy(logits.movedim(-1, class_dim), target, reduction="none")
 
     def _set_in_keys(self):
         keys = [
