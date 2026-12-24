@@ -1236,9 +1236,7 @@ class TestMaskedOneHotCategorical:
         mask = torch.tensor([True, False, True], device=device).expand(4, 3)
         if sparse:
             indices = torch.tensor([0, 2], device=device).expand(4, 2)
-            dist = MaskedOneHotCategorical(
-                logits=logits.gather(-1, indices), indices=indices
-            )
+            dist = MaskedOneHotCategorical(logits=logits, indices=indices)
         else:
             dist = MaskedOneHotCategorical(logits=logits, mask=mask)
         action = OneHot(3, shape=(4, 3), device=device, mask=mask).rand()
