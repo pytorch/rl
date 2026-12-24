@@ -4592,6 +4592,102 @@ class TestRobomimicDatasetAdapter:
         np.testing.assert_array_equal(array[3], before)
         ds.close()
 
+    @pytest.mark.parametrize("dtype", ["u8", ">u8"])
+    def test_scalar_uint64_read_parity(self, tmp_path, dtype):
+        demos = {0: self._demo(3, 0), 5: self._demo(1, 1), 9: self._demo(4, 2)}
+        path = self._fixture(tmp_path / "scalar.hdf5", demos)
+        extremes = np.array(
+            [0, 1, 2**53 + 1, 2**63, 2**64 - 1, 0, 1, 2**53 + 1],
+            dtype=np.uint64,
+        )
+        raw = {}
+        with h5py.File(path, "r+") as f:
+            offset = 0
+            for demo_id, d in demos.items():
+                n = d["actions"].shape[0]
+                values = extremes[offset : offset + n].astype(dtype)
+                offset += n
+                raw[demo_id] = values
+                for group in ("obs", "next_obs"):
+                    f[f"data/demo_{demo_id}/{group}/stamp"] = values
+                    f[f"data/demo_{demo_id}/{group}/vec"] = values.reshape(n, 1)
+                    f[f"data/demo_{demo_id}/{group}/count"] = np.arange(
+                        n, dtype=np.uint32
+                    )
+                    f[f"data/demo_{demo_id}/{group}/signed"] = (
+                        np.arange(n, dtype=np.int64) - 1
+                    )
+                    f[f"data/demo_{demo_id}/{group}/real"] = (
+                        np.arange(n, dtype=np.float64) / 4
+                    )
+        ds = RobomimicDatasetAdapter().from_external(path)
+        starts = {0: 0, 5: 3, 9: 4}
+        indices = [7, 0, 3, 3, 5, 1]
+        batch = ds.__getitems__(indices)
+        assert batch["stamp"].dtype == torch.uint64
+        with h5py.File(path, "r") as f:
+            for i, index in enumerate(indices):
+                demo_id = max(d for d in starts if starts[d] <= index)
+                row = index - starts[demo_id]
+                expected = int(raw[demo_id][row])
+                single = ds[index]["stamp"]
+                assert single.shape == torch.Size([])
+                assert single.dtype == torch.uint64
+                assert single.item() == expected
+                assert batch["stamp"][i].item() == expected
+                assert ds[index]["next", "stamp"].item() == expected
+                assert batch["next", "stamp"][i].item() == expected
+                assert int(f[f"data/demo_{demo_id}/obs/stamp"][row]) == expected
+                vec = ds[index]["vec"]
+                assert vec.shape == torch.Size([1])
+                assert vec.dtype == torch.uint64
+                assert vec.item() == expected
+                assert batch["vec"][i].shape == torch.Size([1])
+                assert batch["vec"][i].item() == expected
+                assert ds[index]["count"].dtype == torch.uint32
+                assert ds[index]["count"].item() == row
+                assert ds[index]["signed"].dtype == torch.int64
+                assert ds[index]["signed"].item() == row - 1
+                assert ds[index]["real"].dtype == torch.float64
+                assert ds[index]["real"].item() == row / 4
+        # Repeated indices must stay independent storage-wise.
+        array = batch["stamp"].numpy()
+        before = array[3].copy()
+        array[2] = 0
+        assert array[3] == before
+        ds.close()
+
+    def test_uint64_scalar_export_roundtrip(self, tmp_path):
+        _, _, frames = self._exported(tmp_path)
+        frames["stamp"] = torch.ones(8, dtype=torch.uint64)
+        frames["next", "stamp"] = torch.full((8,), 2**64 - 1, dtype=torch.uint64)
+        out = tmp_path / "stamp.hdf5"
+        RobomimicDatasetAdapter(root=out, env_args=self.ENV_ARGS).to_external(
+            TensorStorage(frames).as_dataset()
+        )
+        with h5py.File(out, "r") as f:
+            for demo_id, n in ((0, 3), (5, 1), (9, 4)):
+                grp = f[f"data/demo_{demo_id}"]
+                assert grp["obs/stamp"].dtype == np.dtype("u8")
+                np.testing.assert_array_equal(
+                    grp["obs/stamp"][:], np.ones(n, dtype=np.uint64)
+                )
+                np.testing.assert_array_equal(
+                    grp["next_obs/stamp"][:], np.full(n, 2**64 - 1, dtype=np.uint64)
+                )
+        ds = RobomimicDatasetAdapter().from_external(out)
+        indices = [7, 0, 3, 3]
+        batch = ds.__getitems__(indices)
+        for i, index in enumerate(indices):
+            single = ds[index]["stamp"]
+            assert single.shape == torch.Size([])
+            assert single.dtype == torch.uint64
+            assert single.item() == 1
+            assert batch["stamp"][i].item() == 1
+            assert ds[index]["next", "stamp"].item() == 2**64 - 1
+            assert batch["next", "stamp"][i].item() == 2**64 - 1
+        ds.close()
+
     def test_custom_fields_ignored_with_warning(self, tmp_path, caplog):
         path = self._fixture(tmp_path / "fixture.hdf5")
         with h5py.File(path, "r+") as f:

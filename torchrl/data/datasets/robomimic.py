@@ -375,9 +375,12 @@ class _RobomimicDataset(Dataset[TensorDictBase]):
         position = bisect_right(self._offsets, index) - 1
         return position, self.demo_ids[position], index - self._offsets[position]
 
-    def _to_array(self, array: np.ndarray, *, done: bool, where: str) -> np.ndarray:
-        # torch.as_tensor rejects non-native byte order; normalize first.
-        array = array.astype(array.dtype.newbyteorder("="), copy=False)
+    def _to_array(
+        self, array: np.ndarray | np.generic, *, done: bool, where: str
+    ) -> np.ndarray:
+        # torch.as_tensor rejects non-native byte order and uint64 NumPy
+        # scalars; np.asarray normalizes both without copying native arrays.
+        array = np.asarray(array, dtype=array.dtype.newbyteorder("="))
         if done:
             if not ((array == 0) | (array == 1)).all():
                 raise ValueError(
@@ -539,13 +542,17 @@ class RobomimicDatasetAdapter:
         overwrite (bool, optional): whether export may replace an existing
             ``root`` file. Defaults to ``False``; an existing file raises
             ``FileExistsError`` and is left untouched on any failure, including
-            a file created concurrently while the export is running.
+            a file created concurrently while the export is running. The
+            exclusive publish uses a hard link, so the destination directory
+            must be on a filesystem that supports hard links.
         env_args (Mapping or str or None, optional): environment metadata
             written to the ``data`` group's ``env_args`` attribute, as a JSON
             object with ``env_name``, ``type`` and ``env_kwargs`` keys, matching
             the native robomimic contract: ``type`` is an integer ``EnvType``
             (1=robosuite, 2=gym, 3=ig_momart), not a string such as
-            ``"robosuite"``. Extra keys are preserved verbatim. A JSON string
+            ``"robosuite"``. Other integer values are accepted and written
+            verbatim; whether the training environment supports them is not
+            validated. Extra keys are preserved verbatim. A JSON string
             is accepted and validated. Defaults to ``None``; required for
             export.
         key_map (Mapping[str, NestedKey] or None, optional): overrides from
