@@ -95,6 +95,7 @@ from torchrl.testing.mocking_classes import (
     AddPixelsTransform,
     ContinuousActionVecMockEnv,
     CountingEnv,
+    CountingEnvCountPolicy,
 )
 from torchrl.trainers import EvaluatorHook, LogValidationReward, Trainer
 from torchrl.trainers._execution import _Learner
@@ -1858,6 +1859,16 @@ def test_recorder_episodes_nonterminating(batched):
     assert result["total_r_evaluation"] == (2.5 if batched else 3.0)
 
 
+def _make_validation_recorder(env, *, record_interval=1):
+    return LogValidationReward(
+        record_interval=record_interval,
+        record_frames=3,
+        policy_exploration=CountingEnvCountPolicy(env.action_spec),
+        environment=env,
+        suffix="validation",
+    )
+
+
 def test_recorder_direct_transform(tmp_path):
     class RecordingEnv(CountingEnv):
         def _step(self, td):
@@ -1870,15 +1881,7 @@ def test_recorder_direct_transform(tmp_path):
     env.transform = VideoRecorder(
         CSVLogger("eval", log_dir=str(tmp_path)), tag="custom", skip=1, make_grid=False
     )
-    recorder = LogValidationReward(
-        record_interval=1,
-        record_frames=3,
-        policy_exploration=TensorDictModule(
-            torch.ones_like, ["observation"], ["action"]
-        ),
-        environment=env,
-        suffix="validation",
-    )
+    recorder = _make_validation_recorder(env)
     recorder(None)
     video = tmp_path / "eval" / "videos" / "custom_validation_0.pt"
     frames = torch.load(video, weights_only=True)
@@ -1894,20 +1897,11 @@ def test_recorder_direct_transform(tmp_path):
     ],
 )
 def test_recorder_env_without_transforms(make_env):
-    environment = make_env()
-    recorder = LogValidationReward(
-        record_interval=2,
-        record_frames=3,
-        policy_exploration=TensorDictModule(
-            torch.ones_like, ["observation"], ["action"]
-        ),
-        environment=environment,
-    )
+    recorder = _make_validation_recorder(make_env(), record_interval=2)
     result = recorder(None)
     assert result["r_evaluation"] == 0
     assert result["total_r_evaluation"] == 0
-    # A skipped call must not close the already closed batched environment.
-    assert recorder(None) is None
+    assert recorder(None) is None  # Skipping must not close the environment twice.
     assert recorder(None) == result
 
 
@@ -1922,25 +1916,14 @@ def test_recorder_env_without_transforms(make_env):
 def test_recorder_worker_videos(env_cls, tmp_path):
     def make_env(tag):
         logger = CSVLogger("eval", log_dir=str(tmp_path))
-        return TransformedEnv(
-            CountingEnv(),
-            Compose(
-                AddPixelsTransform(),
-                VideoRecorder(logger, tag=tag, skip=1, make_grid=False),
-            ),
-        )
+        video = VideoRecorder(logger, tag=tag, skip=1, make_grid=False)
+        return TransformedEnv(CountingEnv(), Compose(AddPixelsTransform(), video))
 
-    recorder = LogValidationReward(
-        record_interval=1,
-        record_frames=3,
-        policy_exploration=TensorDictModule(
-            torch.ones_like, ["observation"], ["action"]
-        ),
-        environment=env_cls(2, [partial(make_env, tag) for tag in ("a", "b")]),
-        suffix="validation",
-    )
+    tags = ("a", "b")
+    env = env_cls(len(tags), [partial(make_env, tag) for tag in tags])
+    recorder = _make_validation_recorder(env)
     recorder(None)
-    for tag in ("a", "b"):
+    for tag in tags:
         video = tmp_path / "eval" / "videos" / f"{tag}_validation_0.pt"
         frames = torch.load(video, weights_only=True)
         # One reset frame and three steps per worker.
