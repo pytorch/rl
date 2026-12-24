@@ -83,61 +83,37 @@ def _get_reward(
 
 
 class MultiStep(nn.Module):
-    """Multistep reward transform.
+    """Sum up to ``n_steps`` discounted rewards per transition.
 
-    Presented in
-
-    | Sutton, R. S. 1988. Learning to predict by the methods of temporal differences. Machine learning 3(1):9–44.
-
-    This module maps the "next" observation to the t + n "next" observation.
-    It is an identity transform whenever :attr:`n_steps` is 0.
+    Each return stops at the first ``"done"`` or the end of the batch.
+    For returns that span collector batches, use
+    :class:`~torchrl.envs.transforms.MultiStepTransform` in a replay buffer.
 
     Args:
-        gamma (:obj:`float`): Discount factor for return computation
-        n_steps (integer): maximum look-ahead steps.
-
-    .. note:: This class is meant to be used within a ``DataCollector``.
-        It will only treat the data passed to it at the end of a collection,
-        and ignore data preceding that collection or coming in the next batch.
-        As such, results on the last steps of the batch may likely be biased
-        by the early truncation of the trajectory.
-        To mitigate this effect, please use :class:`~torchrl.envs.transforms.MultiStepTransform`
-        within the replay buffer instead.
+        gamma (float): Discount factor in ``(0, 1]``.
+        n_steps (int): Maximum number of rewards to sum. Must be positive.
 
     Examples:
-        >>> from torchrl.modules import RandomPolicy        >>>         >>> from torchrl.collectors import Collector
-        >>> from torchrl.data.postprocs import MultiStep
-        >>> from torchrl.envs import GymEnv, TransformedEnv, StepCounter
-        >>> env = TransformedEnv(GymEnv("CartPole-v1"), StepCounter())
-        >>> env.set_seed(0)
-        >>> collector = Collector(env, policy=RandomPolicy(env.action_spec),
-        ...     frames_per_batch=10, total_frames=2000, postproc=MultiStep(n_steps=4, gamma=0.99))
-        >>> for data in collector:
-        ...     break
-        >>> print(data["step_count"])
-        tensor([[0],
-                [1],
-                [2],
-                [3],
-                [4],
-                [5],
-                [6],
-                [7],
-                [8],
-                [9]])
-        >>> # the next step count is shifted by 3 steps in the future
-        >>> print(data["next", "step_count"])
-        tensor([[ 5],
-                [ 6],
-                [ 7],
-                [ 8],
-                [ 9],
-                [10],
-                [10],
-                [10],
-                [10],
-                [10]])
+        >>> from torchrl.collectors import Collector
+        >>> from torchrl.data import MultiStep
+        >>> from torchrl.envs import PendulumEnv, StepCounter, TransformedEnv
+        >>> from torchrl.modules import RandomPolicy
+        >>> env = TransformedEnv(PendulumEnv(), StepCounter(max_steps=4))
+        >>> collector = Collector(
+        ...     env, policy=RandomPolicy(env.action_spec),
+        ...     frames_per_batch=6, total_frames=6,
+        ...     postproc=MultiStep(gamma=0.99, n_steps=3),
+        ... )
+        >>> batch = collector.next()
+        >>> collector.shutdown()
+        >>> # The first episode ends after four steps. The batch ends two steps later.
+        >>> batch["steps_to_next_obs"].tolist()
+        [3, 3, 2, 1, 2, 1]
+        >>> batch["next", "step_count"].squeeze(-1).tolist()
+        [3, 4, 4, 4, 2, 2]
 
+    Sutton (1988), *Learning to Predict by the Methods of Temporal Differences*,
+    Machine Learning 3, 9–44.
     """
 
     def __init__(
@@ -166,43 +142,23 @@ class MultiStep(nn.Module):
         self.mask_key = ("collector", "mask")
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        """Re-writes a tensordict following the multi-step transform.
+        """Shift next observations and accumulate discounted rewards.
+
+        If present, ``"terminated"`` indicates whether the shifted next state is
+        terminal. ``"done"`` and ``"truncated"`` retain their one-step values.
 
         Args:
-            tensordict: :class:`tensordict.TensorDictBase` instance with
-                ``[*Batch x Time-steps] shape.
-                The TensorDict must contain a ``("next", "reward")`` and
-                ``("next", "done")`` keys.
-                All keys that are contained within the "next" nested tensordict
-                will be shifted by (at most) :attr:`~.n_steps` frames, except
-                the ``"done"`` and ``"truncated"`` entries which delimit
-                trajectories. The ``"terminated"`` entry is shifted so that it
-                flags the state the shifted next observation belongs to.
-                The TensorDict will also be updated with new key-value pairs:
-
-                - gamma: indicating the discount to be used for the next
-                  reward;
-                - nonterminal: boolean value indicating whether a step is
-                  non-terminal (not done or not last of trajectory);
-                - original_reward: previous reward collected in the
-                  environment (i.e. before multi-step);
-                - The "reward" values will be replaced by the newly computed
-                  rewards.
-
-                The ``"done"`` key can have either the shape of the tensordict
-                OR the shape of the tensordict followed by a singleton
-                dimension OR the shape of the tensordict followed by other
-                dimensions. In the latter case, the tensordict *must* be
-                compatible with a reshape that follows the done shape (ie. the
-                leading dimensions of every tensor it contains must match the
-                shape of the ``"done"`` entry).
-                The ``"reward"`` tensor can have either the shape of the
-                tensordict (or done state) or this shape followed by a singleton
-                dimension.
+            tensordict (TensorDictBase): Batch with time last, containing
+                ``("next", "reward")`` and ``("next", "done")``. Both can have
+                a trailing singleton dimension. Any extra batch dimensions
+                of ``"done"`` must be shared by all entries.
 
         Returns:
-            in-place transformation of the input tensordict.
-
+            A TensorDict with the discounted sum in ``("next", "reward")`` and
+            the one-step reward in ``("next", "original_reward")``.
+            ``"steps_to_next_obs"`` gives the actual horizon ``k``, ``"gamma"``
+            stores ``gamma ** k``, and ``"nonterminal"`` marks valid steps with
+            ``k > 1``.
         """
         return _multi_step_func(
             tensordict,
@@ -268,14 +224,7 @@ def _multi_step_func(
     ).expand(*batch, T)
     idx_to_gather = idx_to_gather + time_to_obs
 
-    # idx_to_gather looks like  tensor([[ 2,  3,  4,  5,  5,  5,  8,  9, 10, 10, 10]])
-    # with a done state         tensor([[ 0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  1]])
-    # meaning that the first obs will be replaced by the third, the second by the fourth etc.
-    # The fifth remains the fifth as it is terminal
-    # ("next", "terminated") is shifted along with the next observation so that it
-    # flags the state this observation belongs to: otherwise the n - 1 steps
-    # preceding a termination would bootstrap from the terminal state.
-    # The other done entries are left untouched as they delimit trajectories.
+    # Shift the bootstrap mask without moving episode boundaries.
     tensordict_gather = (
         tensordict.get("next")
         .exclude(
