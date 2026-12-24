@@ -2710,7 +2710,10 @@ class ReplayBufferTrainer(TrainerHookBase):
                 batch = batch[batch.get(("collector", "mask"))]
             else:
                 if "truncated" in batch["next"]:
-                    batch["next", "truncated"][..., -1] = True
+                    # The time dimension is the last batch dimension, not the last
+                    # dimension of the flag, which has a trailing singleton.
+                    last_step = (slice(None),) * (batch.ndim - 1) + (-1,)
+                    batch["next", "truncated"][last_step] = True
                 batch = batch.reshape(-1)
         else:
             if self.max_dims is not None:
