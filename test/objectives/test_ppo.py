@@ -2146,6 +2146,65 @@ class TestPPOValueClipSchedule:
         torch.testing.assert_close(value_loss, torch.full_like(value_loss, 0.64))
         torch.testing.assert_close(fraction, torch.ones(()))
 
+    def test_compiled_pause_without_old_values(self):
+        actor, critic = TestPPO()._create_mock_actor_value()
+        loss = ClipPPOLoss(actor, critic, clip_value=0.2, entropy_bonus=False)
+        compiled = torch.compile(loss, backend="eager")
+        batch = TestPPO()._create_mock_data_ppo()
+        batch.update(advantage=torch.ones(2, 1), value_target=torch.ones(2, 1))
+        loss.clip_value = 0.0
+        result = compiled(batch)
+        torch.testing.assert_close(result["value_clip_fraction"], torch.zeros(()))
+        torch.testing.assert_close(result["loss_critic"], loss(batch)["loss_critic"])
+        loss.clip_value = 0.2
+        with pytest.raises(KeyError, match="state_value"):
+            compiled(batch)
+
+    def test_compiled_mixed_dtype_schedule(self):
+        actor, _ = TestPPO()._create_mock_actor_value()
+        critic = TensorDictModule(nn.Identity(), ["state"], ["state_value"])
+        loss = ClipPPOLoss(actor, critic, clip_value=0.25, loss_critic_type="l2")
+        compiled = torch.compile(loss.loss_critic, backend="eager")
+        state = torch.ones(2, 1, requires_grad=True)
+        batch = TensorDict(
+            {
+                "state": state,
+                "state_value": torch.zeros(2, 1, dtype=torch.float64),
+                "value_target": torch.full((2, 1), 2.0),
+            },
+            [2],
+        )
+        for threshold, expected, grad in [(0.0, 1.0, -2.0), (0.25, 1.75**2, 0.0)]:
+            loss.clip_value = threshold
+            value, _, _ = compiled(batch.clone())
+            torch.testing.assert_close(value, torch.full_like(state, expected))
+            (gradient,) = torch.autograd.grad(value.sum(), state)
+            torch.testing.assert_close(gradient, torch.full_like(state, grad))
+
+    def test_compiled_mixed_dtype_value_heads(self):
+        actor, _ = TestPPO()._create_mock_actor_value()
+        critic = TensorDictModule(nn.Identity(), ["state"], ["state_value"])
+        loss = ClipPPOLoss(actor, critic, clip_value=0.25, loss_critic_type="l2")
+        state = TensorDict(
+            {"a": torch.ones(2, 1), "b": torch.ones(2, 1, dtype=torch.double)}, [2]
+        )
+        batch = TensorDict(
+            {
+                "state": state,
+                "state_value": state.double() * 0,
+                "value_target": state * 2,
+            },
+            [2],
+        )
+        compiled = torch.compile(loss.loss_critic, backend="eager")
+        loss.clip_value = 0.0
+        for data in (batch.exclude("state_value"), batch):
+            value, fraction, explained = compiled(data)
+            for key in state.keys():
+                torch.testing.assert_close(value[key], state[key])
+                torch.testing.assert_close(fraction[key], state[key].new_zeros(()))
+                torch.testing.assert_close(explained[key], state[key].new_ones(1))
+
     @pytest.mark.parametrize("initial", [0.0, 0.2])
     def test_value_clip_fraction_dispatch(self, initial):
         actor, critic = TestPPO()._create_mock_actor_value()
@@ -2174,8 +2233,11 @@ class TestPPOValueClipSchedule:
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-@pytest.mark.parametrize("initial", [0.0, 0.2])
-def test_ppo_capture_scheduled_clipping(initial):
+@pytest.mark.parametrize(
+    "initial,old_dtype",
+    [(0.0, torch.float32), (0.2, torch.float32), (0.2, torch.float64)],
+)
+def test_ppo_capture_scheduled_clipping(initial, old_dtype):
     actor = ProbabilisticActor(
         Mod(
             nn.Sequential(nn.Linear(3, 4, device="cuda"), NormalParamExtractor()),
@@ -2195,7 +2257,7 @@ def test_ppo_capture_scheduled_clipping(initial):
             "obs": torch.randn(8, 3, device="cuda"),
             "advantage": torch.randn(8, 1, device="cuda"),
             "value_target": torch.randn(8, 1, device="cuda"),
-            "state_value": torch.ones(8, 1, device="cuda"),
+            "state_value": torch.ones(8, 1, device="cuda", dtype=old_dtype),
         },
         [8],
         device="cuda",
@@ -2232,6 +2294,9 @@ def test_ppo_capture_scheduled_clipping(initial):
         assert torch.equal(rng, torch.cuda.get_rng_state())
         assert ("value_clip_fraction" in observed.keys()) == bool(initial)
         for key, value in expected.items():
+            if key == "loss_critic":
+                # Replay keeps the unclipped loss dtype across the schedule.
+                value = value.to(dtype=batch["value_target"].dtype)
             if key != "value_clip_fraction" or initial:
                 torch.testing.assert_close(observed[key], value)
         torch.testing.assert_close(grads, expected_grads)
@@ -2255,20 +2320,26 @@ class TestObjectiveEntropy:
         return A2CLoss(helper._create_mock_actor(), helper._create_mock_value())
 
     @pytest.mark.parametrize("compiled", [False, True])
-    def test_ppo_gaussian_entropy_preserves_rng(self, compiled):
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_ppo_gaussian_entropy_preserves_rng(self, compiled, nested):
         loss = self._ppo_loss()
 
         def get_entropy(loc, scale):
-            return loss._get_entropy(IndependentNormal(loc, scale), loc.shape[:-1])
+            if nested:
+                dist = d.Independent(d.Independent(d.Normal(loc, scale), 1), 1)
+            else:
+                dist = IndependentNormal(loc, scale)
+            return loss._get_entropy(dist, dist.batch_shape)
 
         if compiled:
             get_entropy = torch.compile(get_entropy, backend="eager", fullgraph=True)
-        loc, scale = torch.zeros(3, 4), torch.ones(3, 4)
+        loc, scale = torch.zeros(3, 2, 4), torch.ones(3, 2, 4)
         rng = torch.get_rng_state()
         result = get_entropy(loc, scale)
-        torch.testing.assert_close(
-            result, IndependentNormal(loc, scale).entropy().unsqueeze(-1)
-        )
+        expected = d.Normal(loc, scale).entropy().sum(-1)
+        if nested:
+            expected = expected.sum(-1)
+        torch.testing.assert_close(result, expected.unsqueeze(-1))
         assert torch.equal(rng, torch.get_rng_state())
 
     @pytest.mark.gpu

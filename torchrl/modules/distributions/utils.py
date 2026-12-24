@@ -257,6 +257,13 @@ def _warn_mc_kl(p: d.Distribution, q: d.Distribution) -> None:
     )
 
 
+def _uses_normal_entropy(dist: d.Distribution) -> bool:
+    """Recognize the standard Normal entropy through unmodified wrappers."""
+    while isinstance(dist, Independent) and type(dist).entropy is Independent.entropy:
+        dist = dist.base_dist
+    return isinstance(dist, d.Normal) and type(dist).entropy is d.Normal.entropy
+
+
 def _entropy_with_fallback(
     dist: d.Distribution, samples_mc: int, *, require_rsample: bool = False
 ) -> torch.Tensor:
@@ -268,11 +275,7 @@ def _entropy_with_fallback(
         # A valid Normal has finite entropy. Sampling an unused fallback
         # advances the generator shared with the next policy action. Check
         # the exact implementation so overrides still get the fallback.
-        if type(dist) is d.Normal or (
-            isinstance(dist, Independent)
-            and type(dist).entropy is Independent.entropy
-            and type(dist.base_dist) is d.Normal
-        ):
+        if _uses_normal_entropy(dist):
             return entropy
         compiling = compiling or (
             entropy.is_cuda and torch.cuda.is_current_stream_capturing()
