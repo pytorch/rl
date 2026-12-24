@@ -13,7 +13,11 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from tensordict import TensorDict, TensorDictBase, TensorDictParams
-from tensordict.nn import dispatch, TensorDictModule
+from tensordict.nn import (
+    dispatch,
+    ProbabilisticTensorDictSequential,
+    TensorDictModule,
+)
 from tensordict.utils import NestedKey
 
 from torchrl.objectives.common import LossModule
@@ -208,6 +212,18 @@ class BCLoss(LossModule):
             "out_keys match the loss's action key."
         )
 
+    @staticmethod
+    def _cross_entropy(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        # F.cross_entropy expects the classes in dim 1, actors write them last
+        class_dim = min(1, logits.ndim - 1)
+        if target.shape == logits.shape:
+            target = target.movedim(-1, class_dim)
+        elif target.ndim == logits.ndim:
+            target = target.squeeze(-1)
+        return F.cross_entropy(
+            logits.movedim(-1, class_dim), target, reduction="none"
+        )
+
     def _set_in_keys(self):
         keys = [
             self.tensor_keys.action,
@@ -265,33 +281,24 @@ class BCLoss(LossModule):
                             action_pred, action_expert, reduction="none"
                         )
                     elif self.loss_function == "cross_entropy":
-                        loss = F.cross_entropy(
-                            action_pred,
-                            action_expert.squeeze(-1)
-                            if action_expert.ndim > 1
-                            else action_expert,
-                            reduction="none",
-                        )
+                        loss = self._cross_entropy(action_pred, action_expert)
                     else:
                         raise ValueError(
                             f"Unsupported loss_function: {self.loss_function}"
                         )
                 else:
                     loss = self.loss_function(action_pred, action_expert)
-            elif self.tensor_keys.action in tensordict:
+            elif (
+                not isinstance(self.actor_network, ProbabilisticTensorDictSequential)
+                and self.tensor_keys.action in tensordict
+            ):
                 # Determine loss type based on action dtype and actor structure
 
                 # Priority 1: If expert actions are discrete (integers), use cross-entropy
                 if action_expert.dtype in (torch.long, torch.int32, torch.int64):
                     # For discrete actions: target is 1D class indices, prediction is [batch, num_classes]
                     action_pred = self._get_prediction(tensordict, action_expert)
-                    loss = F.cross_entropy(
-                        action_pred,
-                        action_expert.squeeze(-1)
-                        if action_expert.ndim > 1
-                        else action_expert,
-                        reduction="none",
-                    )
+                    loss = self._cross_entropy(action_pred, action_expert)
                 # Priority 2: Check if actor has distributional outputs (stochastic actor)
                 elif hasattr(self.actor_network, "out_keys") and any(
                     k in self.actor_network.out_keys

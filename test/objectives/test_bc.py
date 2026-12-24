@@ -142,6 +142,60 @@ class TestBCLoss:
         loss = loss_fn(td)["loss_bc"]
         torch.testing.assert_close(loss, loss.new_tensor(expected))
 
+    @pytest.mark.parametrize("batch", [(8,), (4, 5)])
+    @pytest.mark.parametrize("keys", [("mu", "sigma"), (("p", "loc"), ("p", "scale"))])
+    def test_continuous_nll_param_keys(self, keys, batch):
+        net = nn.Sequential(nn.Linear(4, 4), NormalParamExtractor())
+        actor = ProbabilisticActor(
+            TensorDictModule(net, in_keys=["observation"], out_keys=list(keys)),
+            in_keys=dict(zip(("loc", "scale"), keys)),
+            distribution_class=TanhNormal,
+        )
+        td = TensorDict(
+            observation=torch.randn(*batch, 4),
+            action=torch.rand(*batch, 2) - 0.5,
+            batch_size=batch,
+        )
+        expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("batch", [(8,), (4, 5)])
+    def test_categorical_nll(self, batch):
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                nn.Linear(4, 3), in_keys=["observation"], out_keys=["logits"]
+            ),
+            in_keys=["logits"],
+            distribution_class=torch.distributions.Categorical,
+        )
+        td = TensorDict(
+            observation=torch.randn(*batch, 4),
+            action=torch.randint(3, batch),
+            batch_size=batch,
+        )
+        expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("loss_function", ["cross_entropy", None])
+    @pytest.mark.parametrize("trailing_dim", [False, True])
+    @pytest.mark.parametrize("batch", [(8,), (4, 5), (4, 3)])
+    def test_cross_entropy_batch_dims(self, batch, trailing_dim, loss_function):
+        actor = TensorDictModule(
+            nn.Linear(4, 3), in_keys=["observation"], out_keys=["action"]
+        )
+        observation = torch.randn(*batch, 4)
+        action = torch.randint(3, batch)
+        expected = nn.functional.cross_entropy(
+            actor.module(observation).reshape(-1, 3), action.reshape(-1)
+        )
+        td = TensorDict(
+            observation=observation,
+            action=action.unsqueeze(-1) if trailing_dim else action,
+            batch_size=batch,
+        )
+        loss = BCLoss(actor, loss_function=loss_function)
+        torch.testing.assert_close(loss(td)["loss_bc"], expected)
+
     def test_custom_keys(self):
         actor = self._make_deterministic_actor()
         loss_fn = BCLoss(actor)
