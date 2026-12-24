@@ -107,7 +107,9 @@ class BatchRenorm1d(nn.Module):
 
             x = (x - _v(b_mean)) / _v(b_std) * _v(r) + _v(d)
 
-            unbiased_var = b_var.detach() * x.shape[0] / (x.shape[0] - 1)
+            # b_var is reduced over every dim but the channels, not just the batch
+            n = x.numel() // x.shape[1]
+            unbiased_var = b_var.detach() * n / (n - 1)
             self.running_var += self.momentum * (unbiased_var - self.running_var)
             self.running_mean += self.momentum * (b_mean.detach() - self.running_mean)
             self.num_batches_tracked += 1
