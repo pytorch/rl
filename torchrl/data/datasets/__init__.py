@@ -47,6 +47,11 @@ except ImportError:
     pass
 
 try:
+    from .robomimic import RobomimicDatasetAdapter
+except ImportError:
+    pass
+
+try:
     from .vd4rl import VD4RLExperienceReplay
 except ImportError:
     pass
@@ -69,5 +74,6 @@ __all__ = [
     "OpenMLExperienceReplay",
     "OpenXExperienceReplay",
     "RobosetExperienceReplay",
+    "RobomimicDatasetAdapter",
     "VD4RLExperienceReplay",
 ]
