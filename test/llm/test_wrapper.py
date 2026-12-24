@@ -388,6 +388,52 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
     return service
 
 
+def test_async_vllm_trainer_replica_ranks(monkeypatch):
+    """Each tensor-parallel replica must join a distinct range after rank zero."""
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    service.engine_args.tensor_parallel_size = 2
+    service.num_replicas = 2
+    ranks = []
+
+    def join(request):
+        info = request.init_info
+        ranks.append((info["world_size"], info["rank_offset"]))
+
+    actor = types.SimpleNamespace(
+        init_weight_transfer_engine=types.SimpleNamespace(remote=join)
+    )
+    service.actors = [actor, actor]
+
+    def init(info, *, client, source):
+        client.init_weight_transfer_engine(
+            {"world_size": info.world_size, "rank_offset": 1}
+        )
+
+    base = types.SimpleNamespace(
+        TrainerWeightTransferEngine=object,
+        WeightTransferInitRequest=types.SimpleNamespace,
+    )
+    package = "vllm.distributed.weight_transfer"
+    monkeypatch.setitem(sys.modules, package, types.SimpleNamespace(base=base))
+    monkeypatch.setitem(sys.modules, package + ".base", base)
+    monkeypatch.setitem(
+        sys.modules,
+        package + ".factory",
+        types.SimpleNamespace(
+            WeightTransferTrainerFactory=types.SimpleNamespace(trainer_init=init)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        package + ".nccl_engine",
+        types.SimpleNamespace(NCCLTrainerInitInfo=types.SimpleNamespace),
+    )
+    service.init_weight_update_group()
+    assert ranks == [(5, 1), (5, 3)]
+
+
 def test_async_vllm_update_weights_resets_prefix_cache(monkeypatch):
     """Weight updates must invalidate the prefix cache before scheduling resumes."""
     events = []
