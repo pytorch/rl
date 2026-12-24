@@ -505,7 +505,11 @@ class REDQLoss(LossModule):
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         obs_keys = self.actor_network.in_keys
         tensordict_select = tensordict.select(
-            "next", *obs_keys, self.tensor_keys.action, strict=False
+            "next",
+            *obs_keys,
+            self.tensor_keys.action,
+            self.value_estimator.tensor_keys.steps_to_next_obs,
+            strict=False,
         )
         # We need to copy bc select does not copy sub-tds
         tensordict_select = tensordict_select.copy()

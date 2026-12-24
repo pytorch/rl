@@ -410,7 +410,11 @@ class REDQLoss_deprecated(LossModule):
 
         obs_keys = self.actor_network.in_keys
         tensordict = tensordict.select(
-            "next", *obs_keys, self.tensor_keys.action, strict=False
+            "next",
+            *obs_keys,
+            self.tensor_keys.action,
+            self.value_estimator.tensor_keys.steps_to_next_obs,
+            strict=False,
         ).clone(False)
 
         selected_models_idx = torch.randperm(self.num_qvalue_nets)[
