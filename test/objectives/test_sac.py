@@ -4293,6 +4293,27 @@ class TestREDQ(LossModuleTestBase):
         for key in loss_keys:
             assert not torch.isclose(expected[key], unweighted[key])
 
+    @pytest.mark.parametrize("loss_cls", (REDQLoss, REDQLoss_deprecated))
+    def test_redq_multi_step_discount(self, loss_cls):
+        # Three steps at gamma must be discounted like one step at gamma**3.
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_redq(batch=8)
+        td["next", "terminated"].zero_()
+        loss_fn = loss_cls(
+            self._create_mock_actor(), self._create_mock_qvalue(), delay_qvalue=False
+        )
+
+        def qvalue_loss(td, gamma):
+            loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=gamma)
+            torch.manual_seed(self.seed)
+            return loss_fn(td)["loss_qvalue"]
+
+        expected = qvalue_loss(td.clone(), 0.9**3)
+        one_step = qvalue_loss(td.clone(), 0.9)
+        td["steps_to_next_obs"] = torch.full((8, 1), 3)
+        torch.testing.assert_close(qvalue_loss(td, 0.9), expected)
+        assert not torch.isclose(one_step, expected)
+
 
 class TestDiscreteSACActionValueSelectionRegression:
     """Behavioral regression test for action-value selection in DiscreteSACLoss.

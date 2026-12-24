@@ -1013,6 +1013,25 @@ class TestIQL(LossModuleTestBase):
         for key in loss_keys:
             assert not torch.isclose(expected[key], unweighted[key])
 
+    def test_iql_multi_step_discount(self):
+        # Three steps at gamma must be discounted like one step at gamma**3.
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_iql(batch=8)
+        td["next", "terminated"].zero_()
+        loss_fn = IQLLoss(
+            self._create_mock_actor(),
+            self._create_mock_qvalue(),
+            self._create_mock_value(),
+        )
+        SoftUpdate(loss_fn, eps=0.5)
+        loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=0.9**3)
+        expected = loss_fn(td.clone())["loss_qvalue"]
+        loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=0.9)
+        one_step = loss_fn(td.clone())["loss_qvalue"]
+        td["steps_to_next_obs"] = torch.full((8, 1), 3)
+        torch.testing.assert_close(loss_fn(td)["loss_qvalue"], expected)
+        assert not torch.isclose(one_step, expected)
+
 
 @pytest.mark.skipif(
     not _has_functorch, reason=f"functorch not installed: {FUNCTORCH_ERR}"
@@ -1887,6 +1906,26 @@ class TestDiscreteIQL(LossModuleTestBase):
         assert_allclose_td(weighted.select(*loss_keys), expected)
         for key in loss_keys:
             assert not torch.isclose(expected[key], unweighted[key])
+
+    def test_discrete_iql_multi_step_discount(self):
+        # Three steps at gamma must be discounted like one step at gamma**3.
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_discrete_iql(batch=8)
+        td["next", "terminated"].zero_()
+        loss_fn = DiscreteIQLLoss(
+            self._create_mock_actor(),
+            self._create_mock_qvalue(),
+            self._create_mock_value(),
+            action_space="one-hot",
+        )
+        SoftUpdate(loss_fn, eps=0.5)
+        loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=0.9**3)
+        expected = loss_fn(td.clone())["loss_qvalue"]
+        loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=0.9)
+        one_step = loss_fn(td.clone())["loss_qvalue"]
+        td["steps_to_next_obs"] = torch.full((8, 1), 3)
+        torch.testing.assert_close(loss_fn(td)["loss_qvalue"], expected)
+        assert not torch.isclose(one_step, expected)
 
 
 @pytest.mark.parametrize("create_target_params", [True, False])

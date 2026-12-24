@@ -4369,6 +4369,16 @@ class EnvBase(nn.Module, metaclass=_EnvPostInit):
             if key.rfind("observation") >= 0:
                 yield key
 
+    def _dump_transform(self, **kwargs: Any) -> None:
+        """Flush a transform attached directly to this environment."""
+        # Avoid forwarding missing attributes to a wrapped environment.
+        if "transform" not in dir(self):
+            return
+        transform = getattr(self, "transform", None)
+        dump = getattr(transform, "dump", None)
+        if callable(dump):
+            dump(**kwargs)
+
     def close(self, *, raise_if_closed: bool = True):
         self.is_closed = True
 
