@@ -1458,6 +1458,8 @@ device, the data is loaded on it, and another `device` raises
 a `ValueError`. To write the data into the storage of
 `out`, use
 `out.update_(TensorDict.load_memmap(prefix, device=device))`.
+A saved lazy stack is returned as a new lazy stack, and only
+the rows that `out` holds as tensordicts are loaded in place.
 Defaults to `None`.
 - **robust_key** (*bool**,**optional*) - if `True`, reads the
 percent-encoded file names that [`memmap()`](torchrl.data.ConditionalUpdateResult.html#torchrl.data.ConditionalUpdateResult.memmap) writes by

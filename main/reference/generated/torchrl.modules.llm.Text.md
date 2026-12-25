@@ -1629,6 +1629,8 @@ device, the data is loaded on it, and another `device` raises
 a `ValueError`. To write the data into the storage of
 `out`, use
 `out.update_(TensorDict.load_memmap(prefix, device=device))`.
+A saved lazy stack is returned as a new lazy stack, and only
+the rows that `out` holds as tensordicts are loaded in place.
 Defaults to `None`.
 - **robust_key** (*bool**,**optional*) - if `True`, reads the
 percent-encoded file names that `memmap()` writes by
@@ -2206,7 +2208,8 @@ Raises:
 **RuntimeError** - if the tensordict is not memory-mapped in a
  directory, for example a tensordict returned by
  `load_memmap()` (for which `is_memmap()` returns
- `False`) or by `memmap()` without a prefix.
+ `False`) or by `memmap()` without a prefix. Also if a lazy
+ stack was saved there since, as in `load_memmap_()`.
 
 Examples
 
