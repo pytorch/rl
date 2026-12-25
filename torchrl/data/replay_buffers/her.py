@@ -386,8 +386,10 @@ class HERReplayBuffer(TensorDictReplayBuffer):
             storage_idx, ep_starts, ep_ends, len(self._storage)
         )
 
-        goal_src_tds = self._storage.get(goal_src_idx)
-        achieved_goals = goal_src_tds.get(self.achieved_goal_key)
+        # Avoid gathering observations such as images a second time for relabeling.
+        (achieved_goals,) = self._storage._get_at_keys(
+            goal_src_idx, self.achieved_goal_key
+        )
 
         her_slice = data[:n_her]
         with data.unlock_():
