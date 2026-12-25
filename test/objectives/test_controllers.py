@@ -660,6 +660,76 @@ class TestGPWorldModel:
 
         torch.testing.assert_close(var, var.transpose(-2, -1), atol=1e-5, rtol=1e-4)
 
+    def test_uncertain_forward_matches_posterior(self):
+        # With a near-zero input covariance, moment matching must reduce to the
+        # GP posterior, in the units of the targets (botorch standardizes them).
+        torch.manual_seed(0)
+        obs_dim, action_dim, n_samples = 2, 1, 30
+        scale = torch.tensor([0.01, 1.0], dtype=torch.float64)
+        offset = torch.tensor([0.05, -2.0], dtype=torch.float64)
+        obs = torch.rand(n_samples, obs_dim, dtype=torch.float64) * 2 - 1
+        action = torch.rand(n_samples, action_dim, dtype=torch.float64) * 2 - 1
+        delta = offset + scale * torch.sin(2 * obs[:, :1] + action)
+        delta = delta + 0.2 * scale * torch.randn(
+            n_samples, obs_dim, dtype=torch.float64
+        )
+        dataset = TensorDict(
+            {
+                "observation": obs,
+                "action": action,
+                ("next", "observation"): obs + delta,
+            },
+            batch_size=[n_samples],
+        )
+        model = GPWorldModel(obs_dim=obs_dim, action_dim=action_dim).double()
+        model.fit(dataset)
+        model.eval()
+
+        # two points inside the data range, one far outside it
+        mu_x = torch.tensor([[0.3, -0.2], [-0.5, 0.4], [3.0, 3.0]], dtype=torch.float64)
+        mu_u = torch.tensor([[0.1], [-0.6], [3.0]], dtype=torch.float64)
+        batch = mu_x.shape[0]
+        td = TensorDict(
+            {
+                "observation": {
+                    "mean": mu_x,
+                    "var": 1e-10
+                    * torch.eye(obs_dim, dtype=torch.float64).expand(batch, -1, -1),
+                },
+                "action": {
+                    "mean": mu_u,
+                    "var": 1e-10
+                    * torch.eye(action_dim, dtype=torch.float64).expand(batch, -1, -1),
+                    "cross_covariance": torch.zeros(
+                        batch, obs_dim, action_dim, dtype=torch.float64
+                    ),
+                },
+            },
+            batch_size=[batch],
+        )
+        td = model.uncertain_forward(td)
+
+        X_tilde = torch.cat([mu_x, mu_u], dim=-1)
+        posteriors = [
+            gp_a.posterior(X_tilde, observation_noise=True)
+            for gp_a in model.model_list.models
+        ]
+        expected_mean = torch.cat([p.mean for p in posteriors], dim=-1)
+        expected_var = torch.cat([p.variance for p in posteriors], dim=-1)
+
+        torch.testing.assert_close(
+            td["next", "observation", "mean"] - mu_x,
+            expected_mean,
+            rtol=1e-3,
+            atol=1e-5,
+        )
+        torch.testing.assert_close(
+            td["next", "observation", "var"].diagonal(dim1=-2, dim2=-1),
+            expected_var,
+            rtol=1e-2,
+            atol=0.0,
+        )
+
     def test_forward_dispatch_observation_uncertainty(self):
         obs_dim, action_dim = 2, 1
         model = self._make_dispatch_only_model()
