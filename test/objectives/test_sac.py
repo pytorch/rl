@@ -43,7 +43,7 @@ from torchrl.data import (
     Unbounded,
 )
 from torchrl.data.postprocs.postprocs import MultiStep
-from torchrl.modules import OneHotCategorical
+from torchrl.modules import MaskedOneHotCategorical, OneHotCategorical
 from torchrl.modules.distributions.continuous import TanhDelta, TanhNormal
 from torchrl.modules.models.models import MLP
 from torchrl.modules.tensordict_module.actors import (
@@ -1677,6 +1677,56 @@ class TestDiscreteSAC(LossModuleTestBase):
             action_space="one-hot",
         )
         self.reset_parameters_recursive_test(loss_fn)
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+    @pytest.mark.parametrize("skip_done_states", [False, True])
+    def test_discrete_sac_masked_actions(self, skip_done_states, dtype):
+        # Masked actions must not contribute to the losses or to the gradients. With a
+        # uniform policy over two legal actions, Q(s, a) = a and alpha = 1, the expected
+        # values can be derived by hand.
+        actor = ProbabilisticActor(
+            module=TensorDictModule(
+                nn.Linear(3, 4), in_keys=["observation"], out_keys=["logits"]
+            ),
+            in_keys=["logits", "mask"],
+            spec=OneHot(4),
+            distribution_class=MaskedOneHotCategorical,
+        )
+        loss_fn = DiscreteSACLoss(
+            actor,
+            self._create_mock_qvalue(),
+            action_space="one-hot",
+            num_actions=4,
+            num_qvalue_nets=1,
+            delay_qvalue=False,
+            loss_function="l1",
+            skip_done_states=skip_done_states,
+        )
+        loss_fn.make_value_estimator(gamma=0.5)
+        loss_fn.to(dtype)
+        loss_fn.actor_network_params.data.zero_()
+        q_params = loss_fn.qvalue_network_params.data.zero_()
+        q_params["module", "linear", "bias"].copy_(torch.arange(4.0))
+        td = self._create_mock_data_sac(batch=2)
+        td["mask"] = torch.tensor([True, False, True, False]).expand(2, 4)
+        td["next", "mask"] = ~td["mask"]
+        td["action"] = torch.tensor([0, 0, 1, 0]).expand(2, 4)
+        td["next", "reward"] = -torch.ones(2, 1)
+        td = td.apply(lambda x: x.to(dtype) if x.is_floating_point() else x)
+
+        out = loss_fn(td)
+        entropy = torch.tensor(2.0, dtype=dtype).log()
+        torch.testing.assert_close(out["entropy"], entropy)
+        # The legal actions are 0 and 2 now (mean Q = 1), 1 and 3 next (mean Q = 2)
+        torch.testing.assert_close(out["loss_actor"], -(1 + entropy))
+        target = -1 + 0.5 * (2 + entropy)
+        # The one-hot action selection casts to float32
+        torch.testing.assert_close(out["loss_qvalue"], 2 - target, check_dtype=False)
+        # d loss_actor / d logit(a) = p(a) * (mean Q - Q(a))
+        out["loss_actor"].backward()
+        grad = loss_fn.actor_network_params["module", "0", "module", "bias"].grad
+        expected_grad = torch.tensor([0.5, 0.0, -0.5, 0.0], dtype=dtype)
+        torch.testing.assert_close(grad, expected_grad)
 
     @pytest.mark.parametrize("delay_qvalue", (True, False))
     @pytest.mark.parametrize("num_qvalue", [2])
