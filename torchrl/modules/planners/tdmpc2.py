@@ -38,6 +38,10 @@ class TdMpc2Planner(TensorDictModuleBase):
     Gaussian distribution to the elite trajectories. Actions are expected to
     be normalized to ``[-1, 1]``.
 
+    All environments of the input batch are planned for in a single pass: the
+    candidates of every environment are evaluated together, so the cost of a
+    call does not grow with a Python loop over the batch.
+
     The fitted action mean is written under ``("next", prev_mean_key)`` so a
     collector can carry the warm-start state between environment steps.
 
@@ -62,6 +66,10 @@ class TdMpc2Planner(TensorDictModuleBase):
         prev_mean_key: Private root key carrying the previous fitted mean.
         action_dim: Optional action dimension. It is inferred from the
             configured TD-MPC2 policy prior when omitted.
+        batch_chunk_size: Maximum number of environments planned for in one
+            pass. The memory of a pass grows with the number of environments
+            times ``num_samples``; a chunk size bounds it at the cost of one
+            pass per chunk. ``None`` plans for the whole batch at once.
     """
 
     def __init__(
@@ -84,8 +92,22 @@ class TdMpc2Planner(TensorDictModuleBase):
         is_init_key: NestedKey = "is_init",
         prev_mean_key: NestedKey = "_tdmpc2_prev_mean",
         action_dim: int | None = None,
+        batch_chunk_size: int | None = None,
     ) -> None:
         super().__init__()
+        if batch_chunk_size is not None:
+            if isinstance(batch_chunk_size, bool) or not isinstance(
+                batch_chunk_size, int
+            ):
+                raise TypeError(
+                    "batch_chunk_size must be an integer or None, got "
+                    f"{batch_chunk_size!r}."
+                )
+            if batch_chunk_size <= 0:
+                raise ValueError(
+                    f"batch_chunk_size must be positive, got {batch_chunk_size}."
+                )
+        self.batch_chunk_size = batch_chunk_size
         integer_fields = {
             "horizon": horizon,
             "num_samples": num_samples,
@@ -344,19 +366,39 @@ class TdMpc2Planner(TensorDictModuleBase):
         terminal_action = self._policy_action(current_latent)
         return value + discount * self._q_value(current_latent, terminal_action)
 
-    def _plan_single(
+    def _plan(
         self,
         latent: torch.Tensor,
         previous_mean: torch.Tensor | None,
-        is_init: bool,
+        is_init: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Plan for a batch of latent states in a single pass.
+
+        Args:
+            latent: Latent states with shape ``[batch, latent_dim]``.
+            previous_mean: Means fitted at the previous step with shape
+                ``[batch, horizon, action_dim]``, or ``None``.
+            is_init: Boolean reset indicator with shape ``[batch]``. The
+                warm start is skipped where it is ``True``.
+
+        Returns:
+            The actions with shape ``[batch, action_dim]`` and the fitted
+            means with shape ``[batch, horizon, action_dim]``.
+        """
         device = latent.device
         dtype = latent.dtype
-        mean = torch.zeros(self.horizon, self.action_dim, device=device, dtype=dtype)
-        if previous_mean is not None and not is_init:
-            mean[:-1] = previous_mean[1:]
+        batch = latent.shape[0]
+        # Trajectory tensors are time-major: [horizon, batch, ...].
+        mean = torch.zeros(
+            self.horizon, batch, self.action_dim, device=device, dtype=dtype
+        )
+        if previous_mean is not None:
+            warm_start = ~is_init
+            mean[:-1, warm_start] = (
+                previous_mean[warm_start, 1:].transpose(0, 1).to(dtype)
+            )
         std = torch.full(
-            (self.horizon, self.action_dim),
+            (self.horizon, batch, self.action_dim),
             self.max_std,
             device=device,
             dtype=dtype,
@@ -365,12 +407,13 @@ class TdMpc2Planner(TensorDictModuleBase):
         if self.num_pi_trajs:
             policy_actions = torch.empty(
                 self.horizon,
+                batch,
                 self.num_pi_trajs,
                 self.action_dim,
                 device=device,
                 dtype=dtype,
             )
-            policy_latent = latent.repeat(self.num_pi_trajs, 1)
+            policy_latent = latent.unsqueeze(1).repeat(1, self.num_pi_trajs, 1)
             for index in range(self.horizon - 1):
                 policy_actions[index] = self._policy_action(policy_latent)
                 policy_latent = self._next_latent(policy_latent, policy_actions[index])
@@ -378,55 +421,61 @@ class TdMpc2Planner(TensorDictModuleBase):
         else:
             policy_actions = None
 
-        candidate_latent = latent.repeat(self.num_samples, 1)
+        candidate_latent = latent.unsqueeze(1).repeat(1, self.num_samples, 1)
         actions = torch.empty(
             self.horizon,
+            batch,
             self.num_samples,
             self.action_dim,
             device=device,
             dtype=dtype,
         )
         if policy_actions is not None:
-            actions[:, : self.num_pi_trajs] = policy_actions
+            actions[:, :, : self.num_pi_trajs] = policy_actions
 
         for _ in range(self.iterations):
             sample_shape = (
                 self.horizon,
+                batch,
                 self.num_samples - self.num_pi_trajs,
                 self.action_dim,
             )
             noise = torch.randn(sample_shape, device=device, dtype=dtype)
-            sampled_actions = (mean.unsqueeze(1) + std.unsqueeze(1) * noise).clamp(
+            sampled_actions = (mean.unsqueeze(2) + std.unsqueeze(2) * noise).clamp(
                 -1, 1
             )
-            actions[:, self.num_pi_trajs :] = sampled_actions
+            actions[:, :, self.num_pi_trajs :] = sampled_actions
 
+            # value: [batch, num_samples, 1]
             value = self._estimate_value(candidate_latent, actions).nan_to_num(0)
-            elite_indices = torch.topk(value.squeeze(1), self.num_elites, dim=0).indices
-            elite_value = value[elite_indices]
-            elite_actions = actions[:, elite_indices]
-
-            max_value = elite_value.max(0).values
-            score = torch.exp(self.temperature * (elite_value - max_value))
-            score = score / score.sum(0)
-            mean = (score.unsqueeze(0) * elite_actions).sum(dim=1) / (
-                score.sum(0) + 1e-9
+            elite_indices = torch.topk(
+                value.squeeze(-1), self.num_elites, dim=-1
+            ).indices
+            elite_value = value.gather(1, elite_indices.unsqueeze(-1))
+            elite_actions = actions.gather(
+                2,
+                elite_indices[None, :, :, None].expand(
+                    self.horizon, -1, -1, self.action_dim
+                ),
             )
+
+            max_value = elite_value.max(1, keepdim=True).values
+            score = torch.exp(self.temperature * (elite_value - max_value))
+            score = score / score.sum(1, keepdim=True)
+            score_sum = score.sum(1) + 1e-9
+            mean = (score.unsqueeze(0) * elite_actions).sum(dim=2) / score_sum
             std = (
-                (score.unsqueeze(0) * (elite_actions - mean.unsqueeze(1)).pow(2)).sum(
-                    dim=1
+                (score.unsqueeze(0) * (elite_actions - mean.unsqueeze(2)).pow(2)).sum(
+                    dim=2
                 )
-                / (score.sum(0) + 1e-9)
+                / score_sum
             ).sqrt()
             std = std.clamp(self.min_std, self.max_std)
 
-        score = score.squeeze(1)
+        score = score.squeeze(-1)
         gumbels = -torch.empty_like(score).exponential_().log()
         elite_index = (score.log() + gumbels).argmax(-1)
-        selected = torch.index_select(elite_actions, 1, elite_index.reshape(1)).squeeze(
-            1
-        )
-        action = selected[0]
+        action = elite_actions[0, torch.arange(batch, device=device), elite_index]
         interaction = exploration_type()
         if interaction is None:
             use_exploration_noise = self.training
@@ -434,9 +483,9 @@ class TdMpc2Planner(TensorDictModuleBase):
             use_exploration_noise = interaction is ExplorationType.RANDOM
         if use_exploration_noise:
             action = action + std[0] * torch.randn(
-                self.action_dim, device=device, dtype=dtype
+                batch, self.action_dim, device=device, dtype=dtype
             )
-        return action.clamp(-1, 1), mean
+        return action.clamp(-1, 1), mean.transpose(0, 1)
 
     @torch.no_grad()
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
@@ -480,17 +529,25 @@ class TdMpc2Planner(TensorDictModuleBase):
             else:
                 is_init = is_init.reshape(-1).to(torch.bool)
 
-            actions = []
-            fitted_means = []
-            for index in range(latent.shape[0]):
-                previous = None if previous_mean is None else previous_mean[index]
-                action, fitted_mean = self._plan_single(
-                    latent[index], previous, bool(is_init[index])
-                )
-                actions.append(action)
-                fitted_means.append(fitted_mean)
-            action = torch.stack(actions).reshape(*batch_shape, self.action_dim)
-            fitted_mean = torch.stack(fitted_means).reshape(
+            chunk = self.batch_chunk_size
+            if chunk is None or latent.shape[0] <= chunk:
+                action, fitted_mean = self._plan(latent, previous_mean, is_init)
+            else:
+                actions = []
+                fitted_means = []
+                for start in range(0, latent.shape[0], chunk):
+                    index = slice(start, start + chunk)
+                    chunk_action, chunk_mean = self._plan(
+                        latent[index],
+                        None if previous_mean is None else previous_mean[index],
+                        is_init[index],
+                    )
+                    actions.append(chunk_action)
+                    fitted_means.append(chunk_mean)
+                action = torch.cat(actions)
+                fitted_mean = torch.cat(fitted_means)
+            action = action.reshape(*batch_shape, self.action_dim)
+            fitted_mean = fitted_mean.reshape(
                 *batch_shape, self.horizon, self.action_dim
             )
 
