@@ -252,7 +252,6 @@ class TestVLLMUpdaterV2WithAsyncVLLM(BaseVLLMUpdaterTest):
         service = AsyncVLLM.from_pretrained(
             model_name,
             num_devices=1,
-            weight_transfer_config={"backend": "ipc"},
             num_replicas=1,
             gpu_memory_utilization=0.3,  # Low GPU memory usage
             dtype="float16",
