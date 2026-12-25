@@ -145,7 +145,7 @@ def main(cfg: DictConfig):  # noqa: F821
         ).mean()
 
         # Updates
-        (q_loss + actor_loss + actor_loss).backward()
+        (q_loss + actor_loss + alpha_loss).backward()
         optimizer.step()
 
         # Update critic
