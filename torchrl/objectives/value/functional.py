@@ -1316,8 +1316,8 @@ def vtrace_advantage_estimate(
 
     Args:
         gamma (scalar): exponential mean discount.
-        log_pi (Tensor): collection actor log probability of taking actions in the environment.
-        log_mu (Tensor): current actor log probability of taking actions in the environment.
+        log_pi (Tensor): log probability of the sampled actions under the current (target) policy.
+        log_mu (Tensor): log probability of the sampled actions under the behavior (collection) policy.
         state_value (Tensor): value function result with state input.
         next_state_value (Tensor): value function result with next_state input.
         reward (Tensor): reward of taking actions in the environment.
