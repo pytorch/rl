@@ -18,21 +18,19 @@ import torch
 from tensordict import is_tensor_collection, TensorDictBase
 from tensordict.nn import (
     composite_lp_aggregate,
+    CompositeDistribution,
     dispatch,
-    InteractionType,
     ProbabilisticTensorDictModule,
     set_composite_lp_aggregate,
     set_skip_existing,
     TensorDictModule,
     TensorDictModuleBase,
 )
-from tensordict.nn.probabilistic import interaction_type
 from tensordict.utils import NestedKey, unravel_key
 from torch import Tensor
 
 from torchrl._utils import logger, rl_warnings
 from torchrl.envs.utils import step_mdp
-from torchrl.modules.distributions.utils import sample_and_log_prob
 from torchrl.objectives.utils import (
     _maybe_get_or_select,
     _pseudo_vmap,
@@ -139,22 +137,16 @@ def _self_set_skip_existing(fun):
 def _call_actor_net(
     actor_net: ProbabilisticTensorDictModule,
     data: TensorDictBase,
-    params: TensorDictBase,
-    log_prob_key: NestedKey,
+    action_keys: list[NestedKey],
 ):
     dist = actor_net.get_dist(data.select(*actor_net.in_keys, strict=False))
-    current_interaction = interaction_type() or actor_net.default_interaction_type
-    if current_interaction is InteractionType.RANDOM:
-        sample_shape = actor_net.num_samples or torch.Size()
-        with set_composite_lp_aggregate(True):
-            _, log_prob = sample_and_log_prob(
-                dist, sample_shape, reparameterize=dist.has_rsample
-            )
-        return log_prob
-
-    s = actor_net._dist_sample(dist, interaction_type=current_interaction)
+    # Score the action stored in the data: the importance weight compares the
+    # probability of the same action under the two policies.
+    action = data.select(*action_keys)
+    if not isinstance(dist, CompositeDistribution):
+        action = action.get(action_keys[0])
     with set_composite_lp_aggregate(True):
-        return dist.log_prob(s)
+        return dist.log_prob(action)
 
 
 class ValueEstimatorBase(TensorDictModuleBase):
@@ -238,6 +230,10 @@ class ValueEstimatorBase(TensorDictModuleBase):
                 indicates the log probability of the sampled action.
                 Defaults to ``"sample_log_prob"`` when :func:`~tensordict.nn.composite_lp_aggregate` returns `True`,
                 `"action_log_prob"`  otherwise.
+            action (NestedKey or list of nested keys, optional): The key(s) in the input
+                tensordict where the action is expected. Only used by :class:`VTrace`.
+                Defaults to ``None``, i.e., the keys of the actor network. A single key
+                is ignored if the actor network samples more than one entry.
         """
 
         advantage: NestedKey = "advantage"
@@ -248,6 +244,7 @@ class ValueEstimatorBase(TensorDictModuleBase):
         terminated: NestedKey = "terminated"
         steps_to_next_obs: NestedKey = "steps_to_next_obs"
         sample_log_prob: NestedKey | None = None
+        action: NestedKey | list[NestedKey] | None = None
 
         def __post_init__(self):
             if self.sample_log_prob is None:
@@ -3156,8 +3153,21 @@ class VTrace(ValueEstimatorBase):
     @property
     def in_keys(self):
         parent_in_keys = super().in_keys
-        extended_in_keys = parent_in_keys + [self.tensor_keys.sample_log_prob]
+        extended_in_keys = parent_in_keys + [
+            self.tensor_keys.sample_log_prob,
+            *self._action_keys,
+        ]
         return extended_in_keys
+
+    @property
+    def _action_keys(self) -> list[NestedKey]:
+        action = self.tensor_keys.action
+        if isinstance(action, list):
+            return action
+        action_keys = self.actor_network.dist_sample_keys
+        if action is None or len(action_keys) > 1:
+            return action_keys
+        return [action]
 
     @_self_set_skip_existing
     @_self_set_grad_enabled
@@ -3217,12 +3227,14 @@ class VTrace(ValueEstimatorBase):
             >>> reward = torch.randn(1, 10, 1)
             >>> done = torch.zeros(1, 10, 1, dtype=torch.bool)
             >>> terminated = torch.zeros(1, 10, 1, dtype=torch.bool)
-            >>> sample_log_prob = torch.randn(1, 10, 1)
+            >>> action = OneHotCategorical(logits=torch.zeros(1, 10, 4)).sample()
+            >>> action_log_prob = torch.randn(1, 10, 1)
             >>> tensordict = TensorDict({
             ...     "obs": obs,
+            ...     "action": action,
             ...     "done": done,
             ...     "terminated": terminated,
-            ...     "sample_log_prob": sample_log_prob,
+            ...     "action_log_prob": action_log_prob,
             ...     "next": {"obs": next_obs, "reward": reward, "done": done, "terminated": terminated},
             ... }, batch_size=[1, 10])
             >>> _ = module(tensordict)
@@ -3250,16 +3262,18 @@ class VTrace(ValueEstimatorBase):
             >>> reward = torch.randn(1, 10, 1)
             >>> done = torch.zeros(1, 10, 1, dtype=torch.bool)
             >>> terminated = torch.zeros(1, 10, 1, dtype=torch.bool)
-            >>> sample_log_prob = torch.randn(1, 10, 1)
+            >>> action = OneHotCategorical(logits=torch.zeros(1, 10, 4)).sample()
+            >>> action_log_prob = torch.randn(1, 10, 1)
             >>> tensordict = TensorDict({
             ...     "obs": obs,
+            ...     "action": action,
             ...     "done": done,
             ...     "terminated": terminated,
-            ...     "sample_log_prob": sample_log_prob,
+            ...     "action_log_prob": action_log_prob,
             ...     "next": {"obs": next_obs, "reward": reward, "done": done, "terminated": terminated},
             ... }, batch_size=[1, 10])
             >>> advantage, value_target = module(
-            ...     obs=obs, next_reward=reward, next_done=done, next_obs=next_obs, next_terminated=terminated, sample_log_prob=sample_log_prob
+            ...     obs=obs, action=action, next_reward=reward, next_done=done, next_obs=next_obs, next_terminated=terminated, action_log_prob=action_log_prob
             ... )
 
         """
@@ -3313,8 +3327,7 @@ class VTrace(ValueEstimatorBase):
             log_pi = _call_actor_net(
                 actor_net=self.actor_network,
                 data=tensordict,
-                params=None,
-                log_prob_key=self.tensor_keys.sample_log_prob,
+                action_keys=self._action_keys,
             )
             log_pi = log_pi.view_as(value)
 

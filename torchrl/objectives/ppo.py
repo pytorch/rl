@@ -722,6 +722,7 @@ class PPOLoss(LossModule):
                 reward=self.tensor_keys.reward,
                 done=self.tensor_keys.done,
                 terminated=self.tensor_keys.terminated,
+                action=self.tensor_keys.action,
                 sample_log_prob=self.tensor_keys.sample_log_prob,
             )
         self._set_in_keys()
@@ -1194,6 +1195,7 @@ class PPOLoss(LossModule):
                 "done": self.tensor_keys.done,
                 "terminated": self.tensor_keys.terminated,
                 "sample_log_prob": self.tensor_keys.sample_log_prob,
+                "action": self.tensor_keys.action,
             },
             **hp,
         )
