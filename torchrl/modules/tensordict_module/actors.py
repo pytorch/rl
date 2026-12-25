@@ -2813,6 +2813,10 @@ class MultiStepActorWrapper(TensorDictModuleBase):
                 if cached_action is None:
                     if not is_init.all():
                         raise self._NO_INIT_ERR
+                    # Boolean indexing flattened the batch dims
+                    action_computed = action_computed.reshape(
+                        tensordict.shape + action_computed.shape[1:]
+                    )
                 else:
                     is_init_expand = expand_as_right(is_init, cached_action)
                     # Only the chunk/cache tensor is refreshed on partial
@@ -2824,6 +2828,10 @@ class MultiStepActorWrapper(TensorDictModuleBase):
                 if cached_action is None and not isinstance(cache_key, str):
                     cache_parent = output.get(cache_key[:-1], default=None)
                     if cache_parent is not None:
+                        if cache_parent.ndim:
+                            cache_parent = cache_parent.reshape(
+                                tensordict.shape + cache_parent.shape[1:]
+                            )
                         tensordict.set(cache_key[:-1], cache_parent)
                         continue
                 tensordict.set(cache_key, action_computed)
