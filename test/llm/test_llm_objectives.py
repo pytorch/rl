@@ -1086,6 +1086,132 @@ class TestLosses:
         with pytest.raises(ValueError, match="kl_mask_threshold"):
             GSPOLoss(_FixedLogProbPolicy(), kl_mask_threshold=0.1)
 
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("bound", ["high", "low"])
+    @pytest.mark.parametrize("cast_loss_module", [False, True])
+    def test_gspo_half_precision_clips_and_preserves_gradients(
+        self, dtype, bound, cast_loss_module
+    ):
+        mask = torch.tensor([[True] * 35 + [False] * 5] * 3)
+        base_lp64 = torch.full((3, 40), -1.5, dtype=torch.float64)
+        shift64 = torch.zeros_like(base_lp64)
+        step = 0.015625 if bound == "high" else -0.015625
+        clipped_sign = 1.0 if bound == "high" else -1.0
+        shift64[0, :1] = step
+        shift64[1, :1] = step
+        shift64[2, :1] = 0.0078125 if bound == "high" else -0.0078125
+        sample_lp64 = base_lp64 - shift64
+        adv_rows = [clipped_sign, -clipped_sign, 1.2]
+
+        cur_ref64 = base_lp64.clone().requires_grad_(True)
+        expected64 = _gspo_reference_loss(
+            cur_ref64,
+            sample_lp64,
+            mask,
+            torch.tensor(adv_rows, dtype=torch.float64),
+            (3e-4, 4e-4),
+        )
+        (expected_grad64,) = torch.autograd.grad(expected64, cur_ref64)
+
+        cur_half = base_lp64.to(dtype).detach().requires_grad_(True)
+        adv_half = (
+            torch.tensor(adv_rows, dtype=dtype).view(3, 1, 1).expand(3, 40, 1).clone()
+        )
+        data = TensorDict(
+            {
+                "current_log_prob": cur_half,
+                "mask": mask,
+                ("tokens", "full"): torch.zeros(3, 40, dtype=torch.long),
+                ("log_probs", "full"): torch.where(mask, sample_lp64.to(dtype), 0.0),
+                "advantage": adv_half,
+            },
+            batch_size=[3],
+        )
+        loss_fn = GSPOLoss(_FixedLogProbPolicy(), entropy_bonus=False)
+        if cast_loss_module:
+            loss_fn = loss_fn.to(dtype)
+        out = loss_fn(data)
+        (grad,) = torch.autograd.grad(out.loss_objective.sum(), cur_half)
+
+        assert (grad[0] == 0).all()
+        assert (grad[1][mask[1]] != 0).all()
+        assert (grad[2][mask[2]] != 0).all()
+        torch.testing.assert_close(
+            grad[1].double(), expected_grad64[1], rtol=5e-3, atol=1e-4
+        )
+        torch.testing.assert_close(
+            grad[2].double(), expected_grad64[2], rtol=5e-3, atol=1e-4
+        )
+        assert out.loss_objective.shape == torch.Size([])
+
+    def test_gspo_prompt_mean_grouped_batch_and_sum_reduction(self):
+        data_flat, _ = _gspo_loss_data([1e-4, -1e-4, 2e-4], [1.0, -0.5, 2.0])
+        grouped = TensorDict.cat([data_flat, data_flat[:1]], dim=0).reshape(2, 2)
+        grouped["current_log_prob"] = (
+            grouped["current_log_prob"].detach().requires_grad_(True)
+        )
+        loss_fn = GSPOLoss(_FixedLogProbPolicy(), entropy_bonus=False)
+        out_grouped = loss_fn(grouped)
+        assert out_grouped.loss_objective.shape == torch.Size([])
+        out_grouped.loss_objective.backward()
+        assert torch.isfinite(grouped["current_log_prob"].grad).all()
+
+        loss_sum = GSPOLoss(
+            _FixedLogProbPolicy(), reduction="sum", entropy_bonus=False
+        )(grouped)
+        torch.testing.assert_close(
+            loss_sum.loss_objective, out_grouped.loss_objective * 4.0
+        )
+
+    def test_gspo_prompt_mean_masked_inf_and_empty_sequences(self):
+        data_flat, _ = _gspo_loss_data([1e-4, -1e-4, 2e-4], [1.0, -0.5, 2.0])
+        loss_fn = GSPOLoss(_FixedLogProbPolicy(), entropy_bonus=False)
+
+        masked_inf = data_flat[:1].clone()
+        masked_inf["current_log_prob"] = (
+            masked_inf["current_log_prob"].detach().requires_grad_(True)
+        )
+        adv_inf = masked_inf["advantage"].clone()
+        adv_inf[0, 0, 0] = float("inf")
+        masked_inf["advantage"] = adv_inf
+        out_masked_inf = loss_fn(masked_inf)
+        assert torch.isfinite(out_masked_inf.loss_objective)
+        (g_inf,) = torch.autograd.grad(
+            out_masked_inf.loss_objective, masked_inf["current_log_prob"]
+        )
+        assert torch.isfinite(g_inf).all()
+
+        two_rows = data_flat[:2].clone()
+        two_rows["mask"][1] = False
+        two_rows["current_log_prob"] = (
+            two_rows["current_log_prob"].detach().requires_grad_(True)
+        )
+        valid_only = two_rows[:1].clone()
+        valid_only["current_log_prob"] = (
+            valid_only["current_log_prob"].detach().requires_grad_(True)
+        )
+        out_two = loss_fn(two_rows)
+        out_one = loss_fn(valid_only)
+        torch.testing.assert_close(out_two.loss_objective, out_one.loss_objective)
+        (g_two,) = torch.autograd.grad(
+            out_two.loss_objective, two_rows["current_log_prob"]
+        )
+        (g_one,) = torch.autograd.grad(
+            out_one.loss_objective, valid_only["current_log_prob"]
+        )
+        torch.testing.assert_close(g_two[:1], g_one)
+        assert (g_two[1] == 0).all()
+
+        all_empty = two_rows[1:2].clone()
+        out_empty = loss_fn(all_empty)
+        assert torch.isfinite(out_empty.ESS)
+        assert out_empty.ESS.item() == 0.0
+
+        explained = torch._dynamo.explain(lambda td: loss_fn(td).loss_objective)(
+            data_flat.detach()
+        )
+        assert all("nonzero" not in str(r) for r in explained.break_reasons)
+
 
 class _FixedSFTPolicy(torch.nn.Module):
     def __init__(self, log_probs):

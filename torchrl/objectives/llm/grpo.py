@@ -566,9 +566,10 @@ class GRPOLoss(LossModule):
     @property
     def _clip_bounds(self):
         # Returns (log(1 - eps_low), log(1 + eps_high)) for clamping log-weight
+        bound_dtype = torch.promote_types(self.clip_epsilon_low.dtype, torch.float32)
         return (
-            (-self.clip_epsilon_low).log1p(),
-            self.clip_epsilon_high.log1p(),
+            (-self.clip_epsilon_low.to(bound_dtype)).log1p(),
+            self.clip_epsilon_high.to(bound_dtype).log1p(),
         )
 
     def _set_in_keys(self):
@@ -726,9 +727,19 @@ class GRPOLoss(LossModule):
             # In theory, ESS should be computed on particles sampled from the same source. Here we sample according
             # to different, unrelated trajectories, which is not standard. Still, it can give an idea of the weights'
             # dispersion.
-            lw = log_weight.squeeze(-1)[mask]
+            lw_f = log_weight.squeeze(-1).to(
+                torch.promote_types(log_weight.dtype, torch.float32)
+            )
             batch = mask.sum()
-            ess = (2 * lw.logsumexp(0) - (2 * lw).logsumexp(0)).exp()
+            lw_masked = torch.where(mask, lw_f, float("-inf"))
+            safe_max = torch.where(batch > 0, lw_masked.amax(), 0.0)
+            w = torch.where(mask, (lw_f - safe_max).exp(), 0.0)
+            ess = torch.where(
+                batch > 0,
+                (w.sum().square() / w.square().sum().clamp_min(1.0))
+                / batch.clamp_min(1),
+                lw_f.new_zeros(()),
+            )
 
         if advantage.ndim != log_weight.ndim:
             raise ValueError(
@@ -750,7 +761,7 @@ class GRPOLoss(LossModule):
             td_out.set("entropy", entropy.detach().mean())  # for logging
             td_out.set("loss_entropy", -self.entropy_coeff * entropy)
 
-        td_out.set("ESS", ess / batch)
+        td_out.set("ESS", ess)
         # Aggregate loss terms according to aggregation strategy
         for key in list(td_out.keys()):
             if isinstance(key, tuple) or not isinstance(key, str):
@@ -789,11 +800,13 @@ class GRPOLoss(LossModule):
 
         Returns (loss_objective, clip_fraction).
         """
-        gain1 = log_weight.exp() * advantage
-        log_weight_clip = log_weight.clamp(*self._clip_bounds)
-        clip_fraction = (log_weight_clip != log_weight).to(log_weight.dtype).mean()
-        ratio = log_weight_clip.exp()
-        gain2 = ratio * advantage
+        compute_dtype = torch.promote_types(log_weight.dtype, torch.float32)
+        lw = log_weight.to(compute_dtype)
+        adv = advantage.to(compute_dtype)
+        lw_clip = lw.clamp(*self._clip_bounds)
+        clip_fraction = (lw_clip != lw).to(compute_dtype).mean()
+        gain1 = lw.exp() * adv
+        gain2 = lw_clip.exp() * adv
         gain = torch.stack([gain1, gain2], -1).min(dim=-1).values
         return -gain, clip_fraction
 
@@ -820,11 +833,16 @@ class GRPOLoss(LossModule):
 
         if self.aggregation == "prompt_mean":
             # Mean over valid tokens per sample, then mean across batch
-            mask_exp = expand_as_right(mask, value).to(value.dtype)
-            token_sum = (value * mask_exp).sum(dim=-2, keepdim=False)
-            token_count = mask_exp.sum(dim=-2, keepdim=False).clamp_min(1.0)
-            sample_mean = token_sum / token_count
-            return sample_mean.mean(dim=0, keepdim=False)
+            mask_exp = expand_as_right(mask, value)
+            compute_dtype = torch.promote_types(value.dtype, torch.float32)
+            masked_val = torch.where(mask_exp, value.to(compute_dtype), 0.0)
+            token_count = mask_exp.sum(dim=-2, dtype=compute_dtype)
+            sample_mean = masked_val.sum(dim=-2) / token_count.clamp_min(1.0)
+            total = sample_mean.sum()
+            if self.reduction == "sum":
+                return total
+            seq_denom = (token_count > 0).sum(dtype=compute_dtype).clamp_min(1.0)
+            return total / seq_denom
 
         # token_mean (global masked token reduction)
         mask_exp = expand_as_right(mask, value)
@@ -1113,9 +1131,10 @@ class GSPOLoss(GRPOLoss):
         sum_dtype = torch.promote_types(log_weight.dtype, torch.float32)
         seq_log_weight = (
             log_weight.squeeze(-1).to(sum_dtype).sum(-1, keepdim=True) / num_tokens
-        ).to(log_weight.dtype)
+        )
+        cur_lp = cur_log_prob.to(sum_dtype)
         # Parenthesized so the zero-valued term cannot round the sequence log-ratio.
-        log_weight = seq_log_weight.detach() + (cur_log_prob - cur_log_prob.detach())
+        log_weight = seq_log_weight.detach() + (cur_lp - cur_lp.detach())
         log_weight = torch.where(mask, log_weight, torch.zeros_like(log_weight))
         return log_weight.unsqueeze(-1), dist, kl_approx, mask
 
