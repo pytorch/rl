@@ -3487,6 +3487,32 @@ class TestEarlyStopping:
         with pytest.raises(RuntimeError, match="could not find monitored metric"):
             trainer._post_steps_log_hook(TensorDict())
 
+    def test_resume_waits_for_metric(self):
+        def make_trainer():
+            trainer = mocking_trainer(optimizer=None)
+            hook = EarlyStopping(monitor="score", patience=2, wait_for=0)
+            hook.register(trainer)
+            return trainer, hook
+
+        trainer, _ = make_trainer()
+        trainer._log(score=1.0)
+        trainer.collected_frames = 1
+        trainer._post_steps_log_hook(TensorDict())
+
+        resumed, early_stopping = make_trainer()
+        resumed.load_state_dict(trainer.state_dict())
+        # The metric is not logged on the first batch after the resume.
+        resumed.collected_frames = 2
+        resumed._post_steps_log_hook(TensorDict())
+        assert not resumed._stop_training
+
+        # Patience still counts from the improvement before the checkpoint.
+        resumed._log(score=0.5)
+        resumed.collected_frames = 3
+        resumed._post_steps_log_hook(TensorDict())
+        assert resumed._stop_training
+        assert "did not improve for 2 frames" in early_stopping.stop_reason
+
     def test_train_stops_early(self):
         rewards = [1.0, 2.0, 2.0, 2.0, 2.0]
         batches = [

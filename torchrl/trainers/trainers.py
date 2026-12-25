@@ -3911,6 +3911,7 @@ class EarlyStopping(TrainerHookBase):
         self.stop_reason: str | None = None
         self._trainer: Trainer | None = None
         self._last_improvement_frame: int | None = None
+        self._resumed = False
 
     def _resolve_metric(self, trainer: Trainer) -> float:
         metric_values = trainer._log_dict.get(self.monitor, None)
@@ -3948,6 +3949,10 @@ class EarlyStopping(TrainerHookBase):
             raise RuntimeError("EarlyStopping is not attached to a trainer.")
 
         trainer = self._trainer
+        if self._resumed and not trainer._log_dict.get(self.monitor):
+            # The logged values are not checkpointed: after a resume, wait until
+            # the metric (e.g. a periodic evaluation) is logged again.
+            return
         score = self._resolve_metric(trainer)
 
         current_frame = int(trainer.collected_frames)
@@ -3988,6 +3993,7 @@ class EarlyStopping(TrainerHookBase):
         self.best_score = state_dict.get("best_score", None)
         self.stop_reason = state_dict.get("stop_reason", None)
         self._last_improvement_frame = state_dict.get("_last_improvement_frame", None)
+        self._resumed = True
 
     def register(self, trainer: Trainer, name: str = "early_stopping") -> None:
         self._trainer = trainer
