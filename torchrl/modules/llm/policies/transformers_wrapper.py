@@ -1567,7 +1567,9 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
+            masks_obj.all_assistant_mask = td.get(
+                (self.masks_key, "all_assistant_mask")
+            )
         else:
             attention_mask_full_unpadded = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1576,7 +1578,7 @@ class TransformersWrapper(LLMWrapperBase):
             )
             masks_obj.all_attention_mask = attention_mask_full_unpadded
             masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
+                (self.masks_key, "all_assistant_mask"), as_list=True
             )
         masks_obj.padded = MetaData(self.pad_output)
         out.set(self.masks_key, masks_obj)
@@ -1628,7 +1630,7 @@ class TransformersWrapper(LLMWrapperBase):
             padding_value=pad_val,
         )
         attention_mask_prompt_padded = td.get(
-            ("masks", "all_attention_mask"),
+            (self.masks_key, "all_attention_mask"),
             as_padded_tensor=True,
             padding_side="left",
             padding_value=False,
@@ -1817,7 +1819,7 @@ class TransformersWrapper(LLMWrapperBase):
             )
             # Attention mask: try first the regular entry, then the key provided in the constructor, finally fallback on eager attention mask
             attention_mask_full_padded = td.get(
-                ("masks", "all_attention_mask"),
+                (self.masks_key, "all_attention_mask"),
                 as_padded_tensor=True,
                 padding_side="left",
                 padding_value=False,
@@ -1856,7 +1858,7 @@ class TransformersWrapper(LLMWrapperBase):
                 )
             # Attention mask: try first the regular entry, then the key provided in the constructor, finally fallback on eager attention mask
             attention_mask_full_unpadded = td.get(
-                ("masks", "all_attention_mask"),
+                (self.masks_key, "all_attention_mask"),
                 as_nested_tensor=True,
                 layout=torch.jagged,
             )
@@ -1937,7 +1939,9 @@ class TransformersWrapper(LLMWrapperBase):
         )
         if self.pad_output:
             masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(("masks", "all_assistant_mask"))
+            masks_obj.all_assistant_mask = td.get(
+                (self.masks_key, "all_assistant_mask")
+            )
         else:
             masks_obj.all_attention_mask = _unpad_tensors(
                 attention_mask_full_padded.bool(),
@@ -1945,7 +1949,7 @@ class TransformersWrapper(LLMWrapperBase):
                 as_nested=False,
             )
             masks_obj.all_assistant_mask = td.get(
-                ("masks", "all_assistant_mask"), as_list=True
+                (self.masks_key, "all_assistant_mask"), as_list=True
             )
 
         masks_obj.padded = MetaData(self.pad_output)

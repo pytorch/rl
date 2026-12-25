@@ -4674,6 +4674,38 @@ class TestTRLInterop:
         assert HFRewardModelWrapper is llm_mod.HFRewardModelWrapper
 
 
+class TestMaskPreservation:
+    def test_explicit_attention_keeps_eos_with_same_id_as_pad(
+        self, transformers_instance
+    ):
+        model, tokenizer = transformers_instance
+        eos = tokenizer.eos_token_id
+        assert eos == tokenizer.pad_token_id
+        key = ("custom", "masks")
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            return_log_probs=True,
+            masks_key=key,
+            pad_output=False,
+        )
+        td = TensorDict(
+            {
+                "tokens": Tokens(full=torch.tensor([[3, eos]])),
+                key: Masks(
+                    all_attention_mask=torch.tensor([[True, True]]),
+                    all_assistant_mask=torch.tensor([[False, True]]),
+                ),
+            },
+            batch_size=[1],
+        )
+        out = actor(td)
+        assert out[0]["tokens", "full"].tolist() == [3, eos]
+        assert out[0][key].all_assistant_mask.tolist() == [False, True]
+
+
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
     pytest.main([__file__, "--capture", "no", "--exitfirst"] + unknown)
