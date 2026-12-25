@@ -1,4 +1,4 @@
-# Flaky Test Report - 2026-12-24
+# Flaky Test Report - 2026-12-25
 
 ## Summary
 
@@ -14,8 +14,8 @@
 
 | Test | Failure Rate | Failures | Flaky Score | Last Failed |
 |------|--------------|----------|-------------|-------------|
-| `...les/scripts/test_examples.py::test_example[satellite-sac]` 🆕 | 57.9% (11/19) | 11 | 0.84 | 2026-12-22 |
-| `...ripts/test_examples.py::test_example[satellite-sac-async]` 🆕 | 57.9% (11/19) | 11 | 0.84 | 2026-12-22 |
+| `...les/scripts/test_examples.py::test_example[satellite-sac]` 🆕 | 30.4% (7/23) | 7 | 0.61 | 2026-12-22 |
+| `...ripts/test_examples.py::test_example[satellite-sac-async]` 🆕 | 30.4% (7/23) | 7 | 0.61 | 2026-12-22 |
 
 
 ### Newly Flaky Tests
@@ -34,4 +34,4 @@
 
 ---
 
-*Generated at 2026-12-24T06:16:48.702024+00:00*
+*Generated at 2026-12-25T06:22:37.620269+00:00*
