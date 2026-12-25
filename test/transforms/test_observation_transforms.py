@@ -1775,6 +1775,27 @@ class TestObservationNorm(TransformBase):
         expected = (obs - 0.5) / 2.0 if standard_normal else obs * 2.0 + 0.5
         torch.testing.assert_close(out, expected)
 
+    @pytest.mark.parametrize("scale", [-2.0, torch.tensor(-2.0)])
+    @pytest.mark.parametrize(
+        ["standard_normal", "expected", "low", "high"],
+        [
+            [False, [-1.0, 5.0, -5.0], -7.0, 3.0],
+            [True, [0.0, 1.5, -1.0], -1.5, 1.0],
+        ],
+    )
+    def test_negative_scale(self, scale, standard_normal, expected, low, high):
+        transform = ObservationNorm(
+            loc=1.0, scale=scale, in_keys=["obs"], standard_normal=standard_normal
+        )
+        obs = torch.tensor([1.0, -2.0, 3.0])
+        out = transform(TensorDict({"obs": obs}, []))["obs"]
+        torch.testing.assert_close(out, torch.tensor(expected))
+        spec = transform.transform_observation_spec(
+            Composite(obs=Bounded(-1.0, 4.0, shape=(3,)))
+        )["obs"]
+        torch.testing.assert_close(spec.space.low, torch.full((3,), low))
+        torch.testing.assert_close(spec.space.high, torch.full((3,), high))
+
     @pytest.mark.parametrize(
         "out_keys", [None, ["stuff"], [("some_other", "nested_key")]]
     )

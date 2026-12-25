@@ -161,7 +161,10 @@ class ObservationNorm(ObservationTransform):
 
         if scale is not None and not isinstance(scale, torch.Tensor):
             scale = torch.tensor(scale, dtype=torch.get_default_dtype())
-            scale = scale.clamp_min(self.eps)
+            # a divisor must not be zero
+            scale = torch.where(
+                standard_normal & (scale.abs() < self.eps), self.eps, scale
+            )
         elif scale is None:
             # check that loc is None too
             if not isinstance(loc, nn.UninitializedBuffer):
@@ -344,13 +347,19 @@ class ObservationNorm(ObservationTransform):
         add = torch.where(normalize, zero, self.loc)
         return (value * mul - sub) / div + add
 
+    def _transform_bounds(self, spec: TensorSpec) -> TensorSpec:
+        space = spec.space
+        if isinstance(space, ContinuousBox):
+            low = self._apply_transform(space.low)
+            high = self._apply_transform(space.high)
+            # a negative scale swaps the bounds
+            space.low = torch.minimum(low, high)
+            space.high = torch.maximum(low, high)
+        return spec
+
     @_apply_to_composite
     def transform_observation_spec(self, observation_spec: TensorSpec) -> TensorSpec:
-        space = observation_spec.space
-        if isinstance(space, ContinuousBox):
-            space.low = self._apply_transform(space.low)
-            space.high = self._apply_transform(space.high)
-        return observation_spec
+        return self._transform_bounds(observation_spec)
 
     # @_apply_to_composite_inv
     # def transform_input_spec(self, input_spec: TensorSpec) -> TensorSpec:
@@ -362,19 +371,11 @@ class ObservationNorm(ObservationTransform):
 
     @_apply_to_composite_inv
     def transform_action_spec(self, action_spec: TensorSpec) -> TensorSpec:
-        space = action_spec.space
-        if isinstance(space, ContinuousBox):
-            space.low = self._apply_transform(space.low)
-            space.high = self._apply_transform(space.high)
-        return action_spec
+        return self._transform_bounds(action_spec)
 
     @_apply_to_composite_inv
     def transform_state_spec(self, state_spec: TensorSpec) -> TensorSpec:
-        space = state_spec.space
-        if isinstance(space, ContinuousBox):
-            space.low = self._apply_transform(space.low)
-            space.high = self._apply_transform(space.high)
-        return state_spec
+        return self._transform_bounds(state_spec)
 
     def __repr__(self) -> str:
         if self.initialized and (self.loc.numel() == 1 and self.scale.numel() == 1):
@@ -436,8 +437,10 @@ class RewardScaling(Transform):
         if not isinstance(scale, torch.Tensor):
             scale = torch.tensor(scale)
 
+        # a divisor must not be zero
+        scale = torch.where(standard_normal & (scale.abs() < 1e-6), 1e-6, scale)
         self.register_buffer("loc", loc)
-        self.register_buffer("scale", scale.clamp_min(1e-6))
+        self.register_buffer("scale", scale)
 
     def _apply_transform(self, reward: torch.Tensor) -> torch.Tensor:
         if self.standard_normal:

@@ -450,6 +450,21 @@ class TestRewardScaling(TransformBase):
             reward_spec = reward_scaling.transform_reward_spec(reward_spec)
             assert reward_spec.shape == torch.Size([1])
 
+    @pytest.mark.parametrize("scale", [-2, -2.0, torch.tensor(-2.0)])
+    @pytest.mark.parametrize(
+        ["standard_normal", "expected"],
+        [[False, [-1.0, 5.0, -5.0]], [True, [0.0, 1.5, -1.0]]],
+    )
+    def test_negative_scale(self, scale, standard_normal, expected):
+        td = TensorDict({"reward": torch.tensor([1.0, -2.0, 3.0])}, [3])
+        RewardScaling(loc=1.0, scale=scale, standard_normal=standard_normal)(td)
+        torch.testing.assert_close(td["reward"], torch.tensor(expected))
+
+    def test_integer_scale_loads_float_state_dict(self):
+        transform = RewardScaling(loc=0.0, scale=1)
+        transform.load_state_dict(RewardScaling(loc=0.0, scale=0.5).state_dict())
+        assert transform.scale == 0.5
+
     def test_single_trans_env_check(self):
         env = TransformedEnv(ContinuousActionVecMockEnv(), RewardScaling(0.5, 1.5))
         check_env_specs(env)
