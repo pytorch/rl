@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import warnings
 from collections.abc import Callable, Sequence
@@ -210,9 +211,13 @@ class CatTensors(Transform):
         device = spec0.device
         shape[self.dim] = sum_shape
         shape = torch.Size(shape)
+        # torch.cat promotes mixed dtypes
+        dtype = functools.reduce(
+            torch.promote_types, [observation_spec[key].dtype for key in self.in_keys]
+        )
         observation_spec[out_key] = Unbounded(
             shape=shape,
-            dtype=spec0.dtype,
+            dtype=dtype,
             device=device,
         )
         if self._del_keys:
