@@ -293944,8 +293944,13 @@ clipping threshold(s) for the clipped surrogate.
 When set, tokens with 0.5 * (log(pi_theta/pi_ref))^2 > kl_mask_threshold are masked out from the loss.
 This stabilizes updates by skipping tokens that drifted too far from the reference distribution
 (see table and description; enables per-token trust region).
-- **aggregation** (*str**,**optional*) - loss aggregation strategy for the policy objective.
+- **aggregation** (*str**,**optional*) -
+
+loss aggregation strategy for the policy objective.
 - "token_mean": global masked token mean (weights long sequences more). Default.
+
+> With `reduction="sum"`, returns the masked token sum instead.
+
 - "prompt_mean": per-sample masked mean over tokens, then mean across samples (equal sample weight).
 - "none": return per-token loss (mask applied, no aggregation). Useful for downstream custom reductions.
 - **entropy_bonus** (*bool**,**optional*) - if `True`, an entropy bonus will be added to the
@@ -338254,42 +338259,42 @@ loss.set_keys(
 
 # Computation times
 
-**07:10.574** total execution time for 32 files **from all galleries**:
+**06:44.179** total execution time for 32 files **from all galleries**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
-| [TorchRL trainer: A DQN example](tutorials/coding_dqn.html#sphx-glr-tutorials-coding-dqn-py) (`reference/generated/tutorials/coding_dqn.py`) | 01:16.940 | 0.0 |
-| [MuJoCo scripted manipulation with human-readable robot actions](tutorials/mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`reference/generated/tutorials/mujoco_cube_bowl_macros.py`) | 00:59.466 | 0.0 |
-| [Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`reference/generated/tutorials/coding_ppo.py`) | 00:33.625 | 0.0 |
-| [LLM Wrappers in TorchRL](tutorials/llm_wrappers.html#sphx-glr-tutorials-llm-wrappers-py) (`reference/generated/tutorials/llm_wrappers.py`) | 00:30.649 | 0.0 |
-| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:28.660 | 0.0 |
-| [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`reference/generated/tutorials/multiagent_ppo.py`) | 00:28.587 | 0.0 |
-| [TorchRL envs](tutorials/torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`reference/generated/tutorials/torchrl_envs.py`) | 00:27.654 | 0.0 |
-| [Exporting TorchRL modules](tutorials/export.html#sphx-glr-tutorials-export-py) (`reference/generated/tutorials/export.py`) | 00:26.740 | 0.0 |
-| [TorchRL objectives: Coding a DDPG loss](tutorials/coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`reference/generated/tutorials/coding_ddpg.py`) | 00:26.087 | 0.0 |
-| [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](tutorials/multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`reference/generated/tutorials/multiagent_competitive_ddpg.py`) | 00:25.146 | 0.0 |
-| [Using pretrained models](tutorials/pretrained_models.html#sphx-glr-tutorials-pretrained-models-py) (`reference/generated/tutorials/pretrained_models.py`) | 00:13.303 | 0.0 |
-| [Pendulum: Writing your environment and transforms with TorchRL](tutorials/pendulum.html#sphx-glr-tutorials-pendulum-py) (`reference/generated/tutorials/pendulum.py`) | 00:09.339 | 0.0 |
-| [Recurrent DQN: Training recurrent policies](tutorials/dqn_with_rnn.html#sphx-glr-tutorials-dqn-with-rnn-py) (`reference/generated/tutorials/dqn_with_rnn.py`) | 00:09.274 | 0.0 |
-| [Introduction to TorchRL](tutorials/torchrl_demo.html#sphx-glr-tutorials-torchrl-demo-py) (`reference/generated/tutorials/torchrl_demo.py`) | 00:08.019 | 0.0 |
-| [MicroDuck: tasks as data, rewards as a registry, one policy for all of them](tutorials/microduck.html#sphx-glr-tutorials-microduck-py) (`reference/generated/tutorials/microduck.py`) | 00:06.880 | 0.0 |
-| [Using the Evaluator](tutorials/evaluator.html#sphx-glr-tutorials-evaluator-py) (`reference/generated/tutorials/evaluator.py`) | 00:06.617 | 0.0 |
-| [Task-specific policy in multi-task environments](tutorials/multi_task.html#sphx-glr-tutorials-multi-task-py) (`reference/generated/tutorials/multi_task.py`) | 00:04.927 | 0.0 |
-| [Get started with your own first training loop](tutorials/getting-started-5.html#sphx-glr-tutorials-getting-started-5-py) (`reference/generated/tutorials/getting-started-5.py`) | 00:04.901 | 0.0 |
-| [Deploying low-level policies for high-level reinforcement learning](tutorials/low_level_controller.html#sphx-glr-tutorials-low-level-controller-py) (`reference/generated/tutorials/low_level_controller.py`) | 00:01.287 | 0.0 |
-| [Using Replay Buffers](tutorials/rb_tutorial.html#sphx-glr-tutorials-rb-tutorial-py) (`reference/generated/tutorials/rb_tutorial.py`) | 00:00.886 | 0.0 |
-| [Vision-Language-Action (VLA) policies with TorchRL](tutorials/vla.html#sphx-glr-tutorials-vla-py) (`reference/generated/tutorials/vla.py`) | 00:00.401 | 0.0 |
-| [Collectors Deep Dive: Trajectory Assembly](tutorials/collector_trajectory_assembly.html#sphx-glr-tutorials-collector-trajectory-assembly-py) (`reference/generated/tutorials/collector_trajectory_assembly.py`) | 00:00.339 | 0.0 |
-| [Recurrent training on sequence batches](tutorials/recurrent_sequence_training.html#sphx-glr-tutorials-recurrent-sequence-training-py) (`reference/generated/tutorials/recurrent_sequence_training.py`) | 00:00.287 | 0.0 |
-| [Memory-Efficient RL Training](tutorials/memory_efficient_rl.html#sphx-glr-tutorials-memory-efficient-rl-py) (`reference/generated/tutorials/memory_efficient_rl.py`) | 00:00.232 | 0.0 |
-| [Get started with data collection and storage](tutorials/getting-started-3.html#sphx-glr-tutorials-getting-started-3-py) (`reference/generated/tutorials/getting-started-3.py`) | 00:00.077 | 0.0 |
+| [TorchRL trainer: A DQN example](tutorials/coding_dqn.html#sphx-glr-tutorials-coding-dqn-py) (`reference/generated/tutorials/coding_dqn.py`) | 01:14.488 | 0.0 |
+| [MuJoCo scripted manipulation with human-readable robot actions](tutorials/mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`reference/generated/tutorials/mujoco_cube_bowl_macros.py`) | 00:58.290 | 0.0 |
+| [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`reference/generated/tutorials/multiagent_ppo.py`) | 00:30.068 | 0.0 |
+| [TorchRL envs](tutorials/torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`reference/generated/tutorials/torchrl_envs.py`) | 00:29.394 | 0.0 |
+| [Exporting Rollout data to LeRobot](tutorials/lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`reference/generated/tutorials/lerobot_export.py`) | 00:28.628 | 0.0 |
+| [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](tutorials/multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`reference/generated/tutorials/multiagent_competitive_ddpg.py`) | 00:26.546 | 0.0 |
+| [TorchRL objectives: Coding a DDPG loss](tutorials/coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`reference/generated/tutorials/coding_ddpg.py`) | 00:26.403 | 0.0 |
+| [Exporting TorchRL modules](tutorials/export.html#sphx-glr-tutorials-export-py) (`reference/generated/tutorials/export.py`) | 00:25.684 | 0.0 |
+| [LLM Wrappers in TorchRL](tutorials/llm_wrappers.html#sphx-glr-tutorials-llm-wrappers-py) (`reference/generated/tutorials/llm_wrappers.py`) | 00:25.412 | 0.0 |
+| [Reinforcement Learning (PPO) with TorchRL Tutorial](tutorials/coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`reference/generated/tutorials/coding_ppo.py`) | 00:23.605 | 0.0 |
+| [Using pretrained models](tutorials/pretrained_models.html#sphx-glr-tutorials-pretrained-models-py) (`reference/generated/tutorials/pretrained_models.py`) | 00:11.396 | 0.0 |
+| [MicroDuck: tasks as data, rewards as a registry, one policy for all of them](tutorials/microduck.html#sphx-glr-tutorials-microduck-py) (`reference/generated/tutorials/microduck.py`) | 00:06.701 | 0.0 |
+| [Introduction to TorchRL](tutorials/torchrl_demo.html#sphx-glr-tutorials-torchrl-demo-py) (`reference/generated/tutorials/torchrl_demo.py`) | 00:06.686 | 0.0 |
+| [Using the Evaluator](tutorials/evaluator.html#sphx-glr-tutorials-evaluator-py) (`reference/generated/tutorials/evaluator.py`) | 00:06.637 | 0.0 |
+| [Recurrent DQN: Training recurrent policies](tutorials/dqn_with_rnn.html#sphx-glr-tutorials-dqn-with-rnn-py) (`reference/generated/tutorials/dqn_with_rnn.py`) | 00:06.243 | 0.0 |
+| [Get started with your own first training loop](tutorials/getting-started-5.html#sphx-glr-tutorials-getting-started-5-py) (`reference/generated/tutorials/getting-started-5.py`) | 00:05.079 | 0.0 |
+| [Task-specific policy in multi-task environments](tutorials/multi_task.html#sphx-glr-tutorials-multi-task-py) (`reference/generated/tutorials/multi_task.py`) | 00:04.615 | 0.0 |
+| [Pendulum: Writing your environment and transforms with TorchRL](tutorials/pendulum.html#sphx-glr-tutorials-pendulum-py) (`reference/generated/tutorials/pendulum.py`) | 00:04.560 | 0.0 |
+| [Deploying low-level policies for high-level reinforcement learning](tutorials/low_level_controller.html#sphx-glr-tutorials-low-level-controller-py) (`reference/generated/tutorials/low_level_controller.py`) | 00:01.296 | 0.0 |
+| [Using Replay Buffers](tutorials/rb_tutorial.html#sphx-glr-tutorials-rb-tutorial-py) (`reference/generated/tutorials/rb_tutorial.py`) | 00:00.857 | 0.0 |
+| [Vision-Language-Action (VLA) policies with TorchRL](tutorials/vla.html#sphx-glr-tutorials-vla-py) (`reference/generated/tutorials/vla.py`) | 00:00.514 | 0.0 |
+| [Collectors Deep Dive: Trajectory Assembly](tutorials/collector_trajectory_assembly.html#sphx-glr-tutorials-collector-trajectory-assembly-py) (`reference/generated/tutorials/collector_trajectory_assembly.py`) | 00:00.334 | 0.0 |
+| [Memory-Efficient RL Training](tutorials/memory_efficient_rl.html#sphx-glr-tutorials-memory-efficient-rl-py) (`reference/generated/tutorials/memory_efficient_rl.py`) | 00:00.235 | 0.0 |
+| [Recurrent training on sequence batches](tutorials/recurrent_sequence_training.html#sphx-glr-tutorials-recurrent-sequence-training-py) (`reference/generated/tutorials/recurrent_sequence_training.py`) | 00:00.183 | 0.0 |
+| [Get started with data collection and storage](tutorials/getting-started-3.html#sphx-glr-tutorials-getting-started-3-py) (`reference/generated/tutorials/getting-started-3.py`) | 00:00.075 | 0.0 |
 | [Get started with logging](tutorials/getting-started-4.html#sphx-glr-tutorials-getting-started-4-py) (`reference/generated/tutorials/getting-started-4.py`) | 00:00.070 | 0.0 |
-| [Get started with TorchRL's modules](tutorials/getting-started-1.html#sphx-glr-tutorials-getting-started-1-py) (`reference/generated/tutorials/getting-started-1.py`) | 00:00.056 | 0.0 |
+| [Get started with TorchRL's modules](tutorials/getting-started-1.html#sphx-glr-tutorials-getting-started-1-py) (`reference/generated/tutorials/getting-started-1.py`) | 00:00.054 | 0.0 |
 | [Getting started with model optimization](tutorials/getting-started-2.html#sphx-glr-tutorials-getting-started-2-py) (`reference/generated/tutorials/getting-started-2.py`) | 00:00.050 | 0.0 |
 | [Unified checkpointing in TorchRL](tutorials/checkpointing.html#sphx-glr-tutorials-checkpointing-py) (`reference/generated/tutorials/checkpointing.py`) | 00:00.024 | 0.0 |
 | [Get started with Environments, TED and transforms](tutorials/getting-started-0.html#sphx-glr-tutorials-getting-started-0-py) (`reference/generated/tutorials/getting-started-0.py`) | 00:00.022 | 0.0 |
 | [TRL Interoperability: Using TorchRL Buffers and HF Reward Models Together](tutorials/trl_interop.html#sphx-glr-tutorials-trl-interop-py) (`reference/generated/tutorials/trl_interop.py`) | 00:00.016 | 0.0 |
-| [Render policy rollouts with rlrender](tutorials/rlrender.html#sphx-glr-tutorials-rlrender-py) (`reference/generated/tutorials/rlrender.py`) | 00:00.014 | 0.0 |
+| [Render policy rollouts with rlrender](tutorials/rlrender.html#sphx-glr-tutorials-rlrender-py) (`reference/generated/tutorials/rlrender.py`) | 00:00.015 | 0.0 |
 
 ---
 
@@ -339632,26 +339637,26 @@ except Exception:
 
 ```
 0%| | 0/10000 [00:00<?, ?it/s]
- 8%|▊ | 800/10000 [00:00<00:02, 3129.11it/s]
- 16%|█▌ | 1600/10000 [00:01<00:09, 911.86it/s]
- 24%|██▍ | 2400/10000 [00:01<00:05, 1348.70it/s]
- 32%|███▏ | 3200/10000 [00:02<00:03, 1782.98it/s]
- 40%|████ | 4000/10000 [00:02<00:02, 2169.45it/s]
- 48%|████▊ | 4800/10000 [00:02<00:02, 2401.35it/s]
- 56%|█████▌ | 5600/10000 [00:02<00:01, 2524.78it/s]
-reward: -1.60 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-1.67/6.27, grad norm= 42.55, loss_value= 379.50, loss_actor= 10.28, target value: -9.50: 56%|█████▌ | 5600/10000 [00:04<00:01, 2524.78it/s]
-reward: -1.60 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-1.67/6.27, grad norm= 42.55, loss_value= 379.50, loss_actor= 10.28, target value: -9.50: 64%|██████▍ | 6400/10000 [00:05<00:04, 879.00it/s]
-reward: -2.23 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-1.75/5.97, grad norm= 79.05, loss_value= 274.04, loss_actor= 12.46, target value: -11.24: 64%|██████▍ | 6400/10000 [00:06<00:04, 879.00it/s]
-reward: -2.23 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-1.75/5.97, grad norm= 79.05, loss_value= 274.04, loss_actor= 12.46, target value: -11.24: 72%|███████▏ | 7200/10000 [00:07<00:04, 615.73it/s]
-reward: -4.70 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-2.07/5.39, grad norm= 135.13, loss_value= 230.70, loss_actor= 16.10, target value: -12.80: 72%|███████▏ | 7200/10000 [00:08<00:04, 615.73it/s]
-reward: -4.70 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-2.07/5.39, grad norm= 135.13, loss_value= 230.70, loss_actor= 16.10, target value: -12.80: 80%|████████ | 8000/10000 [00:09<00:03, 518.01it/s]
-reward: -4.68 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-2.10/5.30, grad norm= 107.55, loss_value= 185.09, loss_actor= 14.22, target value: -14.01: 80%|████████ | 8000/10000 [00:10<00:03, 518.01it/s]
-reward: -4.68 (r0 = -1.97), reward eval: reward: 0.00, reward normalized=-2.10/5.30, grad norm= 107.55, loss_value= 185.09, loss_actor= 14.22, target value: -14.01: 88%|████████▊ | 8800/10000 [00:11<00:02, 461.78it/s]
-reward: -2.52 (r0 = -1.97), reward eval: reward: -4.82, reward normalized=-2.97/4.71, grad norm= 70.94, loss_value= 200.21, loss_actor= 15.74, target value: -20.62: 88%|████████▊ | 8800/10000 [00:14<00:02, 461.78it/s]
-reward: -2.52 (r0 = -1.97), reward eval: reward: -4.82, reward normalized=-2.97/4.71, grad norm= 70.94, loss_value= 200.21, loss_actor= 15.74, target value: -20.62: 96%|█████████▌| 9600/10000 [00:14<00:01, 368.34it/s]
-reward: -3.78 (r0 = -1.97), reward eval: reward: -4.82, reward normalized=-2.66/4.98, grad norm= 56.69, loss_value= 214.36, loss_actor= 16.50, target value: -18.86: 96%|█████████▌| 9600/10000 [00:16<00:01, 368.34it/s]
-reward: -3.78 (r0 = -1.97), reward eval: reward: -4.82, reward normalized=-2.66/4.98, grad norm= 56.69, loss_value= 214.36, loss_actor= 16.50, target value: -18.86: : 10400it [00:17, 324.02it/s]
-reward: -4.50 (r0 = -1.97), reward eval: reward: -4.82, reward normalized=-3.28/4.42, grad norm= 235.76, loss_value= 189.77, loss_actor= 18.01, target value: -23.49: : 10400it [00:19, 324.02it/s]
+ 8%|▊ | 800/10000 [00:00<00:03, 2348.53it/s]
+ 16%|█▌ | 1600/10000 [00:01<00:09, 869.31it/s]
+ 24%|██▍ | 2400/10000 [00:01<00:05, 1274.46it/s]
+ 32%|███▏ | 3200/10000 [00:02<00:04, 1635.54it/s]
+ 40%|████ | 4000/10000 [00:02<00:03, 1937.58it/s]
+ 48%|████▊ | 4800/10000 [00:02<00:02, 2183.42it/s]
+ 56%|█████▌ | 5600/10000 [00:03<00:01, 2376.96it/s]
+reward: -2.72 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-1.58/6.55, grad norm= 175.73, loss_value= 444.39, loss_actor= 12.83, target value: -10.19: 56%|█████▌ | 5600/10000 [00:04<00:01, 2376.96it/s]
+reward: -2.72 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-1.58/6.55, grad norm= 175.73, loss_value= 444.39, loss_actor= 12.83, target value: -10.19: 64%|██████▍ | 6400/10000 [00:05<00:03, 908.49it/s]
+reward: -1.69 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.41/6.82, grad norm= 207.25, loss_value= 484.40, loss_actor= 11.95, target value: -15.19: 64%|██████▍ | 6400/10000 [00:06<00:03, 908.49it/s]
+reward: -1.69 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.41/6.82, grad norm= 207.25, loss_value= 484.40, loss_actor= 11.95, target value: -15.19: 72%|███████▏ | 7200/10000 [00:07<00:04, 640.54it/s]
+reward: -5.12 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.80/5.42, grad norm= 169.46, loss_value= 307.09, loss_actor= 18.68, target value: -18.16: 72%|███████▏ | 7200/10000 [00:08<00:04, 640.54it/s]
+reward: -5.12 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.80/5.42, grad norm= 169.46, loss_value= 307.09, loss_actor= 18.68, target value: -18.16: 80%|████████ | 8000/10000 [00:09<00:03, 537.62it/s]
+reward: -4.60 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.29/5.38, grad norm= 177.03, loss_value= 212.78, loss_actor= 16.11, target value: -15.26: 80%|████████ | 8000/10000 [00:10<00:03, 537.62it/s]
+reward: -4.60 (r0 = -1.96), reward eval: reward: -0.02, reward normalized=-2.29/5.38, grad norm= 177.03, loss_value= 212.78, loss_actor= 16.11, target value: -15.26: 88%|████████▊ | 8800/10000 [00:11<00:02, 480.47it/s]
+reward: -3.82 (r0 = -1.96), reward eval: reward: -4.47, reward normalized=-3.44/5.14, grad norm= 89.77, loss_value= 275.55, loss_actor= 20.35, target value: -23.22: 88%|████████▊ | 8800/10000 [00:13<00:02, 480.47it/s]
+reward: -3.82 (r0 = -1.96), reward eval: reward: -4.47, reward normalized=-3.44/5.14, grad norm= 89.77, loss_value= 275.55, loss_actor= 20.35, target value: -23.22: 96%|█████████▌| 9600/10000 [00:14<00:01, 382.45it/s]
+reward: -4.80 (r0 = -1.96), reward eval: reward: -4.47, reward normalized=-3.08/4.69, grad norm= 137.87, loss_value= 176.75, loss_actor= 21.41, target value: -21.12: 96%|█████████▌| 9600/10000 [00:15<00:01, 382.45it/s]
+reward: -4.80 (r0 = -1.96), reward eval: reward: -4.47, reward normalized=-3.08/4.69, grad norm= 137.87, loss_value= 176.75, loss_actor= 21.41, target value: -21.12: : 10400it [00:17, 331.80it/s]
+reward: -3.99 (r0 = -1.96), reward eval: reward: -4.47, reward normalized=-3.91/4.74, grad norm= 486.58, loss_value= 322.24, loss_actor= 20.25, target value: -28.28: : 10400it [00:19, 331.80it/s]
 ```
 
 ## Experiment results
@@ -339697,7 +339702,7 @@ To iterate further on this loss module we might consider:
 - Using @dispatch (see [[Feature] Distpatch IQL loss module](https://github.com/pytorch/rl/pull/1230).)
 - Allowing flexible TensorDict keys.
 
-**Total running time of the script:** (0 minutes 26.087 seconds)
+**Total running time of the script:** (0 minutes 26.403 seconds)
 
 [`Download Jupyter notebook: coding_ddpg.ipynb`](../_downloads/7ef773e36507adbc389133424f663224/coding_ddpg.ipynb)
 
@@ -340437,320 +340442,320 @@ trainer.train()
 
 ```
 0%| | 0/5000 [00:00<?, ?it/s]
- 1%| | 32/5000 [00:07<18:15, 4.53it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 1%| | 32/5000 [00:07<18:15, 4.53it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 1%|▏ | 64/5000 [00:07<08:00, 10.28it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 1%|▏ | 64/5000 [00:07<08:00, 10.28it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 2%|▏ | 96/5000 [00:07<04:44, 17.23it/s]
-('next', 'reward'): 0.3263, ('next', 'reward')_std: 0.1514, rewards: 0.1000, total_rewards: 0.9346: 2%|▏ | 96/5000 [00:07<04:44, 17.23it/s]
-('next', 'reward'): 0.3263, ('next', 'reward')_std: 0.1514, rewards: 0.1000, total_rewards: 0.9346: 3%|▎ | 128/5000 [00:08<03:11, 25.42it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 3%|▎ | 128/5000 [00:08<03:11, 25.42it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 3%|▎ | 160/5000 [00:08<02:26, 33.13it/s]
-('next', 'reward'): 0.3505, ('next', 'reward')_std: 0.1543, rewards: 0.1000, total_rewards: 0.9346: 3%|▎ | 160/5000 [00:08<02:26, 33.13it/s]
-('next', 'reward'): 0.3505, ('next', 'reward')_std: 0.1543, rewards: 0.1000, total_rewards: 0.9346: 4%|▍ | 192/5000 [00:08<01:52, 42.67it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 4%|▍ | 192/5000 [00:08<01:52, 42.67it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 4%|▍ | 224/5000 [00:09<01:30, 52.55it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 4%|▍ | 224/5000 [00:09<01:30, 52.55it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 5%|▌ | 256/5000 [00:09<01:15, 62.64it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 5%|▌ | 256/5000 [00:09<01:15, 62.64it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 6%|▌ | 288/5000 [00:09<01:05, 71.50it/s]
-('next', 'reward'): 0.4051, ('next', 'reward')_std: 0.1437, rewards: 0.1000, total_rewards: 0.9346: 6%|▌ | 288/5000 [00:09<01:05, 71.50it/s]
-('next', 'reward'): 0.4051, ('next', 'reward')_std: 0.1437, rewards: 0.1000, total_rewards: 0.9346: 6%|▋ | 320/5000 [00:10<01:01, 76.45it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 6%|▋ | 320/5000 [00:10<01:01, 76.45it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 7%|▋ | 352/5000 [00:10<00:56, 82.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 7%|▋ | 352/5000 [00:10<00:56, 82.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 8%|▊ | 384/5000 [00:10<00:55, 83.48it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 8%|▊ | 384/5000 [00:10<00:55, 83.48it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 8%|▊ | 416/5000 [00:11<00:51, 89.35it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 8%|▊ | 416/5000 [00:11<00:51, 89.35it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 9%|▉ | 448/5000 [00:11<00:49, 91.53it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 9%|▉ | 448/5000 [00:11<00:49, 91.53it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 10%|▉ | 480/5000 [00:11<00:47, 94.52it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 10%|▉ | 480/5000 [00:11<00:47, 94.52it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 10%|█ | 512/5000 [00:12<00:46, 96.46it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 10%|█ | 512/5000 [00:12<00:46, 96.46it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 11%|█ | 544/5000 [00:12<00:45, 97.64it/s]
-('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 0.9346: 11%|█ | 544/5000 [00:12<00:45, 97.64it/s]
-('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 0.9346: 12%|█▏ | 576/5000 [00:12<00:44, 100.23it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 12%|█▏ | 576/5000 [00:12<00:44, 100.23it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 12%|█▏ | 608/5000 [00:13<00:42, 102.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 12%|█▏ | 608/5000 [00:13<00:42, 102.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 13%|█▎ | 640/5000 [00:13<00:41, 105.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 13%|█▎ | 640/5000 [00:13<00:41, 105.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 13%|█▎ | 672/5000 [00:13<00:41, 105.11it/s]
-('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 0.9346: 13%|█▎ | 672/5000 [00:13<00:41, 105.11it/s]
-('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 0.9346: 14%|█▍ | 704/5000 [00:13<00:39, 107.65it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 14%|█▍ | 704/5000 [00:13<00:39, 107.65it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 15%|█▍ | 736/5000 [00:14<00:40, 105.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 15%|█▍ | 736/5000 [00:14<00:40, 105.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 15%|█▌ | 768/5000 [00:14<00:39, 107.17it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 15%|█▌ | 768/5000 [00:14<00:39, 107.17it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 16%|█▌ | 800/5000 [00:14<00:39, 105.77it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 16%|█▌ | 800/5000 [00:14<00:39, 105.77it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 17%|█▋ | 832/5000 [00:15<00:39, 105.43it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 17%|█▋ | 832/5000 [00:15<00:39, 105.43it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 17%|█▋ | 864/5000 [00:15<00:39, 103.74it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 17%|█▋ | 864/5000 [00:15<00:39, 103.74it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 18%|█▊ | 896/5000 [00:15<00:39, 104.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 18%|█▊ | 896/5000 [00:15<00:39, 104.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 19%|█▊ | 928/5000 [00:16<00:40, 99.63it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 19%|█▊ | 928/5000 [00:16<00:40, 99.63it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 19%|█▉ | 960/5000 [00:16<00:43, 93.64it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 19%|█▉ | 960/5000 [00:16<00:43, 93.64it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 20%|█▉ | 992/5000 [00:16<00:41, 97.03it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 20%|█▉ | 992/5000 [00:16<00:41, 97.03it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 20%|██ | 1024/5000 [00:17<00:40, 97.44it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 20%|██ | 1024/5000 [00:17<00:40, 97.44it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 21%|██ | 1056/5000 [00:17<00:41, 96.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 21%|██ | 1056/5000 [00:17<00:41, 96.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 22%|██▏ | 1088/5000 [00:17<00:39, 98.13it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 22%|██▏ | 1088/5000 [00:17<00:39, 98.13it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 22%|██▏ | 1120/5000 [00:18<00:40, 96.93it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 22%|██▏ | 1120/5000 [00:18<00:40, 96.93it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 23%|██▎ | 1152/5000 [00:18<00:39, 97.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 23%|██▎ | 1152/5000 [00:18<00:39, 97.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 24%|██▎ | 1184/5000 [00:18<00:40, 93.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 24%|██▎ | 1184/5000 [00:18<00:40, 93.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 24%|██▍ | 1216/5000 [00:19<00:40, 94.56it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 24%|██▍ | 1216/5000 [00:19<00:40, 94.56it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 25%|██▍ | 1248/5000 [00:19<00:39, 96.05it/s]
-('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 0.9346: 25%|██▍ | 1248/5000 [00:19<00:39, 96.05it/s]
-('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 0.9346: 26%|██▌ | 1280/5000 [00:19<00:38, 96.68it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 26%|██▌ | 1280/5000 [00:19<00:38, 96.68it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 26%|██▌ | 1312/5000 [00:20<00:37, 98.24it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 26%|██▌ | 1312/5000 [00:20<00:37, 98.24it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 27%|██▋ | 1344/5000 [00:20<00:36, 99.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 27%|██▋ | 1344/5000 [00:20<00:36, 99.58it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 28%|██▊ | 1376/5000 [00:20<00:37, 97.11it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 28%|██▊ | 1376/5000 [00:20<00:37, 97.11it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 28%|██▊ | 1408/5000 [00:21<00:37, 94.87it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 28%|██▊ | 1408/5000 [00:21<00:37, 94.87it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 29%|██▉ | 1440/5000 [00:21<00:36, 96.78it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 29%|██▉ | 1440/5000 [00:21<00:36, 96.78it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 29%|██▉ | 1472/5000 [00:21<00:35, 99.44it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 29%|██▉ | 1472/5000 [00:21<00:35, 99.44it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 30%|███ | 1504/5000 [00:22<00:35, 97.14it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 30%|███ | 1504/5000 [00:22<00:35, 97.14it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 31%|███ | 1536/5000 [00:22<00:34, 100.79it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 31%|███ | 1536/5000 [00:22<00:34, 100.79it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 31%|███▏ | 1568/5000 [00:22<00:34, 100.84it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 31%|███▏ | 1568/5000 [00:22<00:34, 100.84it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 32%|███▏ | 1600/5000 [00:23<00:33, 101.18it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 32%|███▏ | 1600/5000 [00:23<00:33, 101.18it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 33%|███▎ | 1632/5000 [00:23<00:33, 101.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 33%|███▎ | 1632/5000 [00:23<00:33, 101.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 33%|███▎ | 1664/5000 [00:23<00:33, 98.71it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 33%|███▎ | 1664/5000 [00:23<00:33, 98.71it/s]
-('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 0.9346: 34%|███▍ | 1696/5000 [00:23<00:33, 100.01it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 34%|███▍ | 1696/5000 [00:23<00:33, 100.01it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 35%|███▍ | 1728/5000 [00:24<00:33, 98.78it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 35%|███▍ | 1728/5000 [00:24<00:33, 98.78it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 35%|███▌ | 1760/5000 [00:24<00:32, 100.68it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 35%|███▌ | 1760/5000 [00:24<00:32, 100.68it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 36%|███▌ | 1792/5000 [00:24<00:31, 101.06it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 36%|███▌ | 1792/5000 [00:24<00:31, 101.06it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 36%|███▋ | 1824/5000 [00:25<00:30, 102.54it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 36%|███▋ | 1824/5000 [00:25<00:30, 102.54it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 37%|███▋ | 1856/5000 [00:25<00:30, 102.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 37%|███▋ | 1856/5000 [00:25<00:30, 102.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 38%|███▊ | 1888/5000 [00:25<00:30, 100.97it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 38%|███▊ | 1888/5000 [00:25<00:30, 100.97it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 38%|███▊ | 1920/5000 [00:26<00:34, 88.96it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 38%|███▊ | 1920/5000 [00:26<00:34, 88.96it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 39%|███▉ | 1952/5000 [00:26<00:33, 91.25it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 39%|███▉ | 1952/5000 [00:26<00:33, 91.25it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 40%|███▉ | 1984/5000 [00:26<00:31, 94.63it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 40%|███▉ | 1984/5000 [00:26<00:31, 94.63it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 40%|████ | 2016/5000 [00:27<00:30, 97.45it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 40%|████ | 2016/5000 [00:27<00:30, 97.45it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 41%|████ | 2048/5000 [00:27<00:29, 100.33it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 41%|████ | 2048/5000 [00:27<00:29, 100.33it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 42%|████▏ | 2080/5000 [00:27<00:31, 94.13it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 42%|████▏ | 2080/5000 [00:27<00:31, 94.13it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 42%|████▏ | 2112/5000 [00:28<00:29, 98.99it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 42%|████▏ | 2112/5000 [00:28<00:29, 98.99it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 43%|████▎ | 2144/5000 [00:28<00:28, 101.26it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 43%|████▎ | 2144/5000 [00:28<00:28, 101.26it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 44%|████▎ | 2176/5000 [00:28<00:27, 102.53it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 44%|████▎ | 2176/5000 [00:28<00:27, 102.53it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 44%|████▍ | 2208/5000 [00:29<00:27, 101.69it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 44%|████▍ | 2208/5000 [00:29<00:27, 101.69it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 45%|████▍ | 2240/5000 [00:29<00:27, 100.81it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 45%|████▍ | 2240/5000 [00:29<00:27, 100.81it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 45%|████▌ | 2272/5000 [00:29<00:27, 99.58it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 45%|████▌ | 2272/5000 [00:29<00:27, 99.58it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 46%|████▌ | 2304/5000 [00:30<00:25, 103.71it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 46%|████▌ | 2304/5000 [00:30<00:25, 103.71it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 47%|████▋ | 2336/5000 [00:30<00:26, 100.93it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 47%|████▋ | 2336/5000 [00:30<00:26, 100.93it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 47%|████▋ | 2368/5000 [00:30<00:25, 105.15it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 47%|████▋ | 2368/5000 [00:30<00:25, 105.15it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 48%|████▊ | 2400/5000 [00:31<00:24, 105.79it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 48%|████▊ | 2400/5000 [00:31<00:24, 105.79it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 49%|████▊ | 2432/5000 [00:31<00:23, 107.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 49%|████▊ | 2432/5000 [00:31<00:23, 107.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 49%|████▉ | 2464/5000 [00:31<00:24, 102.99it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 49%|████▉ | 2464/5000 [00:31<00:24, 102.99it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 50%|████▉ | 2496/5000 [00:31<00:24, 102.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 50%|████▉ | 2496/5000 [00:31<00:24, 102.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 51%|█████ | 2528/5000 [00:32<00:24, 99.74it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 51%|█████ | 2528/5000 [00:32<00:24, 99.74it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 51%|█████ | 2560/5000 [00:32<00:24, 100.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 51%|█████ | 2560/5000 [00:32<00:24, 100.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 52%|█████▏ | 2592/5000 [00:32<00:23, 101.86it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 52%|█████▏ | 2592/5000 [00:32<00:23, 101.86it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 52%|█████▏ | 2624/5000 [00:33<00:23, 101.70it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 52%|█████▏ | 2624/5000 [00:33<00:23, 101.70it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 53%|█████▎ | 2656/5000 [00:33<00:22, 104.14it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 53%|█████▎ | 2656/5000 [00:33<00:22, 104.14it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 0.9346: 54%|█████▍ | 2688/5000 [00:33<00:22, 104.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 54%|█████▍ | 2688/5000 [00:33<00:22, 104.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 54%|█████▍ | 2720/5000 [00:34<00:21, 103.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 54%|█████▍ | 2720/5000 [00:34<00:21, 103.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 55%|█████▌ | 2752/5000 [00:34<00:21, 102.89it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 55%|█████▌ | 2752/5000 [00:34<00:21, 102.89it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 56%|█████▌ | 2784/5000 [00:34<00:22, 100.04it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 56%|█████▌ | 2784/5000 [00:34<00:22, 100.04it/s]
-('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 0.9346: 56%|█████▋ | 2816/5000 [00:35<00:21, 100.31it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 56%|█████▋ | 2816/5000 [00:35<00:21, 100.31it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 57%|█████▋ | 2848/5000 [00:35<00:21, 99.60it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 57%|█████▋ | 2848/5000 [00:35<00:21, 99.60it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 58%|█████▊ | 2880/5000 [00:35<00:21, 100.26it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 58%|█████▊ | 2880/5000 [00:35<00:21, 100.26it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 58%|█████▊ | 2912/5000 [00:36<00:19, 104.66it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 58%|█████▊ | 2912/5000 [00:36<00:19, 104.66it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 0.9346: 59%|█████▉ | 2944/5000 [00:36<00:19, 103.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 59%|█████▉ | 2944/5000 [00:36<00:19, 103.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 60%|█████▉ | 2976/5000 [00:36<00:18, 106.76it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 60%|█████▉ | 2976/5000 [00:36<00:18, 106.76it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 60%|██████ | 3008/5000 [00:36<00:18, 106.44it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 60%|██████ | 3008/5000 [00:36<00:18, 106.44it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 61%|██████ | 3040/5000 [00:37<00:18, 105.59it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 61%|██████ | 3040/5000 [00:37<00:18, 105.59it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 61%|██████▏ | 3072/5000 [00:37<00:17, 107.63it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 61%|██████▏ | 3072/5000 [00:37<00:17, 107.63it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 62%|██████▏ | 3104/5000 [00:37<00:18, 103.64it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 62%|██████▏ | 3104/5000 [00:37<00:18, 103.64it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 63%|██████▎ | 3136/5000 [00:38<00:18, 99.66it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 63%|██████▎ | 3136/5000 [00:38<00:18, 99.66it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 0.9346: 63%|██████▎ | 3168/5000 [00:38<00:18, 100.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 63%|██████▎ | 3168/5000 [00:38<00:18, 100.42it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 64%|██████▍ | 3200/5000 [00:38<00:17, 101.86it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 64%|██████▍ | 3200/5000 [00:38<00:17, 101.86it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 0.9346: 65%|██████▍ | 3232/5000 [00:45<01:56, 15.15it/s]
-('next', 'reward'): 0.3899, ('next', 'reward')_std: 0.1473, rewards: 0.1000, total_rewards: 9.0909: 65%|██████▍ | 3232/5000 [00:45<01:56, 15.15it/s]
-('next', 'reward'): 0.3899, ('next', 'reward')_std: 0.1473, rewards: 0.1000, total_rewards: 9.0909: 65%|██████▌ | 3264/5000 [00:45<01:25, 20.23it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 65%|██████▌ | 3264/5000 [00:45<01:25, 20.23it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 66%|██████▌ | 3296/5000 [00:45<01:04, 26.47it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 66%|██████▌ | 3296/5000 [00:45<01:04, 26.47it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 67%|██████▋ | 3328/5000 [00:46<00:48, 34.17it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 67%|██████▋ | 3328/5000 [00:46<00:48, 34.17it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 67%|██████▋ | 3360/5000 [00:46<00:38, 42.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 67%|██████▋ | 3360/5000 [00:46<00:38, 42.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 68%|██████▊ | 3392/5000 [00:46<00:30, 52.53it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 9.0909: 68%|██████▊ | 3392/5000 [00:46<00:30, 52.53it/s]
-('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 9.0909: 68%|██████▊ | 3424/5000 [00:47<00:25, 60.97it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 68%|██████▊ | 3424/5000 [00:47<00:25, 60.97it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 69%|██████▉ | 3456/5000 [00:47<00:23, 66.51it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 69%|██████▉ | 3456/5000 [00:47<00:23, 66.51it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 70%|██████▉ | 3488/5000 [00:47<00:20, 73.21it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 70%|██████▉ | 3488/5000 [00:47<00:20, 73.21it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 70%|███████ | 3520/5000 [00:48<00:19, 77.69it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 70%|███████ | 3520/5000 [00:48<00:19, 77.69it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 71%|███████ | 3552/5000 [00:48<00:17, 81.51it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 71%|███████ | 3552/5000 [00:48<00:17, 81.51it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 72%|███████▏ | 3584/5000 [00:48<00:16, 86.39it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 72%|███████▏ | 3584/5000 [00:48<00:16, 86.39it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 72%|███████▏ | 3616/5000 [00:49<00:15, 88.47it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 72%|███████▏ | 3616/5000 [00:49<00:15, 88.47it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 73%|███████▎ | 3648/5000 [00:49<00:14, 91.73it/s]
-('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 9.0909: 73%|███████▎ | 3648/5000 [00:49<00:14, 91.73it/s]
-('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 9.0909: 74%|███████▎ | 3680/5000 [00:49<00:13, 95.49it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 74%|███████▎ | 3680/5000 [00:49<00:13, 95.49it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 74%|███████▍ | 3712/5000 [00:50<00:13, 97.56it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 74%|███████▍ | 3712/5000 [00:50<00:13, 97.56it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 75%|███████▍ | 3744/5000 [00:50<00:12, 99.74it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 75%|███████▍ | 3744/5000 [00:50<00:12, 99.74it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 76%|███████▌ | 3776/5000 [00:50<00:12, 101.81it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 76%|███████▌ | 3776/5000 [00:50<00:12, 101.81it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 76%|███████▌ | 3808/5000 [00:50<00:11, 102.47it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 76%|███████▌ | 3808/5000 [00:50<00:11, 102.47it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 77%|███████▋ | 3840/5000 [00:51<00:10, 106.17it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 77%|███████▋ | 3840/5000 [00:51<00:10, 106.17it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 77%|███████▋ | 3872/5000 [00:51<00:10, 108.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 77%|███████▋ | 3872/5000 [00:51<00:10, 108.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 78%|███████▊ | 3904/5000 [00:51<00:10, 109.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 78%|███████▊ | 3904/5000 [00:51<00:10, 109.14it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 79%|███████▊ | 3936/5000 [00:52<00:09, 107.74it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 79%|███████▊ | 3936/5000 [00:52<00:09, 107.74it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 79%|███████▉ | 3968/5000 [00:52<00:09, 109.17it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 79%|███████▉ | 3968/5000 [00:52<00:09, 109.17it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 80%|████████ | 4000/5000 [00:52<00:09, 110.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 80%|████████ | 4000/5000 [00:52<00:09, 110.57it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 81%|████████ | 4032/5000 [00:53<00:09, 105.21it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 81%|████████ | 4032/5000 [00:53<00:09, 105.21it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 81%|████████▏ | 4064/5000 [00:53<00:08, 104.31it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 81%|████████▏ | 4064/5000 [00:53<00:08, 104.31it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 82%|████████▏ | 4096/5000 [00:53<00:08, 103.22it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 82%|████████▏ | 4096/5000 [00:53<00:08, 103.22it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 83%|████████▎ | 4128/5000 [00:53<00:08, 101.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 83%|████████▎ | 4128/5000 [00:53<00:08, 101.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 83%|████████▎ | 4160/5000 [00:54<00:08, 101.51it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 83%|████████▎ | 4160/5000 [00:54<00:08, 101.51it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 84%|████████▍ | 4192/5000 [00:54<00:08, 99.59it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 84%|████████▍ | 4192/5000 [00:54<00:08, 99.59it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 84%|████████▍ | 4224/5000 [00:54<00:07, 98.51it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 84%|████████▍ | 4224/5000 [00:54<00:07, 98.51it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 85%|████████▌ | 4256/5000 [00:55<00:07, 98.29it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 85%|████████▌ | 4256/5000 [00:55<00:07, 98.29it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 86%|████████▌ | 4288/5000 [00:55<00:07, 99.84it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 86%|████████▌ | 4288/5000 [00:55<00:07, 99.84it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 86%|████████▋ | 4320/5000 [00:55<00:06, 102.82it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 86%|████████▋ | 4320/5000 [00:55<00:06, 102.82it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 87%|████████▋ | 4352/5000 [00:56<00:06, 104.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 87%|████████▋ | 4352/5000 [00:56<00:06, 104.98it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 88%|████████▊ | 4384/5000 [00:56<00:05, 103.15it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 88%|████████▊ | 4384/5000 [00:56<00:05, 103.15it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 88%|████████▊ | 4416/5000 [00:56<00:05, 100.39it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 88%|████████▊ | 4416/5000 [00:56<00:05, 100.39it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 89%|████████▉ | 4448/5000 [00:57<00:05, 102.22it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 89%|████████▉ | 4448/5000 [00:57<00:05, 102.22it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 90%|████████▉ | 4480/5000 [00:57<00:04, 106.02it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 90%|████████▉ | 4480/5000 [00:57<00:04, 106.02it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 90%|█████████ | 4512/5000 [00:57<00:04, 105.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 90%|█████████ | 4512/5000 [00:57<00:04, 105.38it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 91%|█████████ | 4544/5000 [00:57<00:04, 108.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 91%|█████████ | 4544/5000 [00:57<00:04, 108.66it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 92%|█████████▏| 4576/5000 [00:58<00:04, 103.39it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 92%|█████████▏| 4576/5000 [00:58<00:04, 103.39it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 92%|█████████▏| 4608/5000 [00:58<00:03, 106.44it/s]
-('next', 'reward'): 0.3748, ('next', 'reward')_std: 0.1492, rewards: 0.1000, total_rewards: 9.0909: 92%|█████████▏| 4608/5000 [00:58<00:03, 106.44it/s]
-('next', 'reward'): 0.3748, ('next', 'reward')_std: 0.1492, rewards: 0.1000, total_rewards: 9.0909: 93%|█████████▎| 4640/5000 [00:58<00:03, 105.15it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 93%|█████████▎| 4640/5000 [00:58<00:03, 105.15it/s]
-('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 9.0909: 93%|█████████▎| 4672/5000 [00:59<00:03, 106.41it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 93%|█████████▎| 4672/5000 [00:59<00:03, 106.41it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 94%|█████████▍| 4704/5000 [00:59<00:02, 105.79it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 94%|█████████▍| 4704/5000 [00:59<00:02, 105.79it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 95%|█████████▍| 4736/5000 [00:59<00:02, 105.54it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 95%|█████████▍| 4736/5000 [00:59<00:02, 105.54it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 95%|█████████▌| 4768/5000 [01:00<00:02, 105.03it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 95%|█████████▌| 4768/5000 [01:00<00:02, 105.03it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 96%|█████████▌| 4800/5000 [01:00<00:01, 104.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 96%|█████████▌| 4800/5000 [01:00<00:01, 104.29it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 97%|█████████▋| 4832/5000 [01:00<00:01, 101.60it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 97%|█████████▋| 4832/5000 [01:00<00:01, 101.60it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 97%|█████████▋| 4864/5000 [01:01<00:01, 98.01it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 97%|█████████▋| 4864/5000 [01:01<00:01, 98.01it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 98%|█████████▊| 4896/5000 [01:01<00:01, 96.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 98%|█████████▊| 4896/5000 [01:01<00:01, 96.35it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 99%|█████████▊| 4928/5000 [01:01<00:00, 99.50it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 99%|█████████▊| 4928/5000 [01:01<00:00, 99.50it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 99%|█████████▉| 4960/5000 [01:02<00:00, 101.36it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 99%|█████████▉| 4960/5000 [01:02<00:00, 101.36it/s]
-('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 9.0909: 100%|█████████▉| 4992/5000 [01:02<00:00, 100.10it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: 100%|█████████▉| 4992/5000 [01:02<00:00, 100.10it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: : 5024it [01:02, 99.37it/s]
-('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 9.0909: : 5024it [01:02, 99.37it/s]
+ 1%| | 32/5000 [00:06<17:39, 4.69it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 1%| | 32/5000 [00:06<17:39, 4.69it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 1%|▏ | 64/5000 [00:07<07:41, 10.70it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 1%|▏ | 64/5000 [00:07<07:41, 10.70it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 2%|▏ | 96/5000 [00:07<04:30, 18.16it/s]
+('next', 'reward'): 0.3475, ('next', 'reward')_std: 0.1524, rewards: 0.1000, total_rewards: 1.3333: 2%|▏ | 96/5000 [00:07<04:30, 18.16it/s]
+('next', 'reward'): 0.3475, ('next', 'reward')_std: 0.1524, rewards: 0.1000, total_rewards: 1.3333: 3%|▎ | 128/5000 [00:07<03:00, 26.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 3%|▎ | 128/5000 [00:07<03:00, 26.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 3%|▎ | 160/5000 [00:08<02:12, 36.64it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 3%|▎ | 160/5000 [00:08<02:12, 36.64it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 4%|▍ | 192/5000 [00:08<01:42, 46.88it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 1.3333: 4%|▍ | 192/5000 [00:08<01:42, 46.88it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 1.3333: 4%|▍ | 224/5000 [00:08<01:23, 57.18it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 4%|▍ | 224/5000 [00:08<01:23, 57.18it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 5%|▌ | 256/5000 [00:08<01:10, 67.18it/s]
+('next', 'reward'): 0.3232, ('next', 'reward')_std: 0.1549, rewards: 0.1000, total_rewards: 1.3333: 5%|▌ | 256/5000 [00:08<01:10, 67.18it/s]
+('next', 'reward'): 0.3232, ('next', 'reward')_std: 0.1549, rewards: 0.1000, total_rewards: 1.3333: 6%|▌ | 288/5000 [00:09<01:02, 75.69it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 6%|▌ | 288/5000 [00:09<01:02, 75.69it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 6%|▋ | 320/5000 [00:09<00:56, 82.50it/s]
+('next', 'reward'): 0.3718, ('next', 'reward')_std: 0.1477, rewards: 0.1000, total_rewards: 1.3333: 6%|▋ | 320/5000 [00:09<00:56, 82.50it/s]
+('next', 'reward'): 0.3718, ('next', 'reward')_std: 0.1477, rewards: 0.1000, total_rewards: 1.3333: 7%|▋ | 352/5000 [00:09<00:52, 88.37it/s]
+('next', 'reward'): 0.3838, ('next', 'reward')_std: 0.1552, rewards: 0.1000, total_rewards: 1.3333: 7%|▋ | 352/5000 [00:09<00:52, 88.37it/s]
+('next', 'reward'): 0.3838, ('next', 'reward')_std: 0.1552, rewards: 0.1000, total_rewards: 1.3333: 8%|▊ | 384/5000 [00:10<00:50, 91.92it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 8%|▊ | 384/5000 [00:10<00:50, 91.92it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 8%|▊ | 416/5000 [00:10<00:47, 96.75it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 8%|▊ | 416/5000 [00:10<00:47, 96.75it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 9%|▉ | 448/5000 [00:10<00:45, 100.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 9%|▉ | 448/5000 [00:10<00:45, 100.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 10%|▉ | 480/5000 [00:11<00:43, 102.91it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 10%|▉ | 480/5000 [00:11<00:43, 102.91it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 10%|█ | 512/5000 [00:11<00:42, 104.86it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 10%|█ | 512/5000 [00:11<00:42, 104.86it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 11%|█ | 544/5000 [00:11<00:41, 106.91it/s]
+('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 1.3333: 11%|█ | 544/5000 [00:11<00:41, 106.91it/s]
+('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 1.3333: 12%|█▏ | 576/5000 [00:11<00:42, 104.72it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 12%|█▏ | 576/5000 [00:11<00:42, 104.72it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 12%|█▏ | 608/5000 [00:12<00:41, 104.84it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 12%|█▏ | 608/5000 [00:12<00:41, 104.84it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 13%|█▎ | 640/5000 [00:12<00:40, 107.34it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 13%|█▎ | 640/5000 [00:12<00:40, 107.34it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 13%|█▎ | 672/5000 [00:12<00:40, 108.05it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 13%|█▎ | 672/5000 [00:12<00:40, 108.05it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 14%|█▍ | 704/5000 [00:13<00:39, 108.56it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 14%|█▍ | 704/5000 [00:13<00:39, 108.56it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 15%|█▍ | 736/5000 [00:13<00:38, 109.51it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 15%|█▍ | 736/5000 [00:13<00:38, 109.51it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 15%|█▌ | 768/5000 [00:13<00:38, 109.12it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 15%|█▌ | 768/5000 [00:13<00:38, 109.12it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 16%|█▌ | 800/5000 [00:14<00:38, 109.21it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 16%|█▌ | 800/5000 [00:14<00:38, 109.21it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 17%|█▋ | 832/5000 [00:14<00:38, 109.19it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1502, rewards: 0.1000, total_rewards: 1.3333: 17%|█▋ | 832/5000 [00:14<00:38, 109.19it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1502, rewards: 0.1000, total_rewards: 1.3333: 17%|█▋ | 864/5000 [00:14<00:37, 109.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 17%|█▋ | 864/5000 [00:14<00:37, 109.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 18%|█▊ | 896/5000 [00:14<00:38, 107.36it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 18%|█▊ | 896/5000 [00:14<00:38, 107.36it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 19%|█▊ | 928/5000 [00:15<00:38, 106.16it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 19%|█▊ | 928/5000 [00:15<00:38, 106.16it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 19%|█▉ | 960/5000 [00:15<00:37, 106.91it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 19%|█▉ | 960/5000 [00:15<00:37, 106.91it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 20%|█▉ | 992/5000 [00:15<00:37, 106.85it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 20%|█▉ | 992/5000 [00:15<00:37, 106.85it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 20%|██ | 1024/5000 [00:16<00:37, 106.70it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 20%|██ | 1024/5000 [00:16<00:37, 106.70it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 21%|██ | 1056/5000 [00:16<00:36, 107.73it/s]
+('next', 'reward'): 0.3566, ('next', 'reward')_std: 0.1519, rewards: 0.1000, total_rewards: 1.3333: 21%|██ | 1056/5000 [00:16<00:36, 107.73it/s]
+('next', 'reward'): 0.3566, ('next', 'reward')_std: 0.1519, rewards: 0.1000, total_rewards: 1.3333: 22%|██▏ | 1088/5000 [00:16<00:36, 108.17it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 22%|██▏ | 1088/5000 [00:16<00:36, 108.17it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 22%|██▏ | 1120/5000 [00:17<00:36, 107.59it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 22%|██▏ | 1120/5000 [00:17<00:36, 107.59it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 23%|██▎ | 1152/5000 [00:17<00:36, 104.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 23%|██▎ | 1152/5000 [00:17<00:36, 104.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 24%|██▎ | 1184/5000 [00:17<00:36, 105.83it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 24%|██▎ | 1184/5000 [00:17<00:36, 105.83it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 24%|██▍ | 1216/5000 [00:17<00:35, 105.59it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 24%|██▍ | 1216/5000 [00:17<00:35, 105.59it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 25%|██▍ | 1248/5000 [00:18<00:35, 105.93it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 25%|██▍ | 1248/5000 [00:18<00:35, 105.93it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 26%|██▌ | 1280/5000 [00:18<00:34, 107.46it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 26%|██▌ | 1280/5000 [00:18<00:34, 107.46it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 26%|██▌ | 1312/5000 [00:18<00:34, 107.45it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 26%|██▌ | 1312/5000 [00:18<00:34, 107.45it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 27%|██▋ | 1344/5000 [00:19<00:33, 107.81it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 27%|██▋ | 1344/5000 [00:19<00:33, 107.81it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 28%|██▊ | 1376/5000 [00:19<00:33, 107.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 28%|██▊ | 1376/5000 [00:19<00:33, 107.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 28%|██▊ | 1408/5000 [00:19<00:33, 106.76it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 28%|██▊ | 1408/5000 [00:19<00:33, 106.76it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 29%|██▉ | 1440/5000 [00:20<00:33, 105.80it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 1.3333: 29%|██▉ | 1440/5000 [00:20<00:33, 105.80it/s]
+('next', 'reward'): 0.3869, ('next', 'reward')_std: 0.1461, rewards: 0.1000, total_rewards: 1.3333: 29%|██▉ | 1472/5000 [00:20<00:33, 106.23it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 29%|██▉ | 1472/5000 [00:20<00:33, 106.23it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 30%|███ | 1504/5000 [00:20<00:33, 105.92it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 30%|███ | 1504/5000 [00:20<00:33, 105.92it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 31%|███ | 1536/5000 [00:20<00:32, 107.32it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 31%|███ | 1536/5000 [00:20<00:32, 107.32it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 31%|███▏ | 1568/5000 [00:21<00:32, 105.01it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 31%|███▏ | 1568/5000 [00:21<00:32, 105.01it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 32%|███▏ | 1600/5000 [00:21<00:32, 104.54it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 32%|███▏ | 1600/5000 [00:21<00:32, 104.54it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 33%|███▎ | 1632/5000 [00:21<00:32, 104.99it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 33%|███▎ | 1632/5000 [00:21<00:32, 104.99it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 33%|███▎ | 1664/5000 [00:22<00:31, 106.93it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 33%|███▎ | 1664/5000 [00:22<00:31, 106.93it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 34%|███▍ | 1696/5000 [00:22<00:31, 106.30it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 34%|███▍ | 1696/5000 [00:22<00:31, 106.30it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 35%|███▍ | 1728/5000 [00:22<00:30, 107.33it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 35%|███▍ | 1728/5000 [00:22<00:30, 107.33it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 35%|███▌ | 1760/5000 [00:23<00:30, 107.41it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 35%|███▌ | 1760/5000 [00:23<00:30, 107.41it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 36%|███▌ | 1792/5000 [00:23<00:29, 108.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 36%|███▌ | 1792/5000 [00:23<00:29, 108.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 36%|███▋ | 1824/5000 [00:23<00:29, 108.15it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 36%|███▋ | 1824/5000 [00:23<00:29, 108.15it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 37%|███▋ | 1856/5000 [00:23<00:28, 108.48it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 37%|███▋ | 1856/5000 [00:23<00:28, 108.48it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 38%|███▊ | 1888/5000 [00:24<00:28, 108.22it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 38%|███▊ | 1888/5000 [00:24<00:28, 108.22it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 38%|███▊ | 1920/5000 [00:24<00:28, 108.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 38%|███▊ | 1920/5000 [00:24<00:28, 108.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 39%|███▉ | 1952/5000 [00:24<00:28, 108.24it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 39%|███▉ | 1952/5000 [00:24<00:28, 108.24it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 40%|███▉ | 1984/5000 [00:25<00:28, 107.53it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 40%|███▉ | 1984/5000 [00:25<00:28, 107.53it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 40%|████ | 2016/5000 [00:25<00:27, 107.52it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 40%|████ | 2016/5000 [00:25<00:27, 107.52it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 41%|████ | 2048/5000 [00:25<00:27, 107.51it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 41%|████ | 2048/5000 [00:25<00:27, 107.51it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 42%|████▏ | 2080/5000 [00:25<00:27, 107.30it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 42%|████▏ | 2080/5000 [00:25<00:27, 107.30it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 42%|████▏ | 2112/5000 [00:26<00:26, 108.08it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 42%|████▏ | 2112/5000 [00:26<00:26, 108.08it/s]
+('next', 'reward'): 0.3688, ('next', 'reward')_std: 0.1462, rewards: 0.1000, total_rewards: 1.3333: 43%|████▎ | 2144/5000 [00:26<00:26, 108.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 43%|████▎ | 2144/5000 [00:26<00:26, 108.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 44%|████▎ | 2176/5000 [00:26<00:25, 110.08it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 44%|████▎ | 2176/5000 [00:26<00:25, 110.08it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 44%|████▍ | 2208/5000 [00:27<00:25, 108.41it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 44%|████▍ | 2208/5000 [00:27<00:25, 108.41it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 45%|████▍ | 2240/5000 [00:27<00:25, 107.73it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 45%|████▍ | 2240/5000 [00:27<00:25, 107.73it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 45%|████▌ | 2272/5000 [00:27<00:25, 108.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 45%|████▌ | 2272/5000 [00:27<00:25, 108.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 46%|████▌ | 2304/5000 [00:28<00:25, 107.55it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 46%|████▌ | 2304/5000 [00:28<00:25, 107.55it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 47%|████▋ | 2336/5000 [00:28<00:24, 108.24it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 47%|████▋ | 2336/5000 [00:28<00:24, 108.24it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 47%|████▋ | 2368/5000 [00:28<00:24, 109.18it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 47%|████▋ | 2368/5000 [00:28<00:24, 109.18it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 48%|████▊ | 2400/5000 [00:28<00:23, 108.90it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 48%|████▊ | 2400/5000 [00:28<00:23, 108.90it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 49%|████▊ | 2432/5000 [00:29<00:23, 109.25it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 49%|████▊ | 2432/5000 [00:29<00:23, 109.25it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 49%|████▉ | 2464/5000 [00:29<00:23, 109.62it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 49%|████▉ | 2464/5000 [00:29<00:23, 109.62it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 50%|████▉ | 2496/5000 [00:29<00:22, 109.81it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 50%|████▉ | 2496/5000 [00:29<00:22, 109.81it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 51%|█████ | 2528/5000 [00:30<00:22, 110.06it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 51%|█████ | 2528/5000 [00:30<00:22, 110.06it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 51%|█████ | 2560/5000 [00:30<00:22, 107.21it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 51%|█████ | 2560/5000 [00:30<00:22, 107.21it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 52%|█████▏ | 2592/5000 [00:30<00:22, 107.24it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 52%|█████▏ | 2592/5000 [00:30<00:22, 107.24it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 52%|█████▏ | 2624/5000 [00:31<00:22, 107.49it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 52%|█████▏ | 2624/5000 [00:31<00:22, 107.49it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 53%|█████▎ | 2656/5000 [00:31<00:22, 105.25it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 53%|█████▎ | 2656/5000 [00:31<00:22, 105.25it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 54%|█████▍ | 2688/5000 [00:31<00:21, 105.39it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 54%|█████▍ | 2688/5000 [00:31<00:21, 105.39it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 54%|█████▍ | 2720/5000 [00:31<00:21, 106.09it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 54%|█████▍ | 2720/5000 [00:31<00:21, 106.09it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 55%|█████▌ | 2752/5000 [00:32<00:21, 105.75it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 55%|█████▌ | 2752/5000 [00:32<00:21, 105.75it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 56%|█████▌ | 2784/5000 [00:32<00:21, 102.33it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 56%|█████▌ | 2784/5000 [00:32<00:21, 102.33it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 1.3333: 56%|█████▋ | 2816/5000 [00:32<00:21, 103.43it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 56%|█████▋ | 2816/5000 [00:32<00:21, 103.43it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 57%|█████▋ | 2848/5000 [00:33<00:20, 103.54it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 57%|█████▋ | 2848/5000 [00:33<00:20, 103.54it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 58%|█████▊ | 2880/5000 [00:33<00:20, 105.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 58%|█████▊ | 2880/5000 [00:33<00:20, 105.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 58%|█████▊ | 2912/5000 [00:33<00:19, 106.59it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 58%|█████▊ | 2912/5000 [00:33<00:19, 106.59it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 59%|█████▉ | 2944/5000 [00:34<00:19, 106.89it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 59%|█████▉ | 2944/5000 [00:34<00:19, 106.89it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 1.3333: 60%|█████▉ | 2976/5000 [00:34<00:18, 106.83it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 60%|█████▉ | 2976/5000 [00:34<00:18, 106.83it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 60%|██████ | 3008/5000 [00:34<00:18, 108.02it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 60%|██████ | 3008/5000 [00:34<00:18, 108.02it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 61%|██████ | 3040/5000 [00:34<00:18, 103.64it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 61%|██████ | 3040/5000 [00:34<00:18, 103.64it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 61%|██████▏ | 3072/5000 [00:35<00:18, 105.19it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 61%|██████▏ | 3072/5000 [00:35<00:18, 105.19it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 62%|██████▏ | 3104/5000 [00:35<00:17, 106.46it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 62%|██████▏ | 3104/5000 [00:35<00:17, 106.46it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 1.3333: 63%|██████▎ | 3136/5000 [00:35<00:17, 107.01it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 63%|██████▎ | 3136/5000 [00:35<00:17, 107.01it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 1.3333: 63%|██████▎ | 3168/5000 [00:36<00:17, 106.45it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 63%|██████▎ | 3168/5000 [00:36<00:17, 106.45it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 64%|██████▍ | 3200/5000 [00:36<00:17, 105.62it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 64%|██████▍ | 3200/5000 [00:36<00:17, 105.62it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 1.3333: 65%|██████▍ | 3232/5000 [00:42<01:53, 15.53it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 65%|██████▍ | 3232/5000 [00:42<01:53, 15.53it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 65%|██████▌ | 3264/5000 [00:42<01:23, 20.90it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 65%|██████▌ | 3264/5000 [00:42<01:23, 20.90it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 66%|██████▌ | 3296/5000 [00:43<01:01, 27.63it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 66%|██████▌ | 3296/5000 [00:43<01:01, 27.63it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 67%|██████▋ | 3328/5000 [00:43<00:46, 35.59it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 67%|██████▋ | 3328/5000 [00:43<00:46, 35.59it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 67%|██████▋ | 3360/5000 [00:43<00:36, 44.67it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 67%|██████▋ | 3360/5000 [00:43<00:36, 44.67it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 68%|██████▊ | 3392/5000 [00:44<00:29, 54.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 68%|██████▊ | 3392/5000 [00:44<00:29, 54.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 68%|██████▊ | 3424/5000 [00:44<00:24, 63.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 68%|██████▊ | 3424/5000 [00:44<00:24, 63.93it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 69%|██████▉ | 3456/5000 [00:44<00:21, 72.99it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 69%|██████▉ | 3456/5000 [00:44<00:21, 72.99it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 70%|██████▉ | 3488/5000 [00:44<00:18, 80.02it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 70%|██████▉ | 3488/5000 [00:44<00:18, 80.02it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 70%|███████ | 3520/5000 [00:45<00:17, 85.05it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 70%|███████ | 3520/5000 [00:45<00:17, 85.05it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 71%|███████ | 3552/5000 [00:45<00:16, 90.23it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 71%|███████ | 3552/5000 [00:45<00:16, 90.23it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 72%|███████▏ | 3584/5000 [00:45<00:14, 94.49it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 72%|███████▏ | 3584/5000 [00:45<00:14, 94.49it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 72%|███████▏ | 3616/5000 [00:46<00:14, 96.96it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 72%|███████▏ | 3616/5000 [00:46<00:14, 96.96it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 73%|███████▎ | 3648/5000 [00:46<00:13, 98.97it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 73%|███████▎ | 3648/5000 [00:46<00:13, 98.97it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 74%|███████▎ | 3680/5000 [00:46<00:13, 101.15it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 74%|███████▎ | 3680/5000 [00:46<00:13, 101.15it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 74%|███████▍ | 3712/5000 [00:47<00:12, 102.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 74%|███████▍ | 3712/5000 [00:47<00:12, 102.85it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 75%|███████▍ | 3744/5000 [00:47<00:12, 104.19it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 75%|███████▍ | 3744/5000 [00:47<00:12, 104.19it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 76%|███████▌ | 3776/5000 [00:47<00:11, 105.37it/s]
+('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 5.8824: 76%|███████▌ | 3776/5000 [00:47<00:11, 105.37it/s]
+('next', 'reward'): 0.3778, ('next', 'reward')_std: 0.1485, rewards: 0.1000, total_rewards: 5.8824: 76%|███████▌ | 3808/5000 [00:48<00:11, 105.43it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 76%|███████▌ | 3808/5000 [00:48<00:11, 105.43it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 77%|███████▋ | 3840/5000 [00:48<00:11, 105.28it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 77%|███████▋ | 3840/5000 [00:48<00:11, 105.28it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 77%|███████▋ | 3872/5000 [00:48<00:10, 105.94it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 77%|███████▋ | 3872/5000 [00:48<00:10, 105.94it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 78%|███████▊ | 3904/5000 [00:48<00:10, 106.10it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 78%|███████▊ | 3904/5000 [00:48<00:10, 106.10it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 79%|███████▊ | 3936/5000 [00:49<00:10, 106.17it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 5.8824: 79%|███████▊ | 3936/5000 [00:49<00:10, 106.17it/s]
+('next', 'reward'): 0.4173, ('next', 'reward')_std: 0.1331, rewards: 0.1000, total_rewards: 5.8824: 79%|███████▉ | 3968/5000 [00:49<00:09, 105.40it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 79%|███████▉ | 3968/5000 [00:49<00:09, 105.40it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 80%|████████ | 4000/5000 [00:49<00:09, 105.25it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 80%|████████ | 4000/5000 [00:49<00:09, 105.25it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 81%|████████ | 4032/5000 [00:50<00:09, 103.33it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 81%|████████ | 4032/5000 [00:50<00:09, 103.33it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 81%|████████▏ | 4064/5000 [00:50<00:09, 102.78it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 81%|████████▏ | 4064/5000 [00:50<00:09, 102.78it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 82%|████████▏ | 4096/5000 [00:50<00:08, 104.78it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 82%|████████▏ | 4096/5000 [00:50<00:08, 104.78it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 83%|████████▎ | 4128/5000 [00:51<00:08, 106.09it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 83%|████████▎ | 4128/5000 [00:51<00:08, 106.09it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 83%|████████▎ | 4160/5000 [00:51<00:07, 106.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 83%|████████▎ | 4160/5000 [00:51<00:07, 106.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 84%|████████▍ | 4192/5000 [00:51<00:07, 107.22it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 84%|████████▍ | 4192/5000 [00:51<00:07, 107.22it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 84%|████████▍ | 4224/5000 [00:51<00:07, 106.48it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 5.8824: 84%|████████▍ | 4224/5000 [00:51<00:07, 106.48it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 5.8824: 85%|████████▌ | 4256/5000 [00:52<00:06, 106.80it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 85%|████████▌ | 4256/5000 [00:52<00:06, 106.80it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 86%|████████▌ | 4288/5000 [00:52<00:06, 107.66it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 86%|████████▌ | 4288/5000 [00:52<00:06, 107.66it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 86%|████████▋ | 4320/5000 [00:52<00:06, 107.20it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 5.8824: 86%|████████▋ | 4320/5000 [00:52<00:06, 107.20it/s]
+('next', 'reward'): 0.4021, ('next', 'reward')_std: 0.1384, rewards: 0.1000, total_rewards: 5.8824: 87%|████████▋ | 4352/5000 [00:53<00:06, 105.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 87%|████████▋ | 4352/5000 [00:53<00:06, 105.27it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 88%|████████▊ | 4384/5000 [00:53<00:05, 106.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 88%|████████▊ | 4384/5000 [00:53<00:05, 106.20it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 88%|████████▊ | 4416/5000 [00:53<00:05, 105.51it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 88%|████████▊ | 4416/5000 [00:53<00:05, 105.51it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 89%|████████▉ | 4448/5000 [00:54<00:05, 105.20it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 5.8824: 89%|████████▉ | 4448/5000 [00:54<00:05, 105.20it/s]
+('next', 'reward'): 0.4082, ('next', 'reward')_std: 0.1378, rewards: 0.1000, total_rewards: 5.8824: 90%|████████▉ | 4480/5000 [00:54<00:04, 105.82it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 90%|████████▉ | 4480/5000 [00:54<00:04, 105.82it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 90%|█████████ | 4512/5000 [00:54<00:04, 105.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 90%|█████████ | 4512/5000 [00:54<00:04, 105.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 91%|█████████ | 4544/5000 [00:54<00:04, 105.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 91%|█████████ | 4544/5000 [00:54<00:04, 105.17it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 92%|█████████▏| 4576/5000 [00:55<00:04, 105.71it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 92%|█████████▏| 4576/5000 [00:55<00:04, 105.71it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 92%|█████████▏| 4608/5000 [00:55<00:03, 104.77it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 92%|█████████▏| 4608/5000 [00:55<00:03, 104.77it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 93%|█████████▎| 4640/5000 [00:55<00:03, 104.26it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 93%|█████████▎| 4640/5000 [00:55<00:03, 104.26it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 93%|█████████▎| 4672/5000 [00:56<00:03, 105.66it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 93%|█████████▎| 4672/5000 [00:56<00:03, 105.66it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 94%|█████████▍| 4704/5000 [00:56<00:02, 103.35it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 94%|█████████▍| 4704/5000 [00:56<00:02, 103.35it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 95%|█████████▍| 4736/5000 [00:56<00:02, 104.43it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 95%|█████████▍| 4736/5000 [00:56<00:02, 104.43it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 95%|█████████▌| 4768/5000 [00:57<00:02, 105.65it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 95%|█████████▌| 4768/5000 [00:57<00:02, 105.65it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 96%|█████████▌| 4800/5000 [00:57<00:01, 107.11it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 96%|█████████▌| 4800/5000 [00:57<00:01, 107.11it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 97%|█████████▋| 4832/5000 [00:57<00:01, 106.46it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 97%|█████████▋| 4832/5000 [00:57<00:01, 106.46it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 97%|█████████▋| 4864/5000 [00:58<00:01, 104.81it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 97%|█████████▋| 4864/5000 [00:58<00:01, 104.81it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 98%|█████████▊| 4896/5000 [00:58<00:00, 104.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 98%|█████████▊| 4896/5000 [00:58<00:00, 104.50it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 99%|█████████▊| 4928/5000 [00:58<00:00, 104.55it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 99%|█████████▊| 4928/5000 [00:58<00:00, 104.55it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 99%|█████████▉| 4960/5000 [00:58<00:00, 105.29it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 99%|█████████▉| 4960/5000 [00:58<00:00, 105.29it/s]
+('next', 'reward'): 0.3991, ('next', 'reward')_std: 0.1374, rewards: 0.1000, total_rewards: 5.8824: 100%|█████████▉| 4992/5000 [00:59<00:00, 105.06it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: 100%|█████████▉| 4992/5000 [00:59<00:00, 105.06it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: : 5024it [00:59, 104.01it/s]
+('next', 'reward'): 0.4295, ('next', 'reward')_std: 0.1204, rewards: 0.1000, total_rewards: 5.8824: : 5024it [00:59, 104.01it/s]
 ```
 
 We can now quickly check the CSVs with the results.
@@ -340787,29 +340792,29 @@ del trainer
 ```
 
 ```
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/('next', 'reward').csv
-512,0.42945271730422974
-1024,0.41726210713386536
-1536,0.42945271730422974
-2048,0.42945271730422974
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/('next', 'reward').csv
+512,0.36880597472190857
+1024,0.39912936091423035
+1536,0.41726210713386536
+2048,0.40816524624824524
 2560,0.42945271730422974
 3072,0.42945271730422974
 3584,0.42945271730422974
 4096,0.42945271730422974
-4608,0.3748096823692322
+4608,0.42945271730422974
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/('next', 'reward')_std.csv
-512,0.12037014216184616
-1024,0.1331096589565277
-1536,0.12037014216184616
-2048,0.12037014216184616
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/('next', 'reward')_std.csv
+512,0.14623472094535828
+1024,0.13742616772651672
+1536,0.1331096589565277
+2048,0.13783447444438934
 2560,0.12037014216184616
 3072,0.12037014216184616
 3584,0.12037014216184616
 4096,0.12037014216184616
-4608,0.14918269217014313
+4608,0.12037014216184616
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/optim_steps.csv
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/optim_steps.csv
 512,128.0
 1024,256.0
 1536,384.0
@@ -340820,33 +340825,33 @@ File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/opti
 4096,1024.0
 4608,1152.0
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/loss.csv
-512,0.20555979013442993
-1024,0.2967362403869629
-1536,0.16077189147472382
-2048,0.19257327914237976
-2560,0.2777807414531708
-3072,0.2163022756576538
-3584,0.2464843988418579
-4096,0.24177086353302002
-4608,0.1708676517009735
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/loss.csv
+512,0.286591112613678
+1024,0.2956595718860626
+1536,0.3438156247138977
+2048,0.3149201273918152
+2560,0.3388930559158325
+3072,0.264222651720047
+3584,0.28110894560813904
+4096,0.24422907829284668
+4608,0.3885384202003479
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/grad_norm_0.csv
-512,2.205092430114746
-1024,2.727842330932617
-1536,1.6469062566757202
-2048,2.2284040451049805
-2560,2.685081958770752
-3072,2.4993278980255127
-3584,2.935577630996704
-4096,2.3162875175476074
-4608,2.0393004417419434
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/grad_norm_0.csv
+512,2.045334815979004
+1024,2.200995922088623
+1536,2.7164623737335205
+2048,2.6610424518585205
+2560,3.057953357696533
+3072,2.94114089012146
+3584,3.3674678802490234
+4096,3.0190868377685547
+4608,4.770904064178467
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/rewards.csv
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/rewards.csv
 3232,0.10000000894069672
 
-File: /tmp/tmp3z1z50uo/dqn_exp_10c948c6-0096-11f2-bd70-c673b5e1f8ad/scalars/total_rewards.csv
-3232,9.090909957885742
+File: /tmp/tmpqkjo9zyc/dqn_exp_805260ce-0096-11f2-9551-02a2c226e5cf/scalars/total_rewards.csv
+3232,5.882352828979492
 ```
 
 ## Conclusion and possible improvements
@@ -340871,7 +340876,7 @@ of the documentation.
 for more information).
 - More fancy exploration techniques, such as [`NoisyLinear`](../reference/generated/torchrl.modules.NoisyLinear.html#torchrl.modules.NoisyLinear) layers and such.
 
-**Total running time of the script:** (1 minutes 16.940 seconds)
+**Total running time of the script:** (1 minutes 14.488 seconds)
 
 [`Download Jupyter notebook: coding_dqn.ipynb`](../_downloads/25730743bad2ad4374b1a37c2e8d077a/coding_dqn.ipynb)
 
@@ -341677,26 +341682,26 @@ for i, tensordict_data in enumerate(collector):
 
 ```
 0%| | 0/10000 [00:00<?, ?it/s]
- 10%|█ | 1000/10000 [00:03<00:32, 280.82it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.0860 (init= 9.0860), step count (max): 12, lr policy: 0.0003: 10%|█ | 1000/10000 [00:03<00:32, 280.82it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.0860 (init= 9.0860), step count (max): 12, lr policy: 0.0003: 20%|██ | 2000/10000 [00:05<00:22, 355.47it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1169 (init= 9.0860), step count (max): 18, lr policy: 0.0003: 20%|██ | 2000/10000 [00:05<00:22, 355.47it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1169 (init= 9.0860), step count (max): 18, lr policy: 0.0003: 30%|███ | 3000/10000 [00:09<00:22, 312.08it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1442 (init= 9.0860), step count (max): 17, lr policy: 0.0003: 30%|███ | 3000/10000 [00:09<00:22, 312.08it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1442 (init= 9.0860), step count (max): 17, lr policy: 0.0003: 40%|████ | 4000/10000 [00:13<00:21, 279.96it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1723 (init= 9.0860), step count (max): 18, lr policy: 0.0002: 40%|████ | 4000/10000 [00:13<00:21, 279.96it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.1723 (init= 9.0860), step count (max): 18, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:15<00:15, 322.87it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2055 (init= 9.0860), step count (max): 19, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:15<00:15, 322.87it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2055 (init= 9.0860), step count (max): 19, lr policy: 0.0002: 60%|██████ | 6000/10000 [00:18<00:11, 356.67it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2142 (init= 9.0860), step count (max): 22, lr policy: 0.0001: 60%|██████ | 6000/10000 [00:18<00:11, 356.67it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2142 (init= 9.0860), step count (max): 22, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:23<00:10, 286.96it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2266 (init= 9.0860), step count (max): 40, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:23<00:10, 286.96it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2266 (init= 9.0860), step count (max): 40, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:25<00:06, 324.78it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2419 (init= 9.0860), step count (max): 52, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:25<00:06, 324.78it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2419 (init= 9.0860), step count (max): 52, lr policy: 0.0001: 90%|█████████ | 9000/10000 [00:27<00:02, 356.14it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2301 (init= 9.0860), step count (max): 33, lr policy: 0.0000: 90%|█████████ | 9000/10000 [00:27<00:02, 356.14it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2301 (init= 9.0860), step count (max): 33, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:32<00:00, 276.90it/s]
-eval cumulative reward: 120.1557 (init: 120.1557), eval step-count: 12, average reward= 9.2419 (init= 9.0860), step count (max): 37, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:32<00:00, 276.90it/s]
+ 10%|█ | 1000/10000 [00:02<00:21, 413.35it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.0951 (init= 9.0951), step count (max): 12, lr policy: 0.0003: 10%|█ | 1000/10000 [00:02<00:21, 413.35it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.0951 (init= 9.0951), step count (max): 12, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:18, 424.11it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1059 (init= 9.0951), step count (max): 20, lr policy: 0.0003: 20%|██ | 2000/10000 [00:04<00:18, 424.11it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1059 (init= 9.0951), step count (max): 20, lr policy: 0.0003: 30%|███ | 3000/10000 [00:07<00:16, 430.66it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1392 (init= 9.0951), step count (max): 13, lr policy: 0.0003: 30%|███ | 3000/10000 [00:07<00:16, 430.66it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1392 (init= 9.0951), step count (max): 13, lr policy: 0.0003: 40%|████ | 4000/10000 [00:09<00:13, 433.39it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1691 (init= 9.0951), step count (max): 20, lr policy: 0.0002: 40%|████ | 4000/10000 [00:09<00:13, 433.39it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1691 (init= 9.0951), step count (max): 20, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:11<00:11, 437.30it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1984 (init= 9.0951), step count (max): 24, lr policy: 0.0002: 50%|█████ | 5000/10000 [00:11<00:11, 437.30it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.1984 (init= 9.0951), step count (max): 24, lr policy: 0.0002: 60%|██████ | 6000/10000 [00:13<00:09, 437.60it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2207 (init= 9.0951), step count (max): 28, lr policy: 0.0001: 60%|██████ | 6000/10000 [00:13<00:09, 437.60it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2207 (init= 9.0951), step count (max): 28, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:16<00:06, 438.62it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2258 (init= 9.0951), step count (max): 30, lr policy: 0.0001: 70%|███████ | 7000/10000 [00:16<00:06, 438.62it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2258 (init= 9.0951), step count (max): 30, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:18<00:04, 441.02it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2423 (init= 9.0951), step count (max): 55, lr policy: 0.0001: 80%|████████ | 8000/10000 [00:18<00:04, 441.02it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2423 (init= 9.0951), step count (max): 55, lr policy: 0.0001: 90%|█████████ | 9000/10000 [00:20<00:02, 440.73it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2455 (init= 9.0951), step count (max): 37, lr policy: 0.0000: 90%|█████████ | 9000/10000 [00:20<00:02, 440.73it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2455 (init= 9.0951), step count (max): 37, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 443.45it/s]
+eval cumulative reward: 82.6582 (init: 82.6582), eval step-count: 8, average reward= 9.2549 (init= 9.0951), step count (max): 48, lr policy: 0.0000: 100%|██████████| 10000/10000 [00:22<00:00, 443.45it/s]
 ```
 
 ## Results
@@ -341742,7 +341747,7 @@ the environment after asking for rendering to get a visual rendering of the
 inverted pendulum in action. Check `torchrl.record` to
 know more.
 
-**Total running time of the script:** (0 minutes 33.625 seconds)
+**Total running time of the script:** (0 minutes 23.605 seconds)
 
 [`Download Jupyter notebook: coding_ppo.ipynb`](../_downloads/e2a5193e019585d9cfa26d3eebfd8be3/coding_ppo.ipynb)
 
@@ -341792,7 +341797,7 @@ torch.manual_seed(0)
 ```
 
 ```
-<torch._C.Generator object at 0x7fead72ea570>
+<torch._C.Generator object at 0x7f628b7e2630>
 ```
 
 ## Why collectors return fixed-size chunks
@@ -342394,7 +342399,7 @@ between collectors, storages and samplers for recovering episode
 boundaries from a replay buffer.
 - [TorchRL documentation](https://pytorch.org/rl/)
 
-**Total running time of the script:** (0 minutes 0.339 seconds)
+**Total running time of the script:** (0 minutes 0.334 seconds)
 
 [`Download Jupyter notebook: collector_trajectory_assembly.ipynb`](../_downloads/a2c17acd7f5b44ec53e851e28c3416ac/collector_trajectory_assembly.ipynb)
 
@@ -342976,10 +342981,10 @@ for i, _ in enumerate(collector):
 
 ```
 0%| | 0/200 [00:00<?, ?it/s]
- 25%|██▌ | 50/200 [00:00<00:01, 109.20it/s]
- 50%|█████ | 100/200 [00:03<00:04, 22.74it/s]
- 75%|███████▌ | 150/200 [00:04<00:01, 35.98it/s]
-100%|██████████| 200/200 [00:04<00:00, 49.34it/s]
+ 25%|██▌ | 50/200 [00:00<00:01, 91.35it/s]
+ 50%|█████ | 100/200 [00:00<00:00, 106.68it/s]
+ 75%|███████▌ | 150/200 [00:01<00:00, 113.16it/s]
+100%|██████████| 200/200 [00:01<00:00, 116.25it/s]
 ```
 
 Let's plot our results:
@@ -343014,7 +343019,7 @@ how hidden states move through `env.reset`, collection, replay,
 and the loss.
 - The TorchRL documentation can be found [here](https://pytorch.org/rl/).
 
-**Total running time of the script:** (0 minutes 9.274 seconds)
+**Total running time of the script:** (0 minutes 6.243 seconds)
 
 [`Download Jupyter notebook: dqn_with_rnn.ipynb`](../_downloads/28be785bad9a380ed2a853d865b074b9/dqn_with_rnn.ipynb)
 
@@ -343109,7 +343114,7 @@ print("First eval:", result)
 ```
 
 ```
-First eval: {'eval/reward': -1429.6817626953125, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 716.0462495271194, 'eval/step': 0}
+First eval: {'eval/reward': -959.25634765625, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 714.1114634376721, 'eval/step': 0}
 ```
 
 Each subsequent call increments the internal step counter:
@@ -343120,7 +343125,7 @@ print("Second eval:", result)
 ```
 
 ```
-Second eval: {'eval/reward': -1481.170166015625, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 722.6636860257477, 'eval/step': 1}
+Second eval: {'eval/reward': -1431.08935546875, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 718.1480968524471, 'eval/step': 1}
 ```
 
 ## Asynchronous evaluation
@@ -343149,7 +343154,7 @@ print("poll(timeout=30) returned:", result)
 ```
 
 ```
-poll(timeout=30) returned: {'eval/reward': -1538.098388671875, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 714.8537549522711, 'eval/step': 2}
+poll(timeout=30) returned: {'eval/reward': -1658.38525390625, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 694.742737545939, 'eval/step': 2}
 ```
 
 By default, calling `trigger_eval()` while a previous evaluation is
@@ -343199,7 +343204,7 @@ print("Before weight update:", evaluator_w.evaluate())
 ```
 
 ```
-Before weight update: {'eval/reward': -1200.028564453125, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 695.2540146349519, 'eval/step': 0}
+Before weight update: {'eval/reward': -1225.1658935546875, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 692.9075946470211, 'eval/step': 0}
 ```
 
 Simulate a "training step" by perturbing the weights:
@@ -343219,7 +343224,7 @@ print("After weight update:", evaluator_w.evaluate(weights=real_policy))
 ```
 
 ```
-After weight update: {'eval/reward': -1536.1591796875, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 698.6974766345594, 'eval/step': 1}
+After weight update: {'eval/reward': -1193.003173828125, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 694.2195510566008, 'eval/step': 1}
 ```
 
 You can also pass a `TensorDictBase` of weights, which is useful
@@ -343232,7 +343237,7 @@ evaluator_w.shutdown()
 ```
 
 ```
-With TensorDict weights: {'eval/reward': -1530.3360595703125, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 695.2907533157747, 'eval/step': 2}
+With TensorDict weights: {'eval/reward': -1103.6558837890625, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 693.0322564657724, 'eval/step': 2}
 ```
 
 ## Process-based evaluation
@@ -343263,7 +343268,7 @@ evaluator_proc.shutdown()
 ```
 
 ```
-Process backend: {'eval/reward': -1388.720703125, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 692.9079091263253, 'eval/step': 0}
+Process backend: {'eval/reward': -873.7765502929688, 'eval/reward_std': 0.0, 'eval/num_episodes': 1, 'eval/episode_length': 200.0, 'eval/fps': 679.8475925826052, 'eval/step': 0}
 ```
 
 ## Logging with callbacks
@@ -343314,10 +343319,10 @@ print(csv_path.read_text())
 ```
 
 ```
-Logged to: /tmp/tmp1n9n413x/eval_demo/scalars/eval/reward.csv
-0,-1540.99072265625
-1,-1624.8643798828125
-2,-1579.8477783203125
+Logged to: /tmp/tmpqchu8xa2/eval_demo/scalars/eval/reward.csv
+0,-1165.8900146484375
+1,-1211.0740966796875
+2,-1149.025634765625
 ```
 
 The `on_result` callback works with both synchronous and asynchronous
@@ -343347,7 +343352,7 @@ the latest trained parameters.
 deep dive into how collectors assemble data.
 - [TorchRL documentation](https://pytorch.org/rl/)
 
-**Total running time of the script:** (0 minutes 6.617 seconds)
+**Total running time of the script:** (0 minutes 6.637 seconds)
 
 [`Download Jupyter notebook: evaluator.ipynb`](../_downloads/0b7694ad40d411d9b5498dc6c93ed596/evaluator.ipynb)
 
@@ -344012,7 +344017,7 @@ print(compiled_module(pixels=pixels))
 ```
 
 ```
-pkg_path /tmp/tmpvqol_g_k/model.pt2
+pkg_path /tmp/tmpmnstkpjt/model.pt2
 tensor(1)
 ```
 
@@ -344142,8 +344147,8 @@ with TemporaryDirectory() as tmpdir:
 [torch.onnx] Translate the graph into ONNX... [OK]
 [torch.onnx] Optimize the ONNX graph...
 [torch.onnx] Optimize the ONNX graph... [OK]
-ONNX rollout took 5057.5828 msec (total = 5.0576 sec since last reset).
-TorchRL version took 2064.4132 msec (total = 2.0644 sec since last reset).
+ONNX rollout took 3951.5111 msec (total = 3.9515 sec since last reset).
+TorchRL version took 2212.4341 msec (total = 2.2124 sec since last reset).
 ```
 
 Note that ONNX also offers the possibility of optimizing models directly, but this is beyond the scope of this
@@ -344171,7 +344176,7 @@ information.
 - Experiment with deploying exported models on different devices.
 - Explore optimization techniques for ONNX models to improve performance.
 
-**Total running time of the script:** (0 minutes 26.740 seconds)
+**Total running time of the script:** (0 minutes 25.684 seconds)
 
 [`Download Jupyter notebook: export.ipynb`](../_downloads/4e8ac58ef63f1e596d49d1b7366ef9bc/export.ipynb)
 
@@ -344308,7 +344313,7 @@ print(reset_with_action["action"])
 ```
 
 ```
-tensor([-0.6545])
+tensor([-1.7107])
 ```
 
 We now need to pass this action to the environment.
@@ -344937,7 +344942,7 @@ required by the env);
 - Compare this to the usage of transformers with the Decision Transformers
 examples (see the `example` directory on GitHub).
 
-**Total running time of the script:** (0 minutes 0.056 seconds)
+**Total running time of the script:** (0 minutes 0.054 seconds)
 
 [`Download Jupyter notebook: getting-started-1.ipynb`](../_downloads/c4e061fa0d0af4f742988ea6303991f1/getting-started-1.ipynb)
 
@@ -345504,7 +345509,7 @@ collectors. The underlying contract -- how episode boundaries are recovered
 from the stored data -- is documented in
 [Trajectory boundaries](../reference/data_layout.html#ref-traj-boundaries).
 
-**Total running time of the script:** (0 minutes 0.077 seconds)
+**Total running time of the script:** (0 minutes 0.075 seconds)
 
 [`Download Jupyter notebook: getting-started-3.ipynb`](../_downloads/5cb0ffc0980a276546c9aeed94b0aa13/getting-started-3.ipynb)
 
@@ -345855,7 +345860,7 @@ training loop:
 This concludes our series of "Getting started with TorchRL" tutorials!
 Feel free to share feedback about it on GitHub.
 
-**Total running time of the script:** (0 minutes 4.901 seconds)
+**Total running time of the script:** (0 minutes 5.079 seconds)
 
 [`Download Jupyter notebook: getting-started-5.ipynb`](../_downloads/d04ba01cba3add54c2b1a3c96ae6320d/getting-started-5.ipynb)
 
@@ -346110,7 +346115,7 @@ from heuristic_gait import MicroDuckGaitActor # noqa: E402
 ```
 
 ```
-/__w/_temp/lerobot-gallery-FZYraj/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
+/__w/_temp/lerobot-gallery-uJinkE/repo/torchrl/_utils.py:132: DeprecationWarning: TorchRL support for torch<2.13 (found torch 2.11.0+cpu) is deprecated and will be removed in v0.17. torch 2.11 and 2.12 remain supported until then for stacks that pin them, such as Isaac Lab 3.0. Upgrade to torch>=2.13 to silence this warning.
  warnings.warn(
 ```
 
@@ -346198,13 +346203,13 @@ Video(filename=str(quick_video_paths[0]), embed=True, width=QUICK_WIDTH)
 ```
 
 ```
-2026-12-25 18:59:19,631 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
-/__w/_temp/lerobot-gallery-FZYraj/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+2026-12-25 19:02:45,485 [torchrl][INFO] Downloading the MicroDuck assets from https://github.com/pollen-robotics/microduck_rl/archive/d424a0c899f6b33cbd3daeb279913134349c0b63.zip to /root/.cache/torchrl/microduck/microduck_rl-d424a0c899f6b33cbd3daeb279913134349c0b63 [END]
+/__w/_temp/lerobot-gallery-uJinkE/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
-2026-12-25 18:59:22,915 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
+2026-12-25 19:02:48,642 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([250]) shape [END]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 2658.36 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 2627.99 examples/s]
 ```
 
  Your browser does not support the video tag.
@@ -346324,7 +346329,7 @@ first_batch = next(collector_iterator)
 ```
 
 ```
-/__w/_temp/lerobot-gallery-FZYraj/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
+/__w/_temp/lerobot-gallery-uJinkE/repo/torchrl/collectors/_single.py:255: FutureWarning: The env passed to Collector is missing transforms required by the policy (InitTracker). From torchrl v0.16 the collector will append them automatically. To enable that behavior now (and silence this warning), pass `auto_register_policy_transforms=True`. To opt out permanently, pass `auto_register_policy_transforms=False`.
  return super().__call__(*args, **kwargs)
 ```
 
@@ -346393,7 +346398,7 @@ frames = replay[:]
 ```
 
 ```
-2026-12-25 18:59:28,585 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
+2026-12-25 19:02:54,267 [torchrl][INFO] Initialized LazyTensorStorage with torch.Size([500]) shape [END]
 ```
 
 During off-policy training, we would sample batches like this one to update a
@@ -346587,13 +346592,13 @@ assert loaded.num_frames == len(replay)
 
 ```
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 78%|███████▊ | 196/250 [00:00<00:00, 1932.01 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1856.97 examples/s]
+Map: 79%|███████▉ | 197/250 [00:00<00:00, 1948.41 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1865.02 examples/s]
 
 Map: 0%| | 0/250 [00:00<?, ? examples/s]
-Map: 79%|███████▉ | 198/250 [00:00<00:00, 1959.65 examples/s]
-Map: 100%|██████████| 250/250 [00:00<00:00, 1885.04 examples/s]
-2026-12-25 18:59:44,625 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-0aa13132/dataset [END]
+Map: 79%|███████▉ | 198/250 [00:00<00:00, 1955.00 examples/s]
+Map: 100%|██████████| 250/250 [00:00<00:00, 1864.92 examples/s]
+2026-12-25 19:03:10,531 [torchrl][INFO] Saved the LeRobot recording to /tmp/torchrl-microduck-lerobot-w8odnshz/dataset [END]
 ```
 
 ## Loading the data back into TorchRL
@@ -346728,7 +346733,7 @@ sampling from LeRobot datasets in TorchRL.
 - [LeRobot dataset v3](https://huggingface.co/docs/lerobot/lerobot-dataset-v3)
 and [visualization tools](https://huggingface.co/docs/lerobot/using_dataset_tools).
 
-**Total running time of the script:** (0 minutes 28.660 seconds)
+**Total running time of the script:** (0 minutes 28.628 seconds)
 
 [`Download Jupyter notebook: lerobot_export.ipynb`](../_downloads/61d38028156aeff4fa28fed78de648c2/lerobot_export.ipynb)
 
@@ -346898,41 +346903,35 @@ except ImportError:
 Loading Transformers model...
 
 Loading weights: 0%| | 0/290 [00:00<?, ?it/s]
-Loading weights: 2%|▏ | 5/290 [00:00<00:22, 12.57it/s]
-Loading weights: 8%|▊ | 22/290 [00:00<00:08, 31.11it/s]
-Loading weights: 9%|▉ | 26/290 [00:00<00:08, 32.36it/s]
-Loading weights: 11%|█ | 32/290 [00:01<00:07, 35.06it/s]
-Loading weights: 12%|█▏ | 36/290 [00:01<00:10, 23.20it/s]
-Loading weights: 14%|█▍ | 40/290 [00:01<00:14, 17.53it/s]
-Loading weights: 21%|██ | 60/290 [00:02<00:07, 29.91it/s]
-Loading weights: 22%|██▏ | 64/290 [00:02<00:09, 25.04it/s]
-Loading weights: 27%|██▋ | 78/290 [00:02<00:07, 28.11it/s]
-Loading weights: 32%|███▏ | 93/290 [00:03<00:05, 32.90it/s]
-Loading weights: 34%|███▍ | 99/290 [00:03<00:05, 35.58it/s]
-Loading weights: 37%|███▋ | 106/290 [00:03<00:06, 29.97it/s]
-Loading weights: 41%|████ | 118/290 [00:03<00:04, 37.40it/s]
-Loading weights: 42%|████▏ | 123/290 [00:04<00:04, 37.77it/s]
-Loading weights: 44%|████▍ | 128/290 [00:04<00:05, 27.17it/s]
-Loading weights: 46%|████▌ | 132/290 [00:04<00:06, 26.15it/s]
-Loading weights: 47%|████▋ | 136/290 [00:04<00:06, 24.29it/s]
-Loading weights: 48%|████▊ | 139/290 [00:04<00:06, 23.60it/s]
-Loading weights: 50%|█████ | 146/290 [00:05<00:05, 26.03it/s]
-Loading weights: 54%|█████▍ | 157/290 [00:05<00:04, 28.69it/s]
-Loading weights: 57%|█████▋ | 165/290 [00:05<00:04, 27.72it/s]
-Loading weights: 62%|██████▏ | 179/290 [00:06<00:03, 30.01it/s]
-Loading weights: 66%|██████▌ | 191/290 [00:06<00:02, 39.72it/s]
-Loading weights: 68%|██████▊ | 196/290 [00:06<00:03, 23.81it/s]
-Loading weights: 73%|███████▎ | 212/290 [00:07<00:02, 33.65it/s]
-Loading weights: 75%|███████▍ | 217/290 [00:07<00:02, 29.49it/s]
-Loading weights: 78%|███████▊ | 226/290 [00:07<00:02, 30.99it/s]
-Loading weights: 79%|███████▉ | 230/290 [00:07<00:02, 28.64it/s]
-Loading weights: 82%|████████▏ | 237/290 [00:08<00:01, 34.15it/s]
-Loading weights: 83%|████████▎ | 242/290 [00:08<00:01, 27.61it/s]
-Loading weights: 85%|████████▍ | 246/290 [00:08<00:01, 28.57it/s]
-Loading weights: 86%|████████▌ | 250/290 [00:08<00:01, 20.27it/s]
-Loading weights: 89%|████████▉ | 259/290 [00:09<00:01, 24.46it/s]
-Loading weights: 94%|█████████▍| 272/290 [00:09<00:00, 28.12it/s]
-Loading weights: 100%|██████████| 290/290 [00:09<00:00, 30.56it/s]
+Loading weights: 1%| | 3/290 [00:00<00:20, 14.08it/s]
+Loading weights: 2%|▏ | 5/290 [00:00<00:20, 13.96it/s]
+Loading weights: 2%|▏ | 7/290 [00:00<00:18, 15.35it/s]
+Loading weights: 10%|█ | 29/290 [00:00<00:03, 70.28it/s]
+Loading weights: 13%|█▎ | 37/290 [00:01<00:09, 25.77it/s]
+Loading weights: 18%|█▊ | 52/290 [00:01<00:08, 27.65it/s]
+Loading weights: 20%|█▉ | 57/290 [00:02<00:10, 22.78it/s]
+Loading weights: 27%|██▋ | 79/290 [00:02<00:06, 33.80it/s]
+Loading weights: 31%|███ | 90/290 [00:02<00:06, 32.73it/s]
+Loading weights: 34%|███▍ | 100/290 [00:03<00:04, 39.72it/s]
+Loading weights: 37%|███▋ | 106/290 [00:03<00:06, 30.45it/s]
+Loading weights: 38%|███▊ | 111/290 [00:03<00:05, 30.97it/s]
+Loading weights: 41%|████▏ | 120/290 [00:03<00:04, 38.52it/s]
+Loading weights: 43%|████▎ | 126/290 [00:04<00:05, 29.03it/s]
+Loading weights: 48%|████▊ | 139/290 [00:04<00:04, 34.18it/s]
+Loading weights: 52%|█████▏ | 150/290 [00:04<00:04, 31.80it/s]
+Loading weights: 54%|█████▍ | 158/290 [00:04<00:03, 37.23it/s]
+Loading weights: 57%|█████▋ | 166/290 [00:05<00:04, 30.26it/s]
+Loading weights: 61%|██████ | 176/290 [00:05<00:03, 29.61it/s]
+Loading weights: 66%|██████▌ | 191/290 [00:06<00:03, 24.83it/s]
+Loading weights: 74%|███████▍ | 216/290 [00:06<00:02, 32.81it/s]
+Loading weights: 78%|███████▊ | 227/290 [00:07<00:01, 32.87it/s]
+Loading weights: 80%|████████ | 233/290 [00:07<00:01, 33.66it/s]
+Loading weights: 82%|████████▏ | 238/290 [00:07<00:01, 29.91it/s]
+Loading weights: 84%|████████▍ | 245/290 [00:08<00:01, 26.67it/s]
+Loading weights: 88%|████████▊ | 256/290 [00:08<00:01, 32.20it/s]
+Loading weights: 92%|█████████▏| 268/290 [00:08<00:00, 38.69it/s]
+Loading weights: 94%|█████████▍| 273/290 [00:08<00:00, 30.12it/s]
+Loading weights: 100%|██████████| 290/290 [00:08<00:00, 33.02it/s]
 Transformers wrapper input keys: [('history', 'prompt')]
 Transformers wrapper output keys: ['text', 'masks', 'tokens', 'log_probs', 'history']
 Transformers Results:
@@ -347197,7 +347196,7 @@ Tutorial completed successfully!
 ============================================================
 ```
 
-**Total running time of the script:** (0 minutes 30.649 seconds)
+**Total running time of the script:** (0 minutes 25.412 seconds)
 
 [`Download Jupyter notebook: llm_wrappers.ipynb`](../_downloads/193ac0d7b83cba60008d159b8e5c8771/llm_wrappers.ipynb)
 
@@ -347473,7 +347472,7 @@ See [`LowLevelController`](../reference/generated/torchrl.modules.LowLevelContro
 [`ClosedLoopMultiAction`](../reference/generated/torchrl.envs.transforms.ClosedLoopMultiAction.html#torchrl.envs.transforms.ClosedLoopMultiAction),
 [`GRUModule`](../reference/generated/torchrl.modules.GRUModule.html#torchrl.modules.GRUModule), and the multi-agent PPO tutorial.
 
-**Total running time of the script:** (0 minutes 1.287 seconds)
+**Total running time of the script:** (0 minutes 1.296 seconds)
 
 [`Download Jupyter notebook: low_level_controller.ipynb`](../_downloads/65f13b2eedcc9aad0ef73e22469f6723/low_level_controller.ipynb)
 
@@ -347545,7 +347544,7 @@ torch.manual_seed(0)
 ```
 
 ```
-<torch._C.Generator object at 0x7fead72ea570>
+<torch._C.Generator object at 0x7f628b7e2630>
 ```
 
 ## The problem
@@ -348353,7 +348352,7 @@ sampling sequences for the loss.
 -- how collectors lay out trajectory ids, masks, and slices.
 - [TorchRL documentation](https://pytorch.org/rl/)
 
-**Total running time of the script:** (0 minutes 0.232 seconds)
+**Total running time of the script:** (0 minutes 0.235 seconds)
 
 [`Download Jupyter notebook: memory_efficient_rl.ipynb`](../_downloads/1dc9c90b893b412af56b0fa1674e3ac1/memory_efficient_rl.ipynb)
 
@@ -348795,7 +348794,7 @@ for every field and preset.
 - `examples/microduck/README.md` for the training recipe and the results
 of the multi-task runs.
 
-**Total running time of the script:** (0 minutes 6.880 seconds)
+**Total running time of the script:** (0 minutes 6.701 seconds)
 
 [`Download Jupyter notebook: microduck.ipynb`](../_downloads/87abf301cfa889a7c2c1c1bbc88875ef/microduck.ipynb)
 
@@ -349453,7 +349452,7 @@ sequences.
 env.close()
 ```
 
-**Total running time of the script:** (0 minutes 59.466 seconds)
+**Total running time of the script:** (0 minutes 58.290 seconds)
 
 [`Download Jupyter notebook: mujoco_cube_bowl_macros.ipynb`](../_downloads/bcaf588259087706c7dcfb03a5a9380e/mujoco_cube_bowl_macros.ipynb)
 
@@ -349832,7 +349831,7 @@ env.close()
 del env
 ```
 
-**Total running time of the script:** (0 minutes 4.927 seconds)
+**Total running time of the script:** (0 minutes 4.615 seconds)
 
 [`Download Jupyter notebook: multi_task.ipynb`](../_downloads/9b5fe5a65e76c28e02edf59221b0dc86/multi_task.ipynb)
 
@@ -350853,16 +350852,16 @@ for iteration, batch in enumerate(collector):
 
 ```
 episode_reward_mean_adversary = 0, episode_reward_mean_agent = 0: 0%| | 0/10 [00:00<?, ?it/s]
-episode_reward_mean_adversary = 3.0, episode_reward_mean_agent = -3.0: 10%|█ | 1/10 [00:02<00:24, 2.67s/it]
-episode_reward_mean_adversary = 4.0, episode_reward_mean_agent = -4.0: 20%|██ | 2/10 [00:05<00:21, 2.72s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 30%|███ | 3/10 [00:08<00:19, 2.74s/it]
-episode_reward_mean_adversary = 120.0, episode_reward_mean_agent = -120.0: 40%|████ | 4/10 [00:10<00:16, 2.76s/it]
-episode_reward_mean_adversary = 191.0, episode_reward_mean_agent = -191.0: 50%|█████ | 5/10 [00:13<00:13, 2.78s/it]
-episode_reward_mean_adversary = 986.0, episode_reward_mean_agent = -986.0: 60%|██████ | 6/10 [00:16<00:11, 2.79s/it]
-episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 70%|███████ | 7/10 [00:18<00:07, 2.55s/it]
-episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 80%|████████ | 8/10 [00:20<00:04, 2.39s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 90%|█████████ | 9/10 [00:22<00:02, 2.28s/it]
-episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 100%|██████████| 10/10 [00:24<00:00, 2.21s/it]
+episode_reward_mean_adversary = 3.0, episode_reward_mean_agent = -3.0: 10%|█ | 1/10 [00:02<00:23, 2.65s/it]
+episode_reward_mean_adversary = 4.0, episode_reward_mean_agent = -4.0: 20%|██ | 2/10 [00:05<00:22, 2.82s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 30%|███ | 3/10 [00:08<00:20, 2.88s/it]
+episode_reward_mean_adversary = 120.0, episode_reward_mean_agent = -120.0: 40%|████ | 4/10 [00:11<00:17, 2.92s/it]
+episode_reward_mean_adversary = 191.0, episode_reward_mean_agent = -191.0: 50%|█████ | 5/10 [00:14<00:14, 2.99s/it]
+episode_reward_mean_adversary = 986.0, episode_reward_mean_agent = -986.0: 60%|██████ | 6/10 [00:17<00:11, 2.98s/it]
+episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 70%|███████ | 7/10 [00:19<00:08, 2.71s/it]
+episode_reward_mean_adversary = 0.0, episode_reward_mean_agent = 0.0: 80%|████████ | 8/10 [00:21<00:05, 2.54s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 90%|█████████ | 9/10 [00:24<00:02, 2.41s/it]
+episode_reward_mean_adversary = 1.0, episode_reward_mean_agent = -1.0: 100%|██████████| 10/10 [00:26<00:00, 2.34s/it]
 ```
 
 ## Results
@@ -350957,7 +350956,7 @@ Here are a few videos of some possible scenarios you can try in VMAS.
 
 Scenarios available in [VMAS](https://github.com/proroklab/VectorizedMultiAgentSimulator)
 
-**Total running time of the script:** (0 minutes 25.146 seconds)
+**Total running time of the script:** (0 minutes 26.546 seconds)
 
 [`Download Jupyter notebook: multiagent_competitive_ddpg.ipynb`](../_downloads/f3b53654a2b96b82010dd96f73ff5151/multiagent_competitive_ddpg.ipynb)
 
@@ -351806,11 +351805,11 @@ for tensordict_data in collector:
 
 ```
 episode_reward_mean = 0: 0%| | 0/5 [00:00<?, ?it/s]
-episode_reward_mean = -0.7866132855415344: 20%|██ | 1/5 [00:06<00:24, 6.20s/it]
-episode_reward_mean = 0.399976521730423: 40%|████ | 2/5 [00:11<00:17, 5.72s/it]
-episode_reward_mean = 0.715820848941803: 60%|██████ | 3/5 [00:17<00:11, 5.61s/it]
-episode_reward_mean = 1.287407636642456: 80%|████████ | 4/5 [00:22<00:05, 5.52s/it]
-episode_reward_mean = 1.8364644050598145: 100%|██████████| 5/5 [00:27<00:00, 5.48s/it]
+episode_reward_mean = -0.48199325799942017: 20%|██ | 1/5 [00:05<00:23, 6.00s/it]
+episode_reward_mean = 0.4159354865550995: 40%|████ | 2/5 [00:12<00:18, 6.04s/it]
+episode_reward_mean = 0.8803964257240295: 60%|██████ | 3/5 [00:17<00:11, 5.95s/it]
+episode_reward_mean = 1.4525599479675293: 80%|████████ | 4/5 [00:23<00:05, 5.92s/it]
+episode_reward_mean = 1.8379604816436768: 100%|██████████| 5/5 [00:29<00:00, 5.88s/it]
 ```
 
 ## Results
@@ -351912,7 +351911,7 @@ Here are a few videos of some possible scenarios you can try in VMAS.
 
 Scenarios available in [VMAS](https://github.com/proroklab/VectorizedMultiAgentSimulator)
 
-**Total running time of the script:** (0 minutes 28.587 seconds)
+**Total running time of the script:** (0 minutes 30.068 seconds)
 
 [`Download Jupyter notebook: multiagent_ppo.ipynb`](../_downloads/a977047786179278d12b52546e1c0da8/multiagent_ppo.ipynb)
 
@@ -353168,68 +353167,68 @@ plot()
 ```
 0%| | 0/31 [00:00<?, ?it/s]
 reward: -6.4381, last reward: -6.6717, gradient norm: 7.013: 0%| | 0/31 [00:00<?, ?it/s]
-reward: -6.4381, last reward: -6.6717, gradient norm: 7.013: 3%|▎ | 1/31 [00:00<00:04, 6.63it/s]
-reward: -6.2590, last reward: -6.5361, gradient norm: 2.55: 3%|▎ | 1/31 [00:00<00:04, 6.63it/s]
-reward: -6.2590, last reward: -6.5361, gradient norm: 2.55: 6%|▋ | 2/31 [00:00<00:04, 7.03it/s]
-reward: -6.1138, last reward: -6.1229, gradient norm: 3.931: 6%|▋ | 2/31 [00:00<00:04, 7.03it/s]
-reward: -6.1138, last reward: -6.1229, gradient norm: 3.931: 10%|▉ | 3/31 [00:00<00:03, 7.21it/s]
-reward: -6.1932, last reward: -7.0100, gradient norm: 5.561: 10%|▉ | 3/31 [00:00<00:03, 7.21it/s]
-reward: -6.1932, last reward: -7.0100, gradient norm: 5.561: 13%|█▎ | 4/31 [00:00<00:03, 7.30it/s]
-reward: -6.5843, last reward: -4.2175, gradient norm: 3.189: 13%|█▎ | 4/31 [00:00<00:03, 7.30it/s]
-reward: -6.5843, last reward: -4.2175, gradient norm: 3.189: 16%|█▌ | 5/31 [00:00<00:03, 7.34it/s]
-reward: -6.7126, last reward: -4.0642, gradient norm: 4.024: 16%|█▌ | 5/31 [00:00<00:03, 7.34it/s]
-reward: -6.7126, last reward: -4.0642, gradient norm: 4.024: 19%|█▉ | 6/31 [00:00<00:03, 7.39it/s]
-reward: -6.7557, last reward: -4.4775, gradient norm: 12.39: 19%|█▉ | 6/31 [00:00<00:03, 7.39it/s]
-reward: -6.7557, last reward: -4.4775, gradient norm: 12.39: 23%|██▎ | 7/31 [00:00<00:03, 7.40it/s]
-reward: -6.8398, last reward: -5.9296, gradient norm: 10.26: 23%|██▎ | 7/31 [00:01<00:03, 7.40it/s]
-reward: -6.8398, last reward: -5.9296, gradient norm: 10.26: 26%|██▌ | 8/31 [00:01<00:03, 7.41it/s]
-reward: -7.1652, last reward: -7.9768, gradient norm: 5.291: 26%|██▌ | 8/31 [00:01<00:03, 7.41it/s]
-reward: -7.1652, last reward: -7.9768, gradient norm: 5.291: 29%|██▉ | 9/31 [00:01<00:02, 7.42it/s]
-reward: -7.1220, last reward: -10.4295, gradient norm: 19.93: 29%|██▉ | 9/31 [00:01<00:02, 7.42it/s]
-reward: -7.1220, last reward: -10.4295, gradient norm: 19.93: 32%|███▏ | 10/31 [00:01<00:02, 7.42it/s]
-reward: -7.0741, last reward: -8.5725, gradient norm: 6.109: 32%|███▏ | 10/31 [00:01<00:02, 7.42it/s]
-reward: -7.0741, last reward: -8.5725, gradient norm: 6.109: 35%|███▌ | 11/31 [00:01<00:02, 7.42it/s]
-reward: -6.8594, last reward: -7.4085, gradient norm: 7.529: 35%|███▌ | 11/31 [00:01<00:02, 7.42it/s]
-reward: -6.8594, last reward: -7.4085, gradient norm: 7.529: 39%|███▊ | 12/31 [00:01<00:02, 7.44it/s]
-reward: -6.9138, last reward: -5.5740, gradient norm: 6.617: 39%|███▊ | 12/31 [00:01<00:02, 7.44it/s]
-reward: -6.9138, last reward: -5.5740, gradient norm: 6.617: 42%|████▏ | 13/31 [00:01<00:02, 7.42it/s]
-reward: -6.6174, last reward: -5.2450, gradient norm: 7.975: 42%|████▏ | 13/31 [00:01<00:02, 7.42it/s]
-reward: -6.6174, last reward: -5.2450, gradient norm: 7.975: 45%|████▌ | 14/31 [00:01<00:02, 7.42it/s]
-reward: -6.4844, last reward: -4.8668, gradient norm: 10.65: 45%|████▌ | 14/31 [00:02<00:02, 7.42it/s]
-reward: -6.4844, last reward: -4.8668, gradient norm: 10.65: 48%|████▊ | 15/31 [00:02<00:02, 7.42it/s]
-reward: -6.4270, last reward: -8.6460, gradient norm: 3.268: 48%|████▊ | 15/31 [00:02<00:02, 7.42it/s]
-reward: -6.4270, last reward: -8.6460, gradient norm: 3.268: 52%|█████▏ | 16/31 [00:02<00:02, 7.42it/s]
-reward: -6.1910, last reward: -8.4439, gradient norm: 10.72: 52%|█████▏ | 16/31 [00:02<00:02, 7.42it/s]
-reward: -6.1910, last reward: -8.4439, gradient norm: 10.72: 55%|█████▍ | 17/31 [00:02<00:01, 7.43it/s]
-reward: -5.9271, last reward: -5.4336, gradient norm: 0.8886: 55%|█████▍ | 17/31 [00:02<00:01, 7.43it/s]
-reward: -5.9271, last reward: -5.4336, gradient norm: 0.8886: 58%|█████▊ | 18/31 [00:02<00:01, 7.44it/s]
-reward: -5.8516, last reward: -5.4621, gradient norm: 70.28: 58%|█████▊ | 18/31 [00:02<00:01, 7.44it/s]
-reward: -5.8516, last reward: -5.4621, gradient norm: 70.28: 61%|██████▏ | 19/31 [00:02<00:01, 7.44it/s]
-reward: -5.9981, last reward: -5.5927, gradient norm: 6.629: 61%|██████▏ | 19/31 [00:02<00:01, 7.44it/s]
-reward: -5.9981, last reward: -5.5927, gradient norm: 6.629: 65%|██████▍ | 20/31 [00:02<00:01, 7.45it/s]
-reward: -5.9740, last reward: -6.3449, gradient norm: 111.4: 65%|██████▍ | 20/31 [00:02<00:01, 7.45it/s]
-reward: -5.9740, last reward: -6.3449, gradient norm: 111.4: 68%|██████▊ | 21/31 [00:02<00:01, 7.45it/s]
-reward: -6.3103, last reward: -6.8656, gradient norm: 13.19: 68%|██████▊ | 21/31 [00:07<00:01, 7.45it/s]
-reward: -6.3103, last reward: -6.8656, gradient norm: 13.19: 71%|███████ | 22/31 [00:07<00:14, 1.62s/it]
-reward: -6.2713, last reward: -6.0790, gradient norm: 4.623: 71%|███████ | 22/31 [00:08<00:14, 1.62s/it]
-reward: -6.2713, last reward: -6.0790, gradient norm: 4.623: 74%|███████▍ | 23/31 [00:08<00:09, 1.17s/it]
-reward: -6.5882, last reward: -6.1490, gradient norm: 13.44: 74%|███████▍ | 23/31 [00:08<00:09, 1.17s/it]
-reward: -6.5882, last reward: -6.1490, gradient norm: 13.44: 77%|███████▋ | 24/31 [00:08<00:06, 1.16it/s]
-reward: -5.9406, last reward: -4.1672, gradient norm: 1.333: 77%|███████▋ | 24/31 [00:08<00:06, 1.16it/s]
-reward: -5.9406, last reward: -4.1672, gradient norm: 1.333: 81%|████████ | 25/31 [00:08<00:03, 1.55it/s]
-reward: -5.6212, last reward: -4.9204, gradient norm: 24.58: 81%|████████ | 25/31 [00:08<00:03, 1.55it/s]
-reward: -5.6212, last reward: -4.9204, gradient norm: 24.58: 84%|████████▍ | 26/31 [00:08<00:02, 2.04it/s]
-reward: -5.8599, last reward: -4.7364, gradient norm: 2.856: 84%|████████▍ | 26/31 [00:08<00:02, 2.04it/s]
-reward: -5.8599, last reward: -4.7364, gradient norm: 2.856: 87%|████████▋ | 27/31 [00:08<00:01, 2.61it/s]
-reward: -5.7454, last reward: -7.0311, gradient norm: 9.236: 87%|████████▋ | 27/31 [00:08<00:01, 2.61it/s]
-reward: -5.7454, last reward: -7.0311, gradient norm: 9.236: 90%|█████████ | 28/31 [00:08<00:00, 3.24it/s]
-reward: -5.4632, last reward: -4.7113, gradient norm: 2.111: 90%|█████████ | 28/31 [00:08<00:00, 3.24it/s]
-reward: -5.4632, last reward: -4.7113, gradient norm: 2.111: 94%|█████████▎| 29/31 [00:08<00:00, 3.90it/s]
-reward: -5.8870, last reward: -5.4080, gradient norm: 3.194: 94%|█████████▎| 29/31 [00:08<00:00, 3.90it/s]
-reward: -5.8870, last reward: -5.4080, gradient norm: 3.194: 97%|█████████▋| 30/31 [00:08<00:00, 4.55it/s]
-reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 97%|█████████▋| 30/31 [00:09<00:00, 4.55it/s]
-reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 100%|██████████| 31/31 [00:09<00:00, 5.15it/s]
-reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 100%|██████████| 31/31 [00:09<00:00, 3.39it/s]
+reward: -6.4381, last reward: -6.6717, gradient norm: 7.013: 3%|▎ | 1/31 [00:00<00:09, 3.26it/s]
+reward: -6.2590, last reward: -6.5361, gradient norm: 2.55: 3%|▎ | 1/31 [00:00<00:09, 3.26it/s]
+reward: -6.2590, last reward: -6.5361, gradient norm: 2.55: 6%|▋ | 2/31 [00:00<00:05, 4.87it/s]
+reward: -6.1138, last reward: -6.1229, gradient norm: 3.931: 6%|▋ | 2/31 [00:00<00:05, 4.87it/s]
+reward: -6.1138, last reward: -6.1229, gradient norm: 3.931: 10%|▉ | 3/31 [00:00<00:04, 5.79it/s]
+reward: -6.1932, last reward: -7.0100, gradient norm: 5.561: 10%|▉ | 3/31 [00:00<00:04, 5.79it/s]
+reward: -6.1932, last reward: -7.0100, gradient norm: 5.561: 13%|█▎ | 4/31 [00:00<00:04, 6.35it/s]
+reward: -6.5843, last reward: -4.2175, gradient norm: 3.189: 13%|█▎ | 4/31 [00:00<00:04, 6.35it/s]
+reward: -6.5843, last reward: -4.2175, gradient norm: 3.189: 16%|█▌ | 5/31 [00:00<00:03, 6.72it/s]
+reward: -6.7126, last reward: -4.0642, gradient norm: 4.024: 16%|█▌ | 5/31 [00:00<00:03, 6.72it/s]
+reward: -6.7126, last reward: -4.0642, gradient norm: 4.024: 19%|█▉ | 6/31 [00:00<00:03, 6.97it/s]
+reward: -6.7557, last reward: -4.4775, gradient norm: 12.39: 19%|█▉ | 6/31 [00:01<00:03, 6.97it/s]
+reward: -6.7557, last reward: -4.4775, gradient norm: 12.39: 23%|██▎ | 7/31 [00:01<00:03, 7.12it/s]
+reward: -6.8398, last reward: -5.9296, gradient norm: 10.26: 23%|██▎ | 7/31 [00:01<00:03, 7.12it/s]
+reward: -6.8398, last reward: -5.9296, gradient norm: 10.26: 26%|██▌ | 8/31 [00:01<00:03, 7.21it/s]
+reward: -7.1652, last reward: -7.9768, gradient norm: 5.291: 26%|██▌ | 8/31 [00:01<00:03, 7.21it/s]
+reward: -7.1652, last reward: -7.9768, gradient norm: 5.291: 29%|██▉ | 9/31 [00:01<00:03, 7.27it/s]
+reward: -7.1220, last reward: -10.4295, gradient norm: 19.93: 29%|██▉ | 9/31 [00:01<00:03, 7.27it/s]
+reward: -7.1220, last reward: -10.4295, gradient norm: 19.93: 32%|███▏ | 10/31 [00:01<00:02, 7.32it/s]
+reward: -7.0741, last reward: -8.5725, gradient norm: 6.109: 32%|███▏ | 10/31 [00:01<00:02, 7.32it/s]
+reward: -7.0741, last reward: -8.5725, gradient norm: 6.109: 35%|███▌ | 11/31 [00:01<00:02, 7.34it/s]
+reward: -6.8594, last reward: -7.4085, gradient norm: 7.529: 35%|███▌ | 11/31 [00:01<00:02, 7.34it/s]
+reward: -6.8594, last reward: -7.4085, gradient norm: 7.529: 39%|███▊ | 12/31 [00:01<00:02, 7.37it/s]
+reward: -6.9138, last reward: -5.5740, gradient norm: 6.617: 39%|███▊ | 12/31 [00:01<00:02, 7.37it/s]
+reward: -6.9138, last reward: -5.5740, gradient norm: 6.617: 42%|████▏ | 13/31 [00:01<00:02, 7.38it/s]
+reward: -6.6174, last reward: -5.2450, gradient norm: 7.975: 42%|████▏ | 13/31 [00:02<00:02, 7.38it/s]
+reward: -6.6174, last reward: -5.2450, gradient norm: 7.975: 45%|████▌ | 14/31 [00:02<00:02, 7.41it/s]
+reward: -6.4844, last reward: -4.8668, gradient norm: 10.65: 45%|████▌ | 14/31 [00:02<00:02, 7.41it/s]
+reward: -6.4844, last reward: -4.8668, gradient norm: 10.65: 48%|████▊ | 15/31 [00:02<00:02, 7.40it/s]
+reward: -6.4270, last reward: -8.6460, gradient norm: 3.268: 48%|████▊ | 15/31 [00:02<00:02, 7.40it/s]
+reward: -6.4270, last reward: -8.6460, gradient norm: 3.268: 52%|█████▏ | 16/31 [00:02<00:02, 7.40it/s]
+reward: -6.1910, last reward: -8.4439, gradient norm: 10.72: 52%|█████▏ | 16/31 [00:02<00:02, 7.40it/s]
+reward: -6.1910, last reward: -8.4439, gradient norm: 10.72: 55%|█████▍ | 17/31 [00:02<00:01, 7.41it/s]
+reward: -5.9271, last reward: -5.4336, gradient norm: 0.8886: 55%|█████▍ | 17/31 [00:02<00:01, 7.41it/s]
+reward: -5.9271, last reward: -5.4336, gradient norm: 0.8886: 58%|█████▊ | 18/31 [00:02<00:01, 7.40it/s]
+reward: -5.8516, last reward: -5.4621, gradient norm: 70.28: 58%|█████▊ | 18/31 [00:02<00:01, 7.40it/s]
+reward: -5.8516, last reward: -5.4621, gradient norm: 70.28: 61%|██████▏ | 19/31 [00:02<00:01, 7.41it/s]
+reward: -5.9981, last reward: -5.5927, gradient norm: 6.629: 61%|██████▏ | 19/31 [00:02<00:01, 7.41it/s]
+reward: -5.9981, last reward: -5.5927, gradient norm: 6.629: 65%|██████▍ | 20/31 [00:02<00:01, 7.40it/s]
+reward: -5.9740, last reward: -6.3449, gradient norm: 111.4: 65%|██████▍ | 20/31 [00:02<00:01, 7.40it/s]
+reward: -5.9740, last reward: -6.3449, gradient norm: 111.4: 68%|██████▊ | 21/31 [00:02<00:01, 7.39it/s]
+reward: -6.3103, last reward: -6.8656, gradient norm: 13.19: 68%|██████▊ | 21/31 [00:03<00:01, 7.39it/s]
+reward: -6.3103, last reward: -6.8656, gradient norm: 13.19: 71%|███████ | 22/31 [00:03<00:01, 7.40it/s]
+reward: -6.2713, last reward: -6.0790, gradient norm: 4.623: 71%|███████ | 22/31 [00:03<00:01, 7.40it/s]
+reward: -6.2713, last reward: -6.0790, gradient norm: 4.623: 74%|███████▍ | 23/31 [00:03<00:01, 7.39it/s]
+reward: -6.5882, last reward: -6.1490, gradient norm: 13.44: 74%|███████▍ | 23/31 [00:03<00:01, 7.39it/s]
+reward: -6.5882, last reward: -6.1490, gradient norm: 13.44: 77%|███████▋ | 24/31 [00:03<00:00, 7.40it/s]
+reward: -5.9406, last reward: -4.1672, gradient norm: 1.333: 77%|███████▋ | 24/31 [00:03<00:00, 7.40it/s]
+reward: -5.9406, last reward: -4.1672, gradient norm: 1.333: 81%|████████ | 25/31 [00:03<00:00, 7.41it/s]
+reward: -5.6212, last reward: -4.9204, gradient norm: 24.58: 81%|████████ | 25/31 [00:03<00:00, 7.41it/s]
+reward: -5.6212, last reward: -4.9204, gradient norm: 24.58: 84%|████████▍ | 26/31 [00:03<00:00, 7.41it/s]
+reward: -5.8599, last reward: -4.7364, gradient norm: 2.856: 84%|████████▍ | 26/31 [00:03<00:00, 7.41it/s]
+reward: -5.8599, last reward: -4.7364, gradient norm: 2.856: 87%|████████▋ | 27/31 [00:03<00:00, 7.40it/s]
+reward: -5.7454, last reward: -7.0311, gradient norm: 9.236: 87%|████████▋ | 27/31 [00:03<00:00, 7.40it/s]
+reward: -5.7454, last reward: -7.0311, gradient norm: 9.236: 90%|█████████ | 28/31 [00:03<00:00, 7.41it/s]
+reward: -5.4632, last reward: -4.7113, gradient norm: 2.111: 90%|█████████ | 28/31 [00:04<00:00, 7.41it/s]
+reward: -5.4632, last reward: -4.7113, gradient norm: 2.111: 94%|█████████▎| 29/31 [00:04<00:00, 7.40it/s]
+reward: -5.8870, last reward: -5.4080, gradient norm: 3.194: 94%|█████████▎| 29/31 [00:04<00:00, 7.40it/s]
+reward: -5.8870, last reward: -5.4080, gradient norm: 3.194: 97%|█████████▋| 30/31 [00:04<00:00, 7.41it/s]
+reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 97%|█████████▋| 30/31 [00:04<00:00, 7.41it/s]
+reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 100%|██████████| 31/31 [00:04<00:00, 7.39it/s]
+reward: -5.7586, last reward: -4.8054, gradient norm: 2.73: 100%|██████████| 31/31 [00:04<00:00, 7.12it/s]
 ```
 
 ## Conclusion
@@ -353247,7 +353246,7 @@ We saw how these methods and classes interact with the
 to write custom transformations;
 - How to train a policy on a fully differentiable simulator.
 
-**Total running time of the script:** (0 minutes 9.339 seconds)
+**Total running time of the script:** (0 minutes 4.560 seconds)
 
 [`Download Jupyter notebook: pendulum.ipynb`](../_downloads/36eee5b78ddb0e674d19a3401b49da68/pendulum.ipynb)
 
@@ -353465,10 +353464,10 @@ data after sampling: TensorDict(batch_size=[32], device=cpu, fields={
  r3m_vec: f32[2048],
  terminated: bool[1],
  truncated: bool[1]})
-Directory '/tmp/tmpf5ooc96k' deleted successfully.
+Directory '/tmp/tmpn9yhmtp3' deleted successfully.
 ```
 
-**Total running time of the script:** (0 minutes 13.303 seconds)
+**Total running time of the script:** (0 minutes 11.396 seconds)
 
 [`Download Jupyter notebook: pretrained_models.ipynb`](../_downloads/3ba23a9a93590a43a3046afd5406df88/pretrained_models.ipynb)
 
@@ -353713,8 +353712,8 @@ with tempfile.TemporaryDirectory() as tempdir:
 
 ```
 The buffer has 3 elements
-the 'a' tensor is stored in /tmp/tmp81jnq8bx/a.memmap
-the ('b', 'c') tensor is stored in /tmp/tmp81jnq8bx/b/c.memmap
+the 'a' tensor is stored in /tmp/tmprkyn8y7_/a.memmap
+the ('b', 'c') tensor is stored in /tmp/tmprkyn8y7_/b/c.memmap
 samples: a= tensor([[ 0, 1, 2, 3],
  [ 8, 9, 10, 11],
  [ 0, 1, 2, 3],
@@ -354681,7 +354680,7 @@ trajectory queries, consuming samples, statistics, and generation-aware
 updates.
 - Check how to checkpoint ReplayBuffers in [the doc](../reference/data_storage.html#checkpoint-rb).
 
-**Total running time of the script:** (0 minutes 0.886 seconds)
+**Total running time of the script:** (0 minutes 0.857 seconds)
 
 [`Download Jupyter notebook: rb_tutorial.ipynb`](../_downloads/c64b1e484ba3e0219549719cc3c37479/rb_tutorial.ipynb)
 
@@ -354845,7 +354844,7 @@ TensorDictSequential(
  in_keys=['features'],
  out_keys=['logits'])
  (2): TensorDictModule(
- module=<function make_policy.<locals>.<lambda> at 0x7fea7816bba0>,
+ module=<function make_policy.<locals>.<lambda> at 0x7f623ffdf060>,
  in_keys=['logits'],
  out_keys=['action'])
  ),
@@ -355174,7 +355173,7 @@ print("Training loss trajectory:", [round(v, 4) for v in losses])
 ```
 
 ```
-Training loss trajectory: [0.4146, 0.407, 0.4065, 0.406]
+Training loss trajectory: [0.4138, 0.4101, 0.4054, 0.4062]
 ```
 
 ## Conclusion
@@ -355214,7 +355213,7 @@ recurrent state.
 `TensorDictPrimer`, `recurrent mode`, `set_keys`, and other
 shorthand that appears throughout the recurrent code paths.
 
-**Total running time of the script:** (0 minutes 0.287 seconds)
+**Total running time of the script:** (0 minutes 0.183 seconds)
 
 [`Download Jupyter notebook: recurrent_sequence_training.ipynb`](../_downloads/70bdaea647addd62eb8379f8c256e50b/recurrent_sequence_training.ipynb)
 
@@ -355348,7 +355347,7 @@ separate from policy observations. For API details, see
 [Rendering applications](../reference/render.html#ref-render) and the recorder utilities in
 [Recorders](../reference/envs_recorders.html#environment-recorders).
 
-**Total running time of the script:** (0 minutes 0.014 seconds)
+**Total running time of the script:** (0 minutes 0.015 seconds)
 
 [`Download Jupyter notebook: rlrender.ipynb`](../_downloads/07d25a201ce2a0f8643fe70b47f617ec/rlrender.ipynb)
 
@@ -355362,42 +355361,42 @@ separate from policy observations. For API details, see
 
 # Computation times
 
-**07:10.574** total execution time for 32 files **from tutorials**:
+**06:44.179** total execution time for 32 files **from tutorials**:
 
 | Example | Time | Mem (MB) |
 | --- | --- | --- |
-| [TorchRL trainer: A DQN example](coding_dqn.html#sphx-glr-tutorials-coding-dqn-py) (`coding_dqn.py`) | 01:16.940 | 0.0 |
-| [MuJoCo scripted manipulation with human-readable robot actions](mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`mujoco_cube_bowl_macros.py`) | 00:59.466 | 0.0 |
-| [Reinforcement Learning (PPO) with TorchRL Tutorial](coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`coding_ppo.py`) | 00:33.625 | 0.0 |
-| [LLM Wrappers in TorchRL](llm_wrappers.html#sphx-glr-tutorials-llm-wrappers-py) (`llm_wrappers.py`) | 00:30.649 | 0.0 |
-| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:28.660 | 0.0 |
-| [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`multiagent_ppo.py`) | 00:28.587 | 0.0 |
-| [TorchRL envs](torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`torchrl_envs.py`) | 00:27.654 | 0.0 |
-| [Exporting TorchRL modules](export.html#sphx-glr-tutorials-export-py) (`export.py`) | 00:26.740 | 0.0 |
-| [TorchRL objectives: Coding a DDPG loss](coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`coding_ddpg.py`) | 00:26.087 | 0.0 |
-| [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`multiagent_competitive_ddpg.py`) | 00:25.146 | 0.0 |
-| [Using pretrained models](pretrained_models.html#sphx-glr-tutorials-pretrained-models-py) (`pretrained_models.py`) | 00:13.303 | 0.0 |
-| [Pendulum: Writing your environment and transforms with TorchRL](pendulum.html#sphx-glr-tutorials-pendulum-py) (`pendulum.py`) | 00:09.339 | 0.0 |
-| [Recurrent DQN: Training recurrent policies](dqn_with_rnn.html#sphx-glr-tutorials-dqn-with-rnn-py) (`dqn_with_rnn.py`) | 00:09.274 | 0.0 |
-| [Introduction to TorchRL](torchrl_demo.html#sphx-glr-tutorials-torchrl-demo-py) (`torchrl_demo.py`) | 00:08.019 | 0.0 |
-| [MicroDuck: tasks as data, rewards as a registry, one policy for all of them](microduck.html#sphx-glr-tutorials-microduck-py) (`microduck.py`) | 00:06.880 | 0.0 |
-| [Using the Evaluator](evaluator.html#sphx-glr-tutorials-evaluator-py) (`evaluator.py`) | 00:06.617 | 0.0 |
-| [Task-specific policy in multi-task environments](multi_task.html#sphx-glr-tutorials-multi-task-py) (`multi_task.py`) | 00:04.927 | 0.0 |
-| [Get started with your own first training loop](getting-started-5.html#sphx-glr-tutorials-getting-started-5-py) (`getting-started-5.py`) | 00:04.901 | 0.0 |
-| [Deploying low-level policies for high-level reinforcement learning](low_level_controller.html#sphx-glr-tutorials-low-level-controller-py) (`low_level_controller.py`) | 00:01.287 | 0.0 |
-| [Using Replay Buffers](rb_tutorial.html#sphx-glr-tutorials-rb-tutorial-py) (`rb_tutorial.py`) | 00:00.886 | 0.0 |
-| [Vision-Language-Action (VLA) policies with TorchRL](vla.html#sphx-glr-tutorials-vla-py) (`vla.py`) | 00:00.401 | 0.0 |
-| [Collectors Deep Dive: Trajectory Assembly](collector_trajectory_assembly.html#sphx-glr-tutorials-collector-trajectory-assembly-py) (`collector_trajectory_assembly.py`) | 00:00.339 | 0.0 |
-| [Recurrent training on sequence batches](recurrent_sequence_training.html#sphx-glr-tutorials-recurrent-sequence-training-py) (`recurrent_sequence_training.py`) | 00:00.287 | 0.0 |
-| [Memory-Efficient RL Training](memory_efficient_rl.html#sphx-glr-tutorials-memory-efficient-rl-py) (`memory_efficient_rl.py`) | 00:00.232 | 0.0 |
-| [Get started with data collection and storage](getting-started-3.html#sphx-glr-tutorials-getting-started-3-py) (`getting-started-3.py`) | 00:00.077 | 0.0 |
+| [TorchRL trainer: A DQN example](coding_dqn.html#sphx-glr-tutorials-coding-dqn-py) (`coding_dqn.py`) | 01:14.488 | 0.0 |
+| [MuJoCo scripted manipulation with human-readable robot actions](mujoco_cube_bowl_macros.html#sphx-glr-tutorials-mujoco-cube-bowl-macros-py) (`mujoco_cube_bowl_macros.py`) | 00:58.290 | 0.0 |
+| [Multi-Agent Reinforcement Learning (PPO) with TorchRL Tutorial](multiagent_ppo.html#sphx-glr-tutorials-multiagent-ppo-py) (`multiagent_ppo.py`) | 00:30.068 | 0.0 |
+| [TorchRL envs](torchrl_envs.html#sphx-glr-tutorials-torchrl-envs-py) (`torchrl_envs.py`) | 00:29.394 | 0.0 |
+| [Exporting Rollout data to LeRobot](lerobot_export.html#sphx-glr-tutorials-lerobot-export-py) (`lerobot_export.py`) | 00:28.628 | 0.0 |
+| [Competitive Multi-Agent Reinforcement Learning (DDPG) with TorchRL Tutorial](multiagent_competitive_ddpg.html#sphx-glr-tutorials-multiagent-competitive-ddpg-py) (`multiagent_competitive_ddpg.py`) | 00:26.546 | 0.0 |
+| [TorchRL objectives: Coding a DDPG loss](coding_ddpg.html#sphx-glr-tutorials-coding-ddpg-py) (`coding_ddpg.py`) | 00:26.403 | 0.0 |
+| [Exporting TorchRL modules](export.html#sphx-glr-tutorials-export-py) (`export.py`) | 00:25.684 | 0.0 |
+| [LLM Wrappers in TorchRL](llm_wrappers.html#sphx-glr-tutorials-llm-wrappers-py) (`llm_wrappers.py`) | 00:25.412 | 0.0 |
+| [Reinforcement Learning (PPO) with TorchRL Tutorial](coding_ppo.html#sphx-glr-tutorials-coding-ppo-py) (`coding_ppo.py`) | 00:23.605 | 0.0 |
+| [Using pretrained models](pretrained_models.html#sphx-glr-tutorials-pretrained-models-py) (`pretrained_models.py`) | 00:11.396 | 0.0 |
+| [MicroDuck: tasks as data, rewards as a registry, one policy for all of them](microduck.html#sphx-glr-tutorials-microduck-py) (`microduck.py`) | 00:06.701 | 0.0 |
+| [Introduction to TorchRL](torchrl_demo.html#sphx-glr-tutorials-torchrl-demo-py) (`torchrl_demo.py`) | 00:06.686 | 0.0 |
+| [Using the Evaluator](evaluator.html#sphx-glr-tutorials-evaluator-py) (`evaluator.py`) | 00:06.637 | 0.0 |
+| [Recurrent DQN: Training recurrent policies](dqn_with_rnn.html#sphx-glr-tutorials-dqn-with-rnn-py) (`dqn_with_rnn.py`) | 00:06.243 | 0.0 |
+| [Get started with your own first training loop](getting-started-5.html#sphx-glr-tutorials-getting-started-5-py) (`getting-started-5.py`) | 00:05.079 | 0.0 |
+| [Task-specific policy in multi-task environments](multi_task.html#sphx-glr-tutorials-multi-task-py) (`multi_task.py`) | 00:04.615 | 0.0 |
+| [Pendulum: Writing your environment and transforms with TorchRL](pendulum.html#sphx-glr-tutorials-pendulum-py) (`pendulum.py`) | 00:04.560 | 0.0 |
+| [Deploying low-level policies for high-level reinforcement learning](low_level_controller.html#sphx-glr-tutorials-low-level-controller-py) (`low_level_controller.py`) | 00:01.296 | 0.0 |
+| [Using Replay Buffers](rb_tutorial.html#sphx-glr-tutorials-rb-tutorial-py) (`rb_tutorial.py`) | 00:00.857 | 0.0 |
+| [Vision-Language-Action (VLA) policies with TorchRL](vla.html#sphx-glr-tutorials-vla-py) (`vla.py`) | 00:00.514 | 0.0 |
+| [Collectors Deep Dive: Trajectory Assembly](collector_trajectory_assembly.html#sphx-glr-tutorials-collector-trajectory-assembly-py) (`collector_trajectory_assembly.py`) | 00:00.334 | 0.0 |
+| [Memory-Efficient RL Training](memory_efficient_rl.html#sphx-glr-tutorials-memory-efficient-rl-py) (`memory_efficient_rl.py`) | 00:00.235 | 0.0 |
+| [Recurrent training on sequence batches](recurrent_sequence_training.html#sphx-glr-tutorials-recurrent-sequence-training-py) (`recurrent_sequence_training.py`) | 00:00.183 | 0.0 |
+| [Get started with data collection and storage](getting-started-3.html#sphx-glr-tutorials-getting-started-3-py) (`getting-started-3.py`) | 00:00.075 | 0.0 |
 | [Get started with logging](getting-started-4.html#sphx-glr-tutorials-getting-started-4-py) (`getting-started-4.py`) | 00:00.070 | 0.0 |
-| [Get started with TorchRL's modules](getting-started-1.html#sphx-glr-tutorials-getting-started-1-py) (`getting-started-1.py`) | 00:00.056 | 0.0 |
+| [Get started with TorchRL's modules](getting-started-1.html#sphx-glr-tutorials-getting-started-1-py) (`getting-started-1.py`) | 00:00.054 | 0.0 |
 | [Getting started with model optimization](getting-started-2.html#sphx-glr-tutorials-getting-started-2-py) (`getting-started-2.py`) | 00:00.050 | 0.0 |
 | [Unified checkpointing in TorchRL](checkpointing.html#sphx-glr-tutorials-checkpointing-py) (`checkpointing.py`) | 00:00.024 | 0.0 |
 | [Get started with Environments, TED and transforms](getting-started-0.html#sphx-glr-tutorials-getting-started-0-py) (`getting-started-0.py`) | 00:00.022 | 0.0 |
 | [TRL Interoperability: Using TorchRL Buffers and HF Reward Models Together](trl_interop.html#sphx-glr-tutorials-trl-interop-py) (`trl_interop.py`) | 00:00.016 | 0.0 |
-| [Render policy rollouts with rlrender](rlrender.html#sphx-glr-tutorials-rlrender-py) (`rlrender.py`) | 00:00.014 | 0.0 |
+| [Render policy rollouts with rlrender](rlrender.html#sphx-glr-tutorials-rlrender-py) (`rlrender.py`) | 00:00.015 | 0.0 |
 
 ---
 
@@ -355456,7 +355455,7 @@ print(
 ```
 
 ```
-Collected 113 steps, total reward: 113
+Collected 112 steps, total reward: 112
 ```
 
 That's it! We wrapped a Gym environment, created a Q-value actor with an
@@ -355824,11 +355823,11 @@ collector.shutdown()
 ```
 
 ```
-Collected batch: torch.Size([200]), reward: -6.97
-Collected batch: torch.Size([200]), reward: -5.60
-Collected batch: torch.Size([200]), reward: -6.73
-Collected batch: torch.Size([200]), reward: -5.99
-Collected batch: torch.Size([200]), reward: -6.92
+Collected batch: torch.Size([200]), reward: -6.93
+Collected batch: torch.Size([200]), reward: -6.80
+Collected batch: torch.Size([200]), reward: -5.74
+Collected batch: torch.Size([200]), reward: -5.61
+Collected batch: torch.Size([200]), reward: -6.87
 ```
 
 For asynchronous collection (useful when training takes longer than
@@ -355879,7 +355878,7 @@ print("Prioritized sample indices:", info["index"][:5], "...") # First 5 indices
 ```
 
 ```
-Prioritized sample indices: tensor([69, 65, 21, 95, 37]) ...
+Prioritized sample indices: tensor([73, 48, 35, 35, 3]) ...
 ```
 
 ## Loss Functions
@@ -356001,9 +356000,9 @@ env.close()
 ```
 
 ```
-Step 0: loss=1.059
-Step 5: loss=0.698
-Step 10: loss=0.394
+Step 0: loss=1.028
+Step 5: loss=0.632
+Step 10: loss=0.426
 Step 15: loss=0.288
 ```
 
@@ -356044,7 +356043,7 @@ folder contains production-ready implementations of:
 - [GitHub](https://github.com/pytorch/rl)
 - [Contributing Guide](https://github.com/pytorch/rl/blob/main/CONTRIBUTING.md)
 
-**Total running time of the script:** (0 minutes 8.019 seconds)
+**Total running time of the script:** (0 minutes 6.686 seconds)
 
 [`Download Jupyter notebook: torchrl_demo.ipynb`](../_downloads/36fe09d5d4546649ee1a029c7144936e/torchrl_demo.ipynb)
 
@@ -356186,7 +356185,7 @@ print("random action: \n", env.action_spec.rand())
 
 ```
 random action:
- tensor([0.7790])
+ tensor([0.5099])
 ```
 
 Out of these specs, the `done_spec` deserves a special attention. In TorchRL,
@@ -356449,7 +356448,7 @@ plt.imshow(data.get("pixels").numpy())
 ![torchrl envs](../_images/sphx_glr_torchrl_envs_001.png)
 
 ```
-<matplotlib.image.AxesImage object at 0x7fea41073390>
+<matplotlib.image.AxesImage object at 0x7f61c9e24d90>
 ```
 
 Let's have a look at what the tensordict contains:
@@ -356967,7 +356966,7 @@ env.foo
 ```
 
 ```
-'bar_e6b579ba-0095-11f2-bd70-c673b5e1f8ad'
+'bar_58b5f4f4-0096-11f2-9551-02a2c226e5cf'
 ```
 
 ```
@@ -356995,7 +356994,7 @@ foo_list # needs to be instantiated, for instance using list
 ```
 
 ```
-<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7fea33a0bdd0>
+<torchrl.envs.batched_envs._dispatch_caller_parallel object at 0x7f61c9c00810>
 ```
 
 ```
@@ -357003,7 +357002,7 @@ list(foo_list)
 ```
 
 ```
-['bar_e86c96ee-0095-11f2-85ed-c673b5e1f8ad', 'bar_e86c95fe-0095-11f2-a807-c673b5e1f8ad', 'bar_e86e5c22-0095-11f2-b73c-c673b5e1f8ad']
+['bar_5a700d2a-0096-11f2-a7f8-02a2c226e5cf', 'bar_5ae75f38-0096-11f2-88fd-02a2c226e5cf', 'bar_5ae3a776-0096-11f2-91f0-02a2c226e5cf']
 ```
 
 Similarly, methods can also be accessed:
@@ -357145,8 +357144,8 @@ print("std: :", data.get("observation").std(0)) # Approx 1
 ```
 
 ```
-mean: : tensor([ 0.6710, -0.1978, -0.1224])
-std: : tensor([1.4057, 1.4333, 1.2903])
+mean: : tensor([-0.5761, -0.0014, 0.2560])
+std: : tensor([1.2561, 1.4373, 1.3327])
 ```
 
 In **parallel envs** things are slightly more complicated, as we need to
@@ -357198,8 +357197,8 @@ data: TensorDict(batch_size=[3,5], fields={
  observation: f32[4],
  terminated: bool[1],
  truncated: bool[1]})
-mean: : tensor([ 0.0090, -0.0698, 0.2739])
-std: : tensor([1.1934, 1.1836, 1.1132])
+mean: : tensor([-0.0801, 0.1820, -0.0030])
+std: : tensor([1.0694, 1.1540, 1.1210])
 ```
 
 The count is slightly higher than the number of steps (since we
@@ -357222,7 +357221,7 @@ del env
 update counts: tensor([18.])
 ```
 
-**Total running time of the script:** (0 minutes 27.654 seconds)
+**Total running time of the script:** (0 minutes 29.394 seconds)
 
 [`Download Jupyter notebook: torchrl_envs.ipynb`](../_downloads/3cb02b3346194d0f8cfea19dd5243c89/torchrl_envs.ipynb)
 
@@ -357859,7 +357858,7 @@ torch.manual_seed(0)
 ```
 
 ```
-<torch._C.Generator object at 0x7fead72ea570>
+<torch._C.Generator object at 0x7f628b7e2630>
 ```
 
 ## The canonical VLA schema
@@ -358245,7 +358244,7 @@ swap [`TinyVLA`](../reference/generated/torchrl.modules.vla.TinyVLA.html#torchrl
 - SimpleVLA-RL (GRPO fine-tuning): [https://arxiv.org/abs/2509.09674](https://arxiv.org/abs/2509.09674)
 - The [VLA reference documentation](../reference/vla.html#ref-vla).
 
-**Total running time of the script:** (0 minutes 0.401 seconds)
+**Total running time of the script:** (0 minutes 0.514 seconds)
 
 [`Download Jupyter notebook: vla.ipynb`](../_downloads/4f2ab836eee1cdeaf65dd37f30e821be/vla.ipynb)
 

@@ -839,7 +839,7 @@ Here's an example of how you can use AOTInductor to export your policy, inspired
 
  .. code-block:: none
 
-    pkg_path /tmp/tmpvqol_g_k/model.pt2
+    pkg_path /tmp/tmpmnstkpjt/model.pt2
     tensor(1)
 
 
@@ -1000,8 +1000,8 @@ Exporting to ONNX is quite similar the Export/AOTI above:
     [torch.onnx] Translate the graph into ONNX... [OK]
     [torch.onnx] Optimize the ONNX graph...
     [torch.onnx] Optimize the ONNX graph... [OK]
-    ONNX rollout took 5057.5828 msec (total =  5.0576 sec since last reset).
-    TorchRL version took 2064.4132 msec (total =  2.0644 sec since last reset).
+    ONNX rollout took 3951.5111 msec (total =  3.9515 sec since last reset).
+    TorchRL version took 2212.4341 msec (total =  2.2124 sec since last reset).
 
 
 
@@ -1038,7 +1038,7 @@ Further reading and learning steps:
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 26.740 seconds)
+   **Total running time of the script:** (0 minutes 25.684 seconds)
 
 
 .. _sphx_glr_download_tutorials_export.py:

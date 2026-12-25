@@ -50,8 +50,13 @@ clipping threshold(s) for the clipped surrogate.
 When set, tokens with 0.5 * (log(pi_theta/pi_ref))^2 > kl_mask_threshold are masked out from the loss.
 This stabilizes updates by skipping tokens that drifted too far from the reference distribution
 (see table and description; enables per-token trust region).
-- **aggregation** (*str**,**optional*) - loss aggregation strategy for the policy objective.
+- **aggregation** (*str**,**optional*) -
+
+loss aggregation strategy for the policy objective.
 - "token_mean": global masked token mean (weights long sequences more). Default.
+
+> With `reduction="sum"`, returns the masked token sum instead.
+
 - "prompt_mean": per-sample masked mean over tokens, then mean across samples (equal sample weight).
 - "none": return per-token loss (mask applied, no aggregation). Useful for downstream custom reductions.
 - **entropy_bonus** (*bool**,**optional*) - if `True`, an entropy bonus will be added to the
