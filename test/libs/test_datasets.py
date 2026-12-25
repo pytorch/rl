@@ -2076,7 +2076,23 @@ class TestAtariDQN:
 
 @pytest.fixture(scope="class")
 def openx_cache_root(tmp_path_factory):
-    return tmp_path_factory.mktemp("openx")
+    datasets = pytest.importorskip("datasets")
+    source = datasets.load_dataset(
+        "jxu124/OpenX-Embodiment", "cmu_stretch", split="train", trust_remote_code=True
+    )
+
+    # Reuse the local Arrow data, but give each stream its own iterator and shuffle.
+    def load_openx(path, name, *, streaming, split, **kwargs):
+        assert (path, name, split) == (
+            "jxu124/OpenX-Embodiment",
+            "cmu_stretch",
+            "train",
+        )
+        return source.to_iterable_dataset() if streaming else source
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(datasets, "load_dataset", load_openx)
+        yield tmp_path_factory.mktemp("openx")
 
 
 @pytest.mark.parametrize(
@@ -2281,6 +2297,36 @@ class TestOpenX:
         assert "state" in sample.keys()
         assert ("next", "state") in sample.keys(True)
         assert sample["pixels"].shape == torch.Size([32, 3, 64, 64])
+
+
+@pytest.mark.slow
+class TestOpenXRemote:
+    def test_streaming_slice(self, monkeypatch):
+        """Exercise the Hub loader outside the shared local dataset fixture."""
+        datasets = pytest.importorskip("datasets")
+        # Allow the same OpenX loading script as the fixture on a cold cache.
+        monkeypatch.setattr(datasets.config, "HF_DATASETS_TRUST_REMOTE_CODE", True)
+        replay = OpenXExperienceReplay(
+            "cmu_stretch",
+            streaming=True,
+            download=False,
+            shuffle=False,
+            batch_size=4,
+            slice_len=4,
+        )
+        assert isinstance(replay.storage.dataset, datasets.IterableDataset)
+        sample = replay.sample()
+        assert sample["is_init"].tolist() == [True, False, False, False]
+        assert sample["next", "done"].squeeze(-1).tolist() == [
+            False,
+            False,
+            False,
+            True,
+        ]
+        torch.testing.assert_close(
+            sample["next", "observation", "state"][:-1],
+            sample["observation", "state"][1:],
+        )
 
 
 def _openx_episode(values):
