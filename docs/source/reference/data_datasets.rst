@@ -71,6 +71,7 @@ are called as ``factory(dataset_id, **kwargs)``.
     datasets.ReplayDatasetAdapter
     datasets.HuggingFaceDatasetAdapter
     datasets.LeRobotDatasetAdapter
+    datasets.RobomimicDatasetAdapter
     datasets.AtariDQNExperienceReplay
     datasets.D4RLExperienceReplay
     datasets.GenDGRLExperienceReplay
