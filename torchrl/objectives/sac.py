@@ -1450,6 +1450,8 @@ class DiscreteSACLoss(LossModule):
                     next_dist = self.actor_network.get_dist(next_tensordict_select)
                 next_log_prob = next_dist.logits
                 next_prob = next_log_prob.exp()
+                # Masked actions have p=0 and log(p)=-inf, and 0 * -inf is nan
+                next_log_prob = next_log_prob.masked_fill(next_prob == 0, 0.0)
 
                 # get q-values for all actions
                 next_tensordict_expand = self._vmap_qnetworkN0(
@@ -1477,7 +1479,8 @@ class DiscreteSACLoss(LossModule):
                 ):
                     next_dist = self.actor_network.get_dist(next_tensordict)
                 next_prob = next_dist.probs
-                next_log_prob = torch.log(torch.where(next_prob == 0, 1e-8, next_prob))
+                # log(1) = 0, whereas a small constant like 1e-8 rounds to 0 in float16
+                next_log_prob = torch.log(torch.where(next_prob == 0, 1.0, next_prob))
 
                 # get q-values for all actions
                 next_tensordict_expand = self._vmap_qnetworkN0(
@@ -1540,7 +1543,9 @@ class DiscreteSACLoss(LossModule):
         ):
             dist = self.actor_network.get_dist(tensordict.clone(False))
         prob = dist.probs
-        log_prob = dist.logits
+        # Masked actions have p=0 and log(p)=-inf, and 0 * -inf is nan. Fill before
+        # the product rather than after it, or the gradients are still nan.
+        log_prob = dist.logits.masked_fill(prob == 0, 0.0)
 
         td_q = tensordict.select(*self.qvalue_network.in_keys, strict=False)
 
