@@ -428,17 +428,26 @@ class TD3BCLoss(LossModule):
             .squeeze(-1)
         )
 
+        qvalue = state_action_value_actor[0]
+        # Per-step terms, so that masks and priority weights apply to both.
         bc_loss = torch.nn.functional.mse_loss(
             tensordict_actor_grad.get(self.tensor_keys.action),
             tensordict.get(self.tensor_keys.action),
+            reduction="none",
         )
-        lmbd = self.alpha / state_action_value_actor[0].abs().mean().detach()
+        bc_loss = bc_loss.flatten(qvalue.ndim).mean(-1)
+        scale = self._reduce_loss(
+            qvalue.detach().abs(), tensordict, reduction="mean", weights=weights
+        )
+        lmbd = self.alpha / scale.clamp_min(torch.finfo(scale.dtype).eps)
 
-        loss_actor = -lmbd * state_action_value_actor[0] + bc_loss
+        loss_actor = -lmbd * qvalue + bc_loss
 
         metadata = {
-            "state_action_value_actor": state_action_value_actor[0].detach(),
-            "bc_loss": bc_loss.detach(),
+            "state_action_value_actor": qvalue.detach(),
+            "bc_loss": self._reduce_loss(
+                bc_loss.detach(), tensordict, reduction="mean", weights=weights
+            ),
             "lmbd": lmbd,
         }
         loss_actor = self._reduce_loss(
