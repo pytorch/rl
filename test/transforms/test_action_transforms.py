@@ -525,6 +525,112 @@ class TestActionDiscretizer(TransformBase):
         expected = low + (td["action_disc"] + offset) * (high - low) / num_intervals
         torch.testing.assert_close(td["action"], expected)
 
+    @pytest.mark.parametrize("batch_size", [torch.Size([]), torch.Size([2, 3])])
+    @pytest.mark.parametrize("separate_out_key", [False, True])
+    def test_chained_discretizers_linear_spec_traversal(
+        self, batch_size, separate_out_key
+    ):
+        # Chaining N ActionDiscretizers must traverse specs in O(N) calls, not O(2^N).
+        n_keys = 12
+        action_keys = [
+            f"a{i}" if i < n_keys // 2 else ("group", f"a{i}") for i in range(n_keys)
+        ]
+        out_keys = [
+            (
+                (f"a{i}_disc" if i < n_keys // 2 else ("group", f"a{i}_disc"))
+                if separate_out_key
+                else key
+            )
+            for i, key in enumerate(action_keys)
+        ]
+
+        class _MultiActionEnv(EnvBase):
+            def __init__(self):
+                super().__init__(batch_size=batch_size)
+                action_spec = Composite(shape=batch_size)
+                for i, key in enumerate(action_keys):
+                    action_spec[key] = Bounded(
+                        low=-float(i + 1),
+                        high=float(i + 1),
+                        shape=(*batch_size, 2),
+                    )
+                self.full_action_spec = action_spec
+                self.full_observation_spec = Composite(
+                    observation=Unbounded(shape=(*batch_size, 1)), shape=batch_size
+                )
+                self.full_reward_spec = Composite(
+                    reward=Unbounded(shape=(*batch_size, 1)), shape=batch_size
+                )
+                self.full_done_spec = Composite(
+                    done=Bounded(0, 1, shape=(*batch_size, 1), dtype=torch.bool),
+                    terminated=Bounded(0, 1, shape=(*batch_size, 1), dtype=torch.bool),
+                    shape=batch_size,
+                )
+
+            def _reset(self, tensordict):
+                return self.full_observation_spec.zero()
+
+            def _step(self, tensordict):
+                self.last_actions = {
+                    key: tensordict[key].clone() for key in action_keys
+                }
+                out = self.full_observation_spec.zero()
+                out.update(self.full_reward_spec.zero())
+                out.update(self.full_done_spec.zero())
+                return out
+
+            def _set_seed(self, seed):
+                pass
+
+        call_count = 0
+
+        class _CountingActionDiscretizer(ActionDiscretizer):
+            def transform_input_spec(self, input_spec):
+                nonlocal call_count
+                call_count += 1
+                return super().transform_input_spec(input_spec)
+
+        num_intervals = 4
+        base_env = _MultiActionEnv()
+        env = TransformedEnv(
+            base_env,
+            Compose(
+                *[
+                    _CountingActionDiscretizer(
+                        num_intervals=num_intervals,
+                        action_key=in_key,
+                        out_action_key=out_key,
+                        sampling=ActionDiscretizer.SamplingStrategy.MEDIAN,
+                    )
+                    for in_key, out_key in zip(action_keys, out_keys)
+                ]
+            ),
+        )
+
+        action_spec = env.full_action_spec
+        assert call_count == n_keys
+        for in_key, out_key in zip(action_keys, out_keys):
+            assert action_spec[out_key].shape == (*batch_size, 2)
+            if separate_out_key:
+                assert in_key not in action_spec.keys(True, True)
+                assert in_key in env.full_state_spec.keys(True, True)
+
+        if not separate_out_key:
+            check_env_specs(env)
+
+        td = env.reset()
+        for i, out_key in enumerate(out_keys):
+            idx = torch.tensor([i % num_intervals, (i + 1) % num_intervals]).expand(
+                (*batch_size, 2)
+            )
+            td[out_key] = idx
+        env.step(td)
+        for i, (in_key, out_key) in enumerate(zip(action_keys, out_keys)):
+            low = -float(i + 1)
+            high = float(i + 1)
+            expected = low + (td[out_key] + 0.5) * (high - low) / num_intervals
+            torch.testing.assert_close(base_env.last_actions[in_key], expected)
+
     def test_transform_model(self):
         pytest.skip("Tested elsewhere")
 
