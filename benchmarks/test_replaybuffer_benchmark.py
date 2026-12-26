@@ -852,6 +852,23 @@ def test_rb_sample(benchmark, rb, storage, sampler, size):
     benchmark(sample, rb)
 
 
+def test_prioritized_slice_sampler_mixed_lengths(benchmark):
+    # many short trajectories next to a few very long ones
+    lengths = torch.tensor([50] * 1_000 + [10_000] * 5)
+    size = int(lengths.sum())
+    rb = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(size),
+        sampler=PrioritizedSliceSampler(
+            max_capacity=size, alpha=0.7, beta=0.5, slice_len=64, traj_key="traj"
+        ),
+        batch_size=1024,
+    )
+    traj = torch.repeat_interleave(torch.arange(lengths.numel()), lengths)
+    rb.extend(TensorDict({"traj": traj}, [size]))
+    torch.manual_seed(0)
+    benchmark(sample, rb)
+
+
 @pytest.mark.parametrize("storage", [LazyTensorStorage, LazyMemmapStorage])
 @pytest.mark.parametrize("size", [10_000, 100_000])
 def test_rb_checkpoint_dump(benchmark, tmp_path, storage, size):
