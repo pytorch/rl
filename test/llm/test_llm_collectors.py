@@ -91,6 +91,8 @@ class TestLLMCollector:
 
     @pytest.mark.slow
     @pytest.mark.skip_if_nightly
+    # The shared engine can wait through a five-minute Hub rate-limit window.
+    @pytest.mark.timeout(660)
     @pytest.mark.parametrize("rb,queue", [[True, False], [False, True], [False, False]])
     @pytest.mark.parametrize("total_steps", [1, 10, 20])
     def test_llm_collector_with_vllm(self, rb, queue, total_steps, vllm_instance):
@@ -182,6 +184,8 @@ class TestLLMCollector:
 
     @pytest.mark.slow
     @pytest.mark.skip_if_nightly
+    # The shared engine can wait through a five-minute Hub rate-limit window.
+    @pytest.mark.timeout(660)
     def test_llm_collector_start(self, vllm_instance):
         total_steps = 20
         policy = vLLMWrapper(
