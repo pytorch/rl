@@ -1089,6 +1089,28 @@ def test_rb_extend_sample(
     )
 
 
+@pytest.mark.parametrize("compiled", [True, False], ids=["compiled", "eager"])
+def test_storage_set_and_rand_compiled(benchmark, compiled):
+    storage = LazyTensorStorage(10_000, compilable=compiled)
+    data = torch.randn(64, 4)
+    cursor = torch.arange(64)
+    storage.set(cursor, data)
+
+    def step(c, d):
+        storage.set(c, d)
+        return storage._rand_given_ndim(64)
+
+    fn = torch.compile(step, fullgraph=True) if compiled else step
+    if compiled:
+        torch._dynamo.reset_code_caches()
+
+    def run():
+        for i in range(1, 20):
+            fn(cursor + i * 64, data)
+
+    benchmark(run)
+
+
 class TestWindowingTransformsBenchmark:
     """Offline (sample-path) sliding-window transforms: CatFrames.unfolding
     and the ActionChunkTransform recipe built on top of it."""
