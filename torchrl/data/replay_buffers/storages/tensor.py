@@ -910,6 +910,7 @@ class TensorStorage(Storage):
         if type(self) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
             return super()._get_at_keys(index, *keys)
 
+        stop = None if self._is_full else self._len_along_dim0
         columns = []
         for key in keys:
             if key is None:
@@ -923,6 +924,9 @@ class TensorStorage(Storage):
                 value = value.get(part, default=None)
                 if value is None:
                     break
+            # Match get() for negative indices into partially filled storage.
+            if stop is not None and value is not None:
+                value = value[:stop]
             columns.append(value)
         return tuple(
             column[index] if column is not None else None for column in columns

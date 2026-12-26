@@ -18,7 +18,12 @@ from tensordict.utils import NestedKey
 
 from torchrl.data.replay_buffers.replay_buffers import TensorDictReplayBuffer
 from torchrl.data.replay_buffers.samplers import RandomSampler, Sampler
-from torchrl.data.replay_buffers.storages import Storage
+from torchrl.data.replay_buffers.storages import (
+    LazyMemmapStorage,
+    LazyTensorStorage,
+    Storage,
+    TensorStorage,
+)
 
 try:
     from enum import StrEnum  # Python >= 3.11
@@ -386,10 +391,15 @@ class HERReplayBuffer(TensorDictReplayBuffer):
             storage_idx, ep_starts, ep_ends, len(self._storage)
         )
 
-        # Avoid gathering observations such as images a second time for relabeling.
-        (achieved_goals,) = self._storage._get_at_keys(
-            goal_src_idx, self.achieved_goal_key
-        )
+        storage = self._storage
+        if type(storage) in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
+            # Avoid gathering images a second time for relabeling.
+            (achieved_goals,) = storage._get_at_keys(
+                goal_src_idx, self.achieved_goal_key
+            )
+        else:
+            # Custom storage can implement get() differently from __getitem__().
+            achieved_goals = storage.get(goal_src_idx).get(self.achieved_goal_key)
 
         her_slice = data[:n_her]
         with data.unlock_():
