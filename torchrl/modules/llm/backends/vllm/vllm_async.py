@@ -19,7 +19,7 @@ import random
 import time
 import uuid
 from collections.abc import Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Any, Literal, TYPE_CHECKING
 
 import torch
@@ -1185,24 +1185,8 @@ class AsyncVLLM(RLvLLMEngine):
             f"with {gpus_per_replica} GPUs each (world_size={weight_sync_world_size})"
         )
 
-        import threading
-
-        # Step 1: Start trainer NCCL group in a background thread — it blocks
-        # waiting for workers to connect via TCPStore, so it must run concurrently
-        # with the worker dispatch below.
-        trainer_error = [None]
-
-        def _init_trainer():
-            try:
-                self._setup_nccl_master_group()
-            except Exception as e:
-                trainer_error[0] = e
-
-        trainer_thread = threading.Thread(target=_init_trainer)
-        trainer_thread.start()
-
-        # Step 2: Dispatch init_weight_transfer_engine to all vLLM actors
-        refs = []
+        # Ray dispatch is asynchronous, so workers can rendezvous with the trainer.
+        workers = []
         for i, actor in enumerate(self.actors):
             rank_offset = 1 + i * gpus_per_replica
             init_info = NCCLWeightTransferInitInfo(
@@ -1212,17 +1196,23 @@ class AsyncVLLM(RLvLLMEngine):
                 world_size=weight_sync_world_size,
             )
             init_request = WeightTransferInitRequest(init_info=asdict(init_info))
-            refs.append(actor.init_weight_transfer_engine.remote(init_request))
+            workers.append(
+                actor.init_weight_transfer_engine.remote(init_request).future()
+            )
             torchrl_logger.info(
                 f"Requested init for actor {i} with rank_offset {rank_offset}"
             )
 
-        # Step 3: Wait for both sides to complete
-        ray = _get_ray()
-        ray.get(refs)
-        trainer_thread.join()
-        if trainer_error[0] is not None:
-            raise trainer_error[0]
+        # Either side can fail while the other is still waiting for TCPStore.
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            trainer = executor.submit(self._setup_nccl_master_group)
+            done, _ = wait([trainer, *workers], return_when=FIRST_EXCEPTION)
+            for future in done:
+                future.result()
+        finally:
+            # Joining a blocked trainer here would hide a worker failure.
+            executor.shutdown(wait=False)
         torchrl_logger.info("Weight update group initialized successfully")
 
     def update_weights(self, weights: Iterator[tuple[str, torch.Tensor]]) -> None:
