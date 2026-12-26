@@ -983,6 +983,35 @@ class TestLoadFromFile:
             assert os.listdir(tmpdirname) == ["file.pt"]
 
 
+def test_async_frame_skip_at_collection_boundary():
+    # The collector can fill the entire frame budget before the first poll.
+    class ReadyCollector(MockingCollector):
+        init_random_frames = 100
+
+        def start(self):
+            self.write_count = 3
+
+        def getattr_rb(self, key):
+            return getattr(self, key)
+
+    trainer = Trainer(
+        collector=ReadyCollector(),
+        total_frames=12,
+        frame_skip=4,
+        optim_steps_per_batch=1,
+        loss_module=nn.Identity(),
+        async_collection=True,
+        progress_bar=False,
+    )
+
+    def check_budget():
+        assert trainer.collected_frames == 12
+
+    trainer.register_op("post_steps", check_budget)
+    trainer.train()
+    assert trainer.collected_frames == 12
+
+
 @pytest.mark.parametrize("prioritized", [False, True])
 class TestRB:
     def test_rb_trainer(self, prioritized):
@@ -3943,7 +3972,8 @@ class TestGRPOTrainer:
         assert reported["grad_norm"] == pytest.approx(expected_norm)
         assert model.weight.item() == pytest.approx(expected_weight)
 
-    def test_buffer_writing_collector_trains_from_replay_buffer(self):
+    @pytest.mark.parametrize("frame_skip", [1, 4])
+    def test_buffer_writing_collector_trains_from_replay_buffer(self, frame_skip):
         # LLM collectors created with a replay_buffer write to it directly and
         # yield None; the trainer must sample from the buffer and track frames
         # via its write count.
@@ -3956,7 +3986,7 @@ class TestGRPOTrainer:
             batch_size=2,
         )
         collector = _BufferWritingCollector(
-            [_make_grpo_batch(reward_offset=float(i)) for i in range(4)],
+            [_make_grpo_batch(reward_offset=float(i)) for i in range(5)],
             replay_buffer,
         )
         logger = _RecordingLogger()
@@ -3964,8 +3994,8 @@ class TestGRPOTrainer:
         with pytest.warns(UserWarning, match="experimental"):
             trainer = GRPOTrainer(
                 collector=collector,
-                total_frames=8,
-                frame_skip=1,
+                total_frames=8 * frame_skip,
+                frame_skip=frame_skip,
                 optim_steps_per_batch=None,
                 loss_module=_GRPORegressionLoss(model),
                 optimizer=torch.optim.SGD(model.parameters(), lr=0.05),
@@ -3979,10 +4009,12 @@ class TestGRPOTrainer:
 
         assert not torch.equal(model.weight, initial_weight)
         assert collector.shutdown_calls == 1
-        assert trainer.collected_frames == 8
+        assert trainer.collected_frames == 8 * frame_skip
         # Rewards are logged from the optimization sub-batches, at the
         # write-count steps of each collection iteration.
-        assert [step for step, _ in logger.records["reward_mean"]] == [2, 4, 6, 8]
+        assert [step for step, _ in logger.records["reward_mean"]] == [
+            count * frame_skip for count in (2, 4, 6, 8)
+        ]
 
     def test_gradient_accumulation_matches_a_full_batch_update(self):
         accumulated_model = nn.Linear(1, 1, bias=False)

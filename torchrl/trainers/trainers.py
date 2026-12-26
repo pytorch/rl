@@ -1807,9 +1807,10 @@ class Trainer:
                     batch = None
                     cf = self.collected_frames
                     if self.replay_buffer is not None:
-                        self.collected_frames = self._replay_write_count()
+                        write_count = self._replay_write_count()
                     else:
-                        self.collected_frames = self.collector.getattr_rb("write_count")
+                        write_count = self.collector.getattr_rb("write_count")
+                    self.collected_frames = write_count * self.frame_skip
                     current_frames = self.collected_frames - cf
 
                 # LOGGING POINT 1: Pre-optimization logging (e.g., rewards, frame counts)
@@ -2004,19 +2005,10 @@ class Trainer:
         return int(write_count)
 
     def _async_iterator(self):
-        """Create an iterator for async collection that monitors replay buffer write_count.
-
-        This iterator yields None batches and terminates when total_frames is reached
-        based on the replay buffer's write_count rather than using a fixed range.
-        This ensures the training loop properly consumes the entire collector output.
-        """
-        while True:
-            current_write_count = self.collector.getattr_rb("write_count")
-            # Check if we've reached the target frames
-            if current_write_count >= self.total_frames:
-                break
-            else:
-                yield None
+        # Let train() account for the final writes before checking the frame
+        # budget. A separate poll here could discard the last batch of frames.
+        while self.collected_frames < self.total_frames:
+            yield None
 
     def __del__(self):
         try:
