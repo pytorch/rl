@@ -149,6 +149,13 @@ commands = {
   logger.backend= \
   logger.eval_iter=50
 """,
+    "dagger": """python sota-implementations/dagger/dagger.py \
+  dagger.rounds=2 \
+  dagger.frames_per_round=50 \
+  env.max_steps=20 \
+  logger.eval_episodes=1 \
+  logger.backend=
+""",
     "td3_bc": """python sota-implementations/td3_bc/td3_bc.py \
   optim.gradient_steps=55 \
   logger.backend=

@@ -19,7 +19,7 @@ from tensordict.utils import expand_as_right, expand_right
 from torch import nn
 
 from torchrl.data.tensor_specs import Composite, TensorSpec
-from torchrl.envs.utils import exploration_type, ExplorationType
+from torchrl.envs.utils import exploration_type, ExplorationType, set_exploration_type
 from torchrl.modules.tensordict_module.common import _forward_hook_safe_action
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ __all__ = [
     "EGreedyWrapper",
     "EGreedyModule",
     "InterventionModule",
+    "DAggerIntervener",
     "AdditiveGaussianModule",
     "OrnsteinUhlenbeckProcessModule",
     "OrnsteinUhlenbeckProcessWrapper",
@@ -344,6 +345,142 @@ class InterventionModule(TensorDictModuleBase):
         tensordict.set(self.policy_action_key, policy_action)
         tensordict.set(self.action_key, action)
         tensordict.set(self.intervention_key, active.unsqueeze(-1))
+        return tensordict
+
+
+class DAggerIntervener(TensorDictModuleBase):
+    """Lets an expert take over with probability ``beta``, as in DAgger.
+
+    Use it as the intervener of an :class:`~torchrl.modules.InterventionModule`.
+    At each step the expert's action is written to ``intervener_action_key``
+    and the take-over flag is drawn with probability ``beta``, independently
+    for each element of the batch. The expert's action is written whether or
+    not it takes over, so it can label every state the policy visits.
+    ``beta`` goes linearly from ``beta_init`` to ``beta_end`` over
+    ``annealing_rounds`` rounds, one :meth:`step` at the end of each.
+
+    Reference: Ross et al., "A Reduction of Imitation Learning and Structured
+    Prediction to No-Regret Online Learning", https://arxiv.org/abs/1011.0686.
+
+    .. note::
+        Call :meth:`step` once per completed round of data collection,
+        otherwise ``beta`` stays at ``beta_init``. ``beta`` is a buffer: when
+        the workers of a collector hold their own copy of the policy, follow
+        :meth:`step` with the collector's ``update_policy_weights_()``.
+
+    Args:
+        expert (TensorDictModuleBase): reads the policy's input and writes its
+            action at ``action_key``. Its other outputs are discarded. It is
+            called with the ``DETERMINISTIC`` exploration type, so the labels
+            of a stochastic expert are not samples.
+
+    Keyword Args:
+        beta_init (scalar, optional): initial probability that the expert takes
+            over. Defaults to ``1.0``.
+        beta_end (scalar, optional): final probability that the expert takes
+            over. Defaults to ``0.0``.
+        annealing_rounds (int): number of rounds it takes ``beta`` to reach
+            ``beta_end``. Must be at least 1.
+        action_key (NestedKey, optional): where the expert writes its action.
+            The policy's action at that key is left untouched. Defaults to
+            ``"action"``.
+        intervener_action_key (NestedKey, optional): where the expert's action
+            is saved. Defaults to ``("intervener", "action")``.
+        intervener_active_key (NestedKey, optional): where the take-over flag
+            is saved, one value per element of the batch of the tensordict
+            holding the action. Defaults to ``("intervener", "active")``.
+
+    Examples:
+        >>> import torch
+        >>> from tensordict import TensorDict
+        >>> from tensordict.nn import TensorDictModule, TensorDictSequential
+        >>> from torchrl.envs.utils import ExplorationType, set_exploration_type
+        >>> from torchrl.modules import DAggerIntervener, InterventionModule
+        >>> actor = TensorDictModule(torch.nn.Linear(3, 2), in_keys=["observation"], out_keys=["action"])
+        >>> expert = TensorDictModule(lambda obs: obs[..., :2], in_keys=["observation"], out_keys=["action"])
+        >>> intervener = DAggerIntervener(expert, annealing_rounds=2)
+        >>> policy = TensorDictSequential(actor, InterventionModule(intervener))
+        >>> td = TensorDict(observation=torch.ones(4, 3), batch_size=[4])
+        >>> with set_exploration_type(ExplorationType.RANDOM):
+        ...     out = policy(td)
+        >>> out["intervention"].squeeze(-1).tolist()
+        [True, True, True, True]
+        >>> torch.equal(out["intervener", "action"], out["action"])
+        True
+        >>> intervener.step()
+        >>> intervener.beta
+        tensor(0.5000)
+    """
+
+    def __init__(
+        self,
+        expert: TensorDictModuleBase,
+        *,
+        beta_init: float = 1.0,
+        beta_end: float = 0.0,
+        annealing_rounds: int,
+        action_key: NestedKey = "action",
+        intervener_action_key: NestedKey = ("intervener", "action"),
+        intervener_active_key: NestedKey = ("intervener", "active"),
+    ) -> None:
+        if not 0.0 <= beta_end <= beta_init <= 1.0:
+            raise ValueError(
+                "beta must stay in [0, 1] and decrease over time or be constant, "
+                f"got beta_init={beta_init} and beta_end={beta_end}."
+            )
+        if annealing_rounds < 1:
+            raise ValueError(
+                f"annealing_rounds must be at least 1, got {annealing_rounds}."
+            )
+        super().__init__()
+        self.expert = expert
+        self.action_key = unravel_key(action_key)
+        expert_out = [unravel_key(key) for key in expert.out_keys]
+        if self.action_key not in expert_out:
+            raise ValueError(
+                f"The expert must write {self.action_key!r}; its out_keys are "
+                f"{expert_out}."
+            )
+        self.intervener_action_key = unravel_key(intervener_action_key)
+        self.intervener_active_key = unravel_key(intervener_active_key)
+        self.annealing_rounds = annealing_rounds
+        self.in_keys = list(expert.in_keys)
+        self.out_keys = [self.intervener_action_key, self.intervener_active_key]
+        self.register_buffer("beta_init", torch.as_tensor(beta_init))
+        self.register_buffer("beta_end", torch.as_tensor(beta_end))
+        self.register_buffer(
+            "beta", torch.as_tensor(beta_init, dtype=torch.float32).clone()
+        )
+
+    def step(self, rounds: int = 1) -> None:
+        """Decays beta at the end of a round.
+
+        Once ``beta`` has reached ``beta_end``, calls result in no-op.
+
+        Args:
+            rounds (int, optional): number of completed rounds. Defaults to ``1``.
+
+        """
+        for _ in range(rounds):
+            self.beta.data.copy_(
+                torch.maximum(
+                    self.beta_end,
+                    self.beta
+                    - (self.beta_init - self.beta_end) / self.annealing_rounds,
+                )
+            )
+
+    def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
+        # the expert works on a shallow copy so the policy's action is kept
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            labeled = self.expert(tensordict.copy())
+        if isinstance(self.action_key, tuple):
+            batch_size = labeled.get(self.action_key[:-1]).batch_size
+        else:
+            batch_size = labeled.batch_size
+        active = torch.rand(batch_size, device=self.beta.device) < self.beta
+        tensordict.set(self.intervener_action_key, labeled.get(self.action_key))
+        tensordict.set(self.intervener_active_key, active)
         return tensordict
 
 

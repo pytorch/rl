@@ -2,6 +2,7 @@
 
 We provide examples to train the following algorithms:
 - [CQL](../sota-implementations/cql/)
+- [DAgger](dagger/)
 - [DDPG](ddpg/ddpg.py)
 - [DQN](../sota-implementations/dqn/)
 - [Decision Transformers](../sota-implementations/decision_transformer)

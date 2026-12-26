@@ -105,6 +105,8 @@ uv pip install --constraint "$torch_constraints" \
   "imageio==2.26.0" \
   dm_control \
   "mujoco<3.3.6" \
+  "robosuite>=1.5.2" \
+  h5py \
   mlflow \
   av \
   coverage \
@@ -119,6 +121,10 @@ uv pip install --constraint "$torch_constraints" "gymnasium[atari,mujoco]>=1.1.0
 
 uv pip check
 python -c "import functorch, torchvision"
+
+# robosuite pulls opencv-python, which needs a display library
+uv pip uninstall opencv-python
+uv pip install --constraint "$torch_constraints" opencv-python-headless
 
 # submodules
 git submodule sync && git submodule update --init --recursive
