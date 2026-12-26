@@ -4775,10 +4775,13 @@ class TestMaskPreservation:
             assert row["masks", "all_assistant_mask"].tolist() == expected + [True]
 
     @pytest.mark.parametrize("pad_output", [True, False])
-    def test_generation_preserves_prompt_for_each_sample(self, backend, pad_output):
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    def test_generation_preserves_prompt_for_each_sample(
+        self, backend, pad_output, input_mode
+    ):
         wrapper, tokenizer = backend
         actor = wrapper(
-            input_mode="tokens",
+            input_mode=input_mode,
             generate=True,
             return_log_probs=False,
             num_samples=2,
@@ -4786,12 +4789,17 @@ class TestMaskPreservation:
             pad_output=pad_output,
         )
         td = TensorDict(
-            tokens=Tokens(prompt=torch.tensor([[tokenizer.pad_token_id, 3], [3, 4]])),
             masks=Masks(
                 all_assistant_mask=torch.tensor([[False, True], [True, False]])
             ),
             batch_size=[2],
         )
+        if input_mode == "text":
+            td["text"] = Text(prompt=["hi", "hello world"])
+        else:
+            td["tokens"] = Tokens(
+                prompt=torch.tensor([[tokenizer.pad_token_id, 3], [3, 4]])
+            )
         out = actor(td)
         prefixes = [[False, True] if pad_output else [True], [True, False]]
         for samples, prefix in zip(out.unbind(0), prefixes, strict=True):

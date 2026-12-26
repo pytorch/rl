@@ -30,7 +30,6 @@ from torchrl.modules.llm.policies.common import (
     ChatHistory,
     LLMWrapperBase,
     LogProbs,
-    Masks,
     Text,
     Tokens,
 )
@@ -1170,7 +1169,35 @@ class vLLMWrapper(LLMWrapperBase):
         if text is None:
             raise ValueError(f"Expected '{self.input_key}' key for text input mode")
 
-        return self._generate_from_text(text, sampling_params, out)
+        if isinstance(text, NonTensorStack):
+            text = text.tolist()
+        if isinstance(text, str):
+            text = [text]
+        # Let the engine tokenize text as usual. Its prompt IDs are authoritative.
+        requests = self._call_generate(text, sampling_params=sampling_params)
+        result = _RequestOutput_tc.from_request_output(requests)
+        rows = [
+            self._text_token_batch(item, ids, torch.ones_like(ids, dtype=torch.bool))
+            for item, ids in zip(
+                td.unbind(0), result.get("prompt_token_ids", as_list=True), strict=True
+            )
+        ]
+        prompt = self._pad_token_rows(rows) if self.pad_output else lazy_stack(rows)
+        self._write_generation(prompt, result, out)
+
+        if self.num_samples is not None:
+            text = [item for item in text for _ in range(self.num_samples)]
+        response = self.tokenizer.batch_decode(
+            result.outputs.view(-1).get("token_ids", as_list=True),
+            skip_special_tokens=False,
+        )
+        text_obj = Text._from_tensordict(out.empty())
+        with text_obj.view(-1) as flat:
+            flat.prompt = text
+            flat.response = response
+            flat.full = self._cat_text(text, response)
+        out.set(self.text_key, text_obj)
+        return out
 
     def _from_vllm_logprobs_text(
         self, td: TensorDictBase, sampling_params: Any, out: TensorDictBase
@@ -1291,127 +1318,6 @@ class vLLMWrapper(LLMWrapperBase):
         else:
             return text + response_text
 
-    def _generate_from_text(
-        self,
-        text: str | list[str] | NonTensorStack,
-        sampling_params: Any,
-        out: TensorDictBase,
-    ) -> TensorDictBase:
-        """Generate text from text input."""
-        # Convert text to list format
-        if isinstance(text, str):
-            text = [text]
-        elif not isinstance(text, list):
-            text = text.tolist()
-
-        assert isinstance(
-            text, (str, list)
-        ), f"text must be str or list, got {type(text)}"
-        assert isinstance(
-            sampling_params, SamplingParams
-        ), f"sampling_params must be SamplingParams, got {type(sampling_params)}"
-        assert isinstance(
-            out, TensorDictBase
-        ), f"out must be TensorDictBase, got {type(out)}"
-
-        generate_kwargs = {"sampling_params": sampling_params}
-        args = ()
-
-        # Convert text to list format
-        if isinstance(text, str):
-            text = [text]
-        elif not isinstance(text, list):
-            text = text.tolist()
-
-        # Call generate based on model type
-        request_output = self._call_generate(text, *args, **generate_kwargs)
-
-        request_output_tc = _RequestOutput_tc.from_request_output(request_output)
-
-        # Extract response tokens and text
-        outputs = (
-            request_output_tc.outputs.view(-1)
-            if self.num_samples is not None
-            else request_output_tc.outputs
-        )
-        if self.pad_output:
-            response_tokens_padded = outputs.view(-1).get(
-                "token_ids",
-                as_padded_tensor=self.pad_output,
-                padding_value=self.padding_value,
-                padding_side="right",
-            )
-        response_tokens_list = outputs.view(-1).get(
-            "token_ids",
-            as_list=True,
-        )
-        self._check_not_padded(response_tokens_list)
-        if self.tokenizer is not None:
-            response_text = self.tokenizer.batch_decode(
-                response_tokens_list, skip_special_tokens=False
-            )
-        else:
-            response_text = None
-
-        # Build output TensorClass objects
-
-        masks_obj = Masks._from_tensordict(out.empty())
-        masks_obj.all_attention_mask = None
-        masks_obj.all_assistant_mask = None
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        if self.num_samples is not None:
-            text = [txt for txt in text for _ in range(self.num_samples)]
-        text_obj = Text._from_tensordict(out.empty())
-        with text_obj.view(-1) as text_obj_flat:
-            text_obj_flat.prompt = text
-            text_obj_flat.response = response_text
-            text_obj_flat.full = self._cat_text(text, response_text)
-        out.set(self.text_key, text_obj)
-
-        tokens_obj = Tokens._from_tensordict(out.empty())
-        with tokens_obj.view(-1) as tokens_obj_flat:
-            tokens_obj_flat.prompt = None  # We don't have prompt tokens in this path
-            if self.pad_output:
-                tokens_obj_flat.response = response_tokens_padded
-                self._check_padded(response_tokens_padded)
-            else:
-                tokens_obj_flat.response = response_tokens_list
-                self._check_not_padded(response_tokens_list)
-            tokens_obj_flat.full = (
-                None  # we don't have prompt tokens in this path so no all_tokens either
-            )
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        if self.return_log_probs:
-            log_probs_obj = LogProbs._from_tensordict(out.empty())
-            with log_probs_obj.view(-1) as log_probs_obj_flat:
-                if self.pad_output:
-                    log_probs_padded = outputs.get(
-                        "logprobs",
-                        as_padded_tensor=self.pad_output,
-                        padding_value=self.padding_value,
-                        padding_side="right",
-                    )
-                    self._check_padded(log_probs_padded)
-                    log_probs_obj_flat.response = log_probs_padded
-                    log_probs_obj_flat.full = log_probs_padded
-                else:
-                    log_probs_list = outputs.get(
-                        "logprobs",
-                        as_list=True,
-                    )
-                    self._check_not_padded(log_probs_list)
-                    log_probs_obj_flat.response = log_probs_list
-                    log_probs_obj_flat.full = log_probs_list
-                log_probs_obj_flat.prompt = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
-        return out
-
     def _logprobs_from_text(
         self,
         text: str | list[str] | NonTensorStack,
@@ -1488,6 +1394,15 @@ class vLLMWrapper(LLMWrapperBase):
             sampling_params=sampling_params, prompt_token_ids=self._prompt_ids(prompt)
         )
         request_output_tc = _RequestOutput_tc.from_request_output(request_output)
+        return self._write_generation(prompt, request_output_tc, out)
+
+    def _write_generation(
+        self,
+        prompt: TensorDictBase,
+        request_output_tc: _RequestOutput_tc,
+        out: TensorDictBase,
+    ) -> TensorDictBase:
+        """Join each response to its prompt, regardless of how the prompt was encoded."""
         outputs = request_output_tc.outputs
         if self.num_samples is not None:
             outputs = outputs.view(-1)
