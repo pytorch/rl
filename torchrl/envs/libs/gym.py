@@ -2022,8 +2022,24 @@ class GymEnv(GymWrapper):
     ) -> None:
         kwargs.setdefault("disable_env_checker", True)
 
-    def _async_env(self, *args, **kwargs):
+    @implement_for("gym")
+    def _async_env(self, *args, **kwargs):  # noqa: F811
         return gym_backend("vector").AsyncVectorEnv(*args, **kwargs)
+
+    @implement_for("gymnasium", None, "1.1.0")
+    def _async_env(self, *args, **kwargs):  # noqa: F811
+        return gym_backend("vector").AsyncVectorEnv(*args, **kwargs)
+
+    # By default, gymnasium >= 1.1.0 resets a sub-env during the step that follows
+    # the end of its episode (AutoresetMode.NEXT_STEP). TorchRL doesn't support this
+    # mode (see GymWrapper._validate_env): the last observation would be lost, and
+    # the step that does the reset would be recorded as a transition.
+    @implement_for("gymnasium", "1.1.0")
+    def _async_env(self, *args, **kwargs):  # noqa: F811
+        vector = gym_backend("vector")
+        return vector.AsyncVectorEnv(
+            *args, autoreset_mode=vector.AutoresetMode.SAME_STEP, **kwargs
+        )
 
     def _build_env(
         self,

@@ -1612,6 +1612,38 @@ class TestGym:
         torch.testing.assert_close(r0["next", "done"], r1["next", "done"])
 
     @implement_for("gym")
+    def test_num_envs_transitions(self):
+        return
+
+    @implement_for("gymnasium", None, "1.1.0")
+    def test_num_envs_transitions(self):  # noqa
+        return
+
+    @implement_for("gymnasium", "1.1.0")
+    def test_num_envs_transitions(self):  # noqa
+        # Every transition must be the one that a single env produces, also when
+        # the episodes of the sub-envs end at different steps.
+        import gymnasium as gym
+
+        torch.manual_seed(0)
+        env = GymEnv("CartPole-v1", num_envs=3)
+        try:
+            env.set_seed(0)
+            rollout = env.rollout(50, break_when_any_done=False)
+        finally:
+            env.close()
+        assert rollout["next", "terminated"].any()
+
+        single_env = gym.make("CartPole-v1").unwrapped
+        for td in rollout.reshape(-1).unbind(0):
+            single_env.reset()
+            single_env.state = td["observation"].tolist()
+            obs, reward, terminated, *_ = single_env.step(td["action"].argmax().item())
+            torch.testing.assert_close(td["next", "observation"], torch.as_tensor(obs))
+            assert td["next", "reward"] == reward
+            assert td["next", "terminated"] == terminated
+
+    @implement_for("gym")
     @pytest.mark.parametrize("heterogeneous", [False, True])
     def test_resetting_strategies(self, heterogeneous):
         return
