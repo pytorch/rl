@@ -779,168 +779,26 @@ class TransformersWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        # Check for existing tokens when prefer_tokens=True
-        # This enables token-first inference for KV cache consistency
-        existing_tokens = None
-        if self.prefer_tokens:
-            # Primary: tokens.prompt (from IncrementalTokenizer)
-            existing_tokens = td.get((self.tokens_key, "prompt"), None)
-            if existing_tokens is None:
-                # Fallback: tokens.full (for backward compatibility)
-                existing_tokens = td.get((self.tokens_key, "full"), None)
+        prompt, text_prompt = self._history_prompt(td, history)
+        if self._device is not None:
+            prompt = prompt.to(self._device)
+        result = self._generate_from_tokens(prompt, cfg, out)
 
-        tokens_prompt_padded = None
-        attention_mask_prompt_padded = None
-        response_struct = None
-
-        if existing_tokens is not None:
-            # Use existing tokens directly - skip tokenization for KV cache consistency
-            # Handle different token storage formats:
-            # - list: from manual construction or as_list=True retrieval
-            # - nested tensor: from IncrementalTokenizer (torch.nested.as_nested_tensor)
-            # - regular tensor: padded tensor
-            if isinstance(existing_tokens, list):
-                tokens_list = existing_tokens
-            elif (
-                isinstance(existing_tokens, torch.Tensor) and existing_tokens.is_nested
-            ):
-                # Unbind nested tensor to get list of tensors
-                tokens_list = list(existing_tokens.unbind(0))
-            else:
-                # Already a padded tensor - extract non-padded sequences
-                tokens_list = [t[t != self.padding_value] for t in existing_tokens]
-
-            # Convert list to padded tensor for model input
-            tokens_prompt_padded = pad_sequence(
-                tokens_list,
-                batch_first=True,
-                padding_value=self.padding_value,
-                padding_side="left",
-            )
-
-            if self._device is not None:
-                tokens_prompt_padded = tokens_prompt_padded.to(self._device)
-
-            # Create attention mask from tokens
-            attention_mask_prompt_padded = (
-                tokens_prompt_padded != self.padding_value
-            ).long()
-
-            # Still need text_prompt for output, but we can derive it from tokens
-            text_prompt = self.tokenizer.batch_decode(
-                tokens_list,
-                skip_special_tokens=False,
-            )
-        else:
-            # Fall back to tokenizing from history (original behavior)
-            # Apply chat template
-            tokenizer_kwargs = {}
-            if self.chat_template_name is not None:
-                tokenizer_kwargs.setdefault(
-                    "chat_template_name", self.chat_template_name
-                )
-            if self.chat_template is not None:
-                tokenizer_kwargs.setdefault("chat_template", self.chat_template)
-            tokenizer_kwargs.setdefault("add_generation_prompt", True)
-            text_prompt = history.apply_chat_template(
-                tokenizer=self.tokenizer, **tokenizer_kwargs
-            )
-            if not isinstance(text_prompt, list):
-                raise ValueError(
-                    f"Expected list of text for history input, got {type(text_prompt)}"
-                )
-            tokenizer_kwargs.setdefault("return_assistant_tokens_mask", False)
-            tokenizer_kwargs.setdefault("tokenize", True)
-            tokenizer_kwargs.setdefault("padding", False)
-            tokenizer_kwargs.setdefault("return_dict", True)
-            response_struct = history.apply_chat_template(
-                tokenizer=self.tokenizer, **tokenizer_kwargs
-            )
-
-            if self._device is not None:
-                response_struct = response_struct.to(self._device)
-
-            tokens_prompt_padded = response_struct.get(
-                "input_ids",
-                as_padded_tensor=True,
-                padding_value=self.padding_value,
-                padding_side="left",
-            )
-            attention_mask_prompt_padded = response_struct.get(
-                "attention_mask",
-                as_padded_tensor=True,
-                padding_value=0,
-                padding_side="left",
-            )
-
-            if attention_mask_prompt_padded is None:
-                attention_mask_prompt_padded = (
-                    tokens_prompt_padded != self.tokenizer.pad_token_id
-                )
-
-        result = self._generate_from_tokens(
-            tokens_prompt_padded, attention_mask_prompt_padded, cfg, out
-        )
-
-        # Generate using text path
-        if self.pad_output:
-            result[(self.tokens_key, "prompt")] = (
-                tokens_prompt_padded
-                if not self.num_samples
-                else tokens_prompt_padded.unsqueeze(1).repeat(1, self.num_samples, 1)
-            )
-        else:
-            if response_struct is not None:
-                tokens_prompt_unpadded = response_struct.get(
-                    "input_ids",
-                    as_nested_tensor=True,
-                )
-            else:
-                # When using existing tokens, convert padded back to nested tensor
-                tokens_list = [t[t != self.padding_value] for t in tokens_prompt_padded]
-                tokens_prompt_unpadded = torch.nested.as_nested_tensor(tokens_list)
-            if not self.num_samples:
-                result[(self.tokens_key, "prompt")] = tokens_prompt_unpadded
-            else:
-                for r in result.unbind(1):
-                    r[(self.tokens_key, "prompt")] = tokens_prompt_unpadded
-
-        text_result = Text._from_tensordict(result.empty())
-        result.set(self.text_key, text_result)
+        text_result = result.get(self.text_key)
         if not self.num_samples:
             text_result.prompt = text_prompt
         else:
             for r in result.unbind(1):
                 r[self.text_key, "prompt"] = text_prompt
         with result.view(-1) as result_flat:
+            full = result_flat.get((self.tokens_key, "full"), as_list=True)
             if self.pad_output:
-                tokens_full_padded = result_flat.get(
-                    (self.tokens_key, "full"),
-                    as_padded_tensor=True,
-                    padding_side="right",
-                    padding_value=self.padding_value,
+                attention = result_flat.get(
+                    (self.masks_key, "all_attention_mask"), as_list=True
                 )
-                if tokens_full_padded is None:
-                    raise ValueError("tokens_full_padded is None")
-                text_full = self.tokenizer.batch_decode(
-                    tokens_full_padded, skip_special_tokens=False
-                )
-            else:
-                tokens_full_unpadded = result_flat.get(
-                    (self.tokens_key, "full"), as_list=True
-                )
-                if tokens_full_unpadded is None:
-                    raise ValueError("tokens_full_unpadded is None")
-                text_full = self.tokenizer.batch_decode(
-                    tokens_full_unpadded, skip_special_tokens=False
-                )
-            text_prompt = result_flat[self.text_key, "prompt"]
-            text_response = [
-                txt[len(prompt) :]
-                for txt, prompt in zip(text_full, text_prompt, strict=True)
-            ]
+                full = [ids[keep] for ids, keep in zip(full, attention, strict=True)]
+            text_full = self.tokenizer.batch_decode(full, skip_special_tokens=False)
             result_flat.set((self.text_key, "full"), text_full)
-            result_flat.set((self.text_key, "response"), text_response)
         # Now parse the full text back to a history object, and use the extra history objects
         # as response
         history_chat = ChatHistory._from_tensordict(result.empty())
@@ -1589,6 +1447,36 @@ class TransformersWrapper(LLMWrapperBase):
             )
         self._set_full_tokens(out, batch, tokens)
 
+    def _set_generated_tokens(
+        self,
+        out: TensorDictBase,
+        prompt: TensorDictBase,
+        sequences: torch.Tensor,
+        response_ids: torch.Tensor,
+        response_rows: list[torch.Tensor],
+        response_mask: torch.Tensor,
+    ) -> None:
+        if self.num_samples is not None:
+            prompt = prompt.repeat_interleave(self.num_samples, dim=0)
+        tokens = Tokens._from_tensordict(out.empty())
+        with tokens.view(-1) as flat:
+            flat.prompt = (
+                prompt["input_ids"]
+                if self.pad_output
+                else _unpad_tensors(
+                    prompt["input_ids"], prompt["attention_mask"], as_nested=False
+                )
+            )
+            flat.response = response_ids if self.pad_output else response_rows
+
+        # Every valid response token belongs to the assistant.
+        attention = torch.cat([prompt["attention_mask"], response_mask], dim=-1)
+        assistant = prompt.get("assistant_mask", None)
+        if assistant is not None:
+            assistant = torch.cat([assistant, response_mask], dim=-1)
+        full = self._token_batch(sequences, attention, assistant)
+        self._write_transformers_tokens(out, full, tokens)
+
     def _from_transformers_generate_tokens(
         self, td: TensorDictBase, cfg: dict | None, out: TensorDictBase
     ) -> TensorDictBase:
@@ -1602,38 +1490,17 @@ class TransformersWrapper(LLMWrapperBase):
 
         pad_val = self.tokenizer.pad_token_id
 
-        input_ids_prompt_padded = td.get(
-            self.input_key,
-            as_padded_tensor=True,
-            padding_side="left",
-            padding_value=pad_val,
-        )
-        attention_mask_prompt_padded = td.get(
-            (self.masks_key, "all_attention_mask"),
-            as_padded_tensor=True,
-            padding_side="left",
-            padding_value=False,
-        )
-        if attention_mask_prompt_padded is None:
-            attention_mask_prompt_padded = td.get(
-                self.attention_mask_key,
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=False,
-            )
-            if attention_mask_prompt_padded is None:
-                attention_mask_prompt_padded = input_ids_prompt_padded != pad_val
-        return self._generate_from_tokens(
-            input_ids_prompt_padded, attention_mask_prompt_padded, cfg, out
-        )
+        prompt = self._token_inputs(td, pad_val)
+        return self._generate_from_tokens(prompt, cfg, out)
 
     def _generate_from_tokens(
         self,
-        tokens_prompt_padded: torch.Tensor,
-        attention_mask_prompt_padded: torch.Tensor,
+        prompt: TensorDictBase,
         cfg: dict | None,
         out: TensorDictBase,
     ) -> TensorDictBase:
+        tokens_prompt_padded = prompt["input_ids"]
+        attention_mask_prompt_padded = prompt["attention_mask"]
         if cfg is not None:
             kwargs = copy(self.generate_kwargs)
             kwargs["generation_config"] = cfg
@@ -1650,10 +1517,9 @@ class TransformersWrapper(LLMWrapperBase):
         pad_val = getattr(self.tokenizer, "pad_token_id", None)
         if pad_val is None:
             pad_val = self.padding_value
-        attention_mask_reponse_padded = tokens_response_padded != pad_val
-        attention_mask_full_padded = tokens_full_padded != pad_val
+        attention_mask_response_padded = tokens_response_padded != pad_val
         tokens_response_unpadded = _unpad_tensors(
-            tokens_response_padded, attention_mask_reponse_padded, as_nested=False
+            tokens_response_padded, attention_mask_response_padded, as_nested=False
         )
 
         if self.return_log_probs:
@@ -1682,61 +1548,14 @@ class TransformersWrapper(LLMWrapperBase):
         text_obj.full = None  # we don't have text in tokens mode so no all_text either
         out.set(self.text_key, text_obj)
 
-        tokens_obj = Tokens._from_tensordict(out.empty())
-        if not self.pad_output:
-            input_ids_prompt_unpadded = _unpad_tensors(
-                tokens_prompt_padded,
-                attention_mask_prompt_padded,
-                as_nested=False,
-            )
-        if self.num_samples is not None:
-            # replicate tokens
-            for i in range(self.num_samples):
-                tokens_obj[:, i].prompt = (
-                    input_ids_prompt_unpadded
-                    if not self.pad_output
-                    else tokens_prompt_padded
-                )
-        else:
-            tokens_obj.prompt = (
-                input_ids_prompt_unpadded
-                if not self.pad_output
-                else tokens_prompt_padded
-            )
-        with tokens_obj.view(-1) as tokens_obj_flat:
-            if self.pad_output:
-                tokens_obj_flat.response = tokens_response_padded
-                tokens_obj_flat.full = tokens_full_padded
-            else:
-                tokens_obj_flat.response = tokens_response_unpadded
-                tokens_full_unpadded = _unpad_tensors(
-                    tokens_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                tokens_obj_flat.full = tokens_full_unpadded
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        masks_obj = Masks._from_tensordict(out.empty())
-        if out.ndim == 2:
-            attention_mask_full_padded = attention_mask_full_padded.unflatten(
-                0, (-1, self.num_samples)
-            )
-        if self.pad_output:
-            # Get "real" attention masks
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-        else:
-            # Get "real" attention masks
-            # We can use select to avoid batch-size problems
-            _td = torch.ones_like(
-                out.select(("tokens", "full"))
-                .copy()
-                .rename_key_(("tokens", "full"), "all_attention_mask")
-            ).bool()
-            del _td["tokens"]
-            masks_obj.update(_td)
-        masks_obj.all_assistant_mask = None
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
+        self._set_generated_tokens(
+            out,
+            prompt,
+            tokens_full_padded,
+            tokens_response_padded,
+            tokens_response_unpadded,
+            attention_mask_response_padded,
+        )
 
         if self.return_log_probs:
             log_probs_obj = LogProbs._from_tensordict(out.empty())
@@ -1746,7 +1565,7 @@ class TransformersWrapper(LLMWrapperBase):
                 else:
                     log_probs_response_unpadded = _unpad_tensors(
                         log_probs_response_padded,
-                        attention_mask_reponse_padded,
+                        attention_mask_response_padded,
                         as_nested=False,
                     )
                     log_probs_obj.response = log_probs_response_unpadded
@@ -1757,7 +1576,7 @@ class TransformersWrapper(LLMWrapperBase):
                     else:
                         log_probs_response_unpadded = _unpad_tensors(
                             log_probs_response_padded,
-                            attention_mask_reponse_padded,
+                            attention_mask_response_padded,
                             as_nested=False,
                         )
                         log_probs_obj_flat.response = log_probs_response_unpadded

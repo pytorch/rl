@@ -4727,6 +4727,132 @@ class TestMaskPreservation:
                 row[key].all_assistant_mask, assistant[i, select]
             )
 
+    def test_regenerate_with_different_reply_lengths(self, transformers_instance):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=True,
+            generate_kwargs={"max_new_tokens": 1},
+            pad_output=False,
+            return_log_probs=False,
+        )
+        rows = []
+        for flags in ([False, True, True], [True, False, True, True]):
+            ids = torch.arange(3, 3 + len(flags))
+            rows.append(
+                TensorDict(
+                    tokens=Tokens(prompt=ids[:2], full=ids),
+                    masks=Masks(
+                        all_attention_mask=torch.ones_like(ids, dtype=torch.bool),
+                        all_assistant_mask=torch.tensor(flags),
+                    ),
+                    batch_size=[],
+                )
+            )
+        out = actor(lazy_stack(rows))
+        for row, expected in zip(
+            out.unbind(0), [[False, True], [True, False]], strict=True
+        ):
+            assert row["tokens", "prompt"].tolist() == [3, 4]
+            assert row["masks", "all_assistant_mask"].tolist() == expected + [True]
+
+    @pytest.mark.parametrize("pad_output", [True, False])
+    def test_generation_preserves_prompt_for_each_sample(
+        self, transformers_instance, pad_output
+    ):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=True,
+            return_log_probs=False,
+            num_samples=2,
+            generate_kwargs={"max_new_tokens": 2, "do_sample": True},
+            pad_output=pad_output,
+        )
+        td = TensorDict(
+            tokens=Tokens(prompt=torch.tensor([[tokenizer.pad_token_id, 3], [3, 4]])),
+            masks=Masks(
+                all_assistant_mask=torch.tensor([[False, True], [True, False]])
+            ),
+            batch_size=[2],
+        )
+        out = actor(td)
+        prefixes = [[False, True] if pad_output else [True], [True, False]]
+        for samples, prefix in zip(out.unbind(0), prefixes, strict=True):
+            assert len(samples) == 2
+            for sample in samples.unbind(0):
+                mask = sample["masks", "all_assistant_mask"]
+                valid = sample["masks", "all_attention_mask"]
+                assert mask.shape == sample["tokens", "full"].shape
+                assert mask.tolist() == prefix + valid[len(prefix) :].tolist()
+
+    @pytest.mark.parametrize("pad_output", [True, False])
+    @pytest.mark.parametrize("source", ["prompt", "full", "template"])
+    def test_history_generation_preserves_assistant_turns(
+        self, transformers_instance, source, pad_output
+    ):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="history",
+            chat_template_name="chatml_format",
+            prefer_tokens=True,
+            generate=True,
+            generate_kwargs={"max_new_tokens": 2},
+            return_log_probs=False,
+            pad_output=pad_output,
+        )
+        history = History.from_chats(
+            [
+                [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello"},
+                    {"role": "user", "content": "world"},
+                ]
+            ]
+        )
+        td = TensorDict(history=ChatHistory(prompt=history), batch_size=[1])
+        if source != "template":
+            # The cache has different content so re-tokenizing would fail the test.
+            cached = history.apply_chat_template(
+                tokenizer=tokenizer,
+                chat_template_name="chatml_format",
+                add_generation_prompt=True,
+                tokenize=False,
+            )[0].replace("hello", "bye")
+            ids = tokenizer(cached, return_tensors="pt")["input_ids"]
+            td["tokens"] = Tokens(**{source: ids})
+            if source == "prompt":
+                # The full masks also cover a previous reply, which must be dropped.
+                ids = torch.cat([ids, ids[:, :1]], dim=-1)
+                td["tokens", "full"] = ids
+            td["masks"] = Masks(
+                all_attention_mask=torch.ones_like(ids, dtype=torch.bool),
+                all_assistant_mask=ids.eq(tokenizer.encode("bye")[0]),
+            )
+
+        else:
+            # Labels from a previous tokenization can't be reused with fresh IDs.
+            td["masks"] = Masks(all_assistant_mask=torch.tensor([[True]]))
+
+        row = actor(td)[0]
+        prompt = row["tokens", "prompt"]
+        mask = row["masks", "all_assistant_mask"]
+        expected = "hello" if source == "template" else "bye"
+        if source != "template":
+            assert tokenizer.decode(prompt) == cached
+        assert tokenizer.decode(prompt[mask[: len(prompt)]]) == expected
+        valid = row["masks", "all_attention_mask"]
+        torch.testing.assert_close(mask[len(prompt) :], valid[len(prompt) :])
+        assert row["text", "response"] == tokenizer.decode(
+            row["tokens", "full"][len(prompt) :][valid[len(prompt) :]]
+        )
+
     def test_explicit_attention_keeps_eos_with_same_id_as_pad(
         self, transformers_instance
     ):
