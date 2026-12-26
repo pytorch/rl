@@ -15,6 +15,7 @@ import numpy as np
 import torch
 from tensordict import TensorDict
 from torchrl.data.replay_buffers.storages import StorageEnsemble
+from torchrl.data.replay_buffers.utils import _is_int
 
 from .base import Sampler
 from .prioritized import PrioritizedSampler
@@ -630,14 +631,14 @@ class SamplerEnsemble(Sampler):
     def __getitem__(self, index):
         if isinstance(index, tuple):
             if index[0] is Ellipsis:
-                index = (slice(None), index[1:])
+                index = (slice(None), *index[1:])
             result = self[index[0]]
             if len(index) > 1:
                 raise IndexError(
                     f"Tuple of length greater than 1 are not accepted to index samplers of type {type(self)}."
                 )
             return result
-        if isinstance(index, slice) and index == slice(None):
+        if index is Ellipsis or (isinstance(index, slice) and index == slice(None)):
             return self
         if isinstance(index, (list, range, np.ndarray)):
             index = torch.as_tensor(index)
@@ -650,7 +651,7 @@ class SamplerEnsemble(Sampler):
                 raise TypeError(
                     "A floating point index was received when an integer dtype was expected."
                 )
-        if isinstance(index, int) or (not isinstance(index, slice) and len(index) == 0):
+        if _is_int(index):
             try:
                 index = int(index)
             except Exception:
