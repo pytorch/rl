@@ -1013,6 +1013,34 @@ class TestEnsemble:
 
         assert sample.shape == (4,)
         assert (sample[:1] < 4).all() and (sample[1:] >= 10).all()
+        assert rb.stats()["samples_returned"] == 4
+
+    def test_grouped_tensor_stats_count_records(self):
+        members = [ReplayBuffer(storage=LazyTensorStorage(8)) for _ in range(2)]
+        for member in members:
+            member.extend(torch.arange(32).view(8, 4))
+        rb = ReplayBufferEnsemble(*members, sample_from_all=True)
+
+        sample = rb.sample(6)
+
+        assert sample.shape == (2, 3, 4)
+        assert rb.stats()["samples_returned"] == 6
+
+    def test_grouped_tensor_stats_count_short_batches(self):
+        members = [
+            ReplayBuffer(
+                storage=LazyTensorStorage(8), sampler=SamplerWithoutReplacement()
+            )
+            for _ in range(2)
+        ]
+        members[0].extend(torch.arange(2))
+        members[1].extend(torch.arange(3))
+        rb = ReplayBufferEnsemble(*members, sample_from_all=True, collate_fn=torch.cat)
+
+        sample = rb.sample(6)
+
+        assert sample.shape == (5,)
+        assert rb.stats()["samples_returned"] == 5
 
     def test_fractions_reject_batch_time_slices(self):
         members = [
