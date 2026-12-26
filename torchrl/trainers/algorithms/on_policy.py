@@ -31,6 +31,7 @@ from torchrl.record.loggers import Logger
 from torchrl.trainers.trainers import (
     LogScalar,
     LRSchedulerHook,
+    OptimizationStepper,
     ReplayBufferTrainer,
     TargetNetUpdaterHook,
     Trainer,
@@ -303,6 +304,8 @@ class OnPolicyTrainer(Trainer):
         optim_steps_per_batch (int): Number of optimization steps per batch.
         loss_module (LossModule): The loss module for computing policy and value losses.
         optimizer (optim.Optimizer, optional): The optimizer for training.
+        optimization_stepper (OptimizationStepper, optional): Custom update for
+            each minibatch. Defaults to the trainer's optimizer hook.
         lr_scheduler (optim.lr_scheduler.LRScheduler, optional): Learning-rate scheduler,
             stepped once per collected batch via :class:`~torchrl.trainers.LRSchedulerHook`.
         target_net_updater (TargetNetUpdater, optional): Target-parameter updater, stepped
@@ -376,6 +379,7 @@ class OnPolicyTrainer(Trainer):
         optim_steps_per_batch: int,
         loss_module: LossModule | Callable[[TensorDictBase], TensorDictBase],
         optimizer: optim.Optimizer | None = None,
+        optimization_stepper: OptimizationStepper | None = None,
         lr_scheduler: optim.lr_scheduler.LRScheduler | None = None,
         target_net_updater: TargetNetUpdater | None = None,
         logger: Logger | None = None,
@@ -432,6 +436,7 @@ class OnPolicyTrainer(Trainer):
             optim_steps_per_batch=optim_steps_per_batch,
             loss_module=loss_module,
             optimizer=optimizer,
+            optimization_stepper=optimization_stepper,
             target_net_updater=target_net_updater,
             logger=logger,
             clip_grad_norm=clip_grad_norm,

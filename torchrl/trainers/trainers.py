@@ -19,6 +19,7 @@ import weakref
 from collections import defaultdict, OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
+from functools import partial
 from textwrap import indent
 from typing import Any, Literal
 
@@ -36,7 +37,7 @@ from tensordict import (
     UnbatchedTensor,
 )
 from tensordict._tensorcollection import TensorCollection
-from tensordict.nn import TensorDictModule
+from tensordict.nn import CudaGraphModule, TensorDictModule
 from torch import nn, optim
 from torchrl._utils import (
     _CKPT_BACKEND,
@@ -284,18 +285,121 @@ class OptimizationStepper(TrainerHookBase):
         self._trainer = trainer
 
 
+def _check_batch_writeback(
+    run_step: Callable[[TensorDictBase], TensorDictBase],
+) -> Callable[[TensorDictBase], TensorDictBase]:
+    """Reject writes to private graph inputs that would lose replay priorities."""
+
+    def input_versions(batch):
+        return [(key, id(t), t._version) for key, t in batch.items(True, True)]
+
+    def checked_step(batch):
+        before = input_versions(batch)
+        metrics = run_step(batch)
+        if input_versions(batch) != before:
+            raise RuntimeError("Captured losses must not modify the input batch.")
+        return metrics
+
+    return checked_step
+
+
+def _prepare_optimization_step(
+    forward_backward: Callable[[TensorDictBase], TensorDictBase],
+    sample: TensorDictBase,
+    *,
+    loss_module: nn.Module,
+    optimizer: optim.Optimizer,
+    compile_kwargs: dict[str, Any] | None,
+    graph_device: torch.device | None,
+    warmup_steps: int,
+    check_input: bool = False,
+) -> Callable[[TensorDictBase], TensorDictBase]:
+    """Prepare forward/backward execution without taking an optimizer step."""
+    if compile_kwargs is not None:
+        forward_backward = torch.compile(forward_backward, **compile_kwargs)
+    if graph_device is not None:
+        if check_input:
+            forward_backward = _check_batch_writeback(forward_backward)
+        forward_backward = CudaGraphModule(
+            forward_backward, warmup=warmup_steps, device=graph_device
+        )
+    if not warmup_steps:
+        return forward_backward
+
+    rng = GlobalRNGState()
+    rng_state = rng.state_dict()
+    buffers = [(buf, buf.detach().clone()) for buf in loss_module.buffers()]
+    try:
+        for _ in range(warmup_steps):
+            try:
+                forward_backward(sample)
+            finally:
+                # Captured backward kernels accumulate into these exact grad buffers.
+                optimizer.zero_grad(set_to_none=False)
+    finally:
+        with torch.no_grad():
+            for buffer, saved in buffers:
+                buffer.copy_(saved)
+        rng.load_state_dict(rng_state)
+    return forward_backward
+
+
 class DefaultOptimizationStepper(OptimizationStepper):
-    """Default optimization step implementation.
+    """Compute losses, backpropagate, clip gradients and update one optimizer.
 
-    This stepper computes losses via ``trainer.loss_module(sub_batch)`` and applies a
-    single optimizer update with ``trainer.optimizer`` (including gradient clipping
-    when configured).
+    Args:
+        loss_components (sequence of str, optional): Loss keys to sum for
+            backward. Defaults to all keys starting with ``loss``.
 
-    Optionally, a subset of loss entries can be selected via ``loss_components``.
-    In that case, only the selected keys contribute to the backward pass.
+    Keyword Args:
+        compile (bool or dict, optional): Compile the forward/backward callable
+            with :func:`torch.compile`. A dictionary supplies compiler options.
+            Defaults to ``False``.
+        cudagraph (bool, optional): Capture forward, backward and clipping on
+            the first batch. Requires fixed, detached inputs on one CUDA device
+            and a graph-safe loss module that does not modify its input.
+            The optimizer and trainer hooks run outside capture. Defaults to
+            ``False``.
+        warmup_steps (int, optional): Number of calls to prepare CUDA capture
+            without updating parameters. Defaults to ``5``.
+
+    Keep training modes, parameter and gradient storage, and clipping settings
+    stable during replay. Avoid concurrent CUDA work during initial capture.
+    Loading the stepper's state rebuilds the graph on the next step.
+
+    Eager trainer updates keep the default device and floating dtype for
+    ``grad_norm``. Compiled, captured and standalone updates return the norm
+    on the gradient device without converting it to a Python scalar.
+
+    Use :meth:`make_forward_backward` to control the optimizer from a custom loop.
+    See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
+
+    Examples:
+        >>> from tensordict import TensorDict
+        >>> from torchrl.trainers import DefaultOptimizationStepper
+        >>> class Loss(torch.nn.Module):
+        ...     def __init__(self):
+        ...         super().__init__()
+        ...         self.weight = torch.nn.Parameter(torch.ones(()))
+        ...     def forward(self, batch):
+        ...         return TensorDict({"loss": (self.weight * batch["x"]).mean()}, [])
+        >>> loss = Loss()
+        >>> optimizer = torch.optim.SGD(loss.parameters(), lr=0.1)
+        >>> update = DefaultOptimizationStepper().make_forward_backward(loss, optimizer)
+        >>> metrics = update(TensorDict({"x": torch.ones(4)}, [4]))
+        >>> optimizer.step()
+        >>> metrics["grad_norm"]
+        tensor(1.)
     """
 
-    def __init__(self, loss_components: Sequence[str] | None = None) -> None:
+    def __init__(
+        self,
+        loss_components: Sequence[str] | None = None,
+        *,
+        compile: bool | dict[str, Any] = False,
+        cudagraph: bool = False,
+        warmup_steps: int = 5,
+    ) -> None:
         if loss_components is not None and not loss_components:
             raise ValueError(
                 "loss_components list cannot be empty. "
@@ -305,27 +409,73 @@ class DefaultOptimizationStepper(OptimizationStepper):
             set(loss_components) if loss_components is not None else None
         )
 
+        if type(warmup_steps) is not int or warmup_steps < 1:
+            raise ValueError("warmup_steps must be positive.")
+        if isinstance(compile, Mapping):
+            self.compile_kwargs = dict(compile)
+        elif isinstance(compile, bool):
+            self.compile_kwargs = {} if compile else None
+        else:
+            raise TypeError("compile must be a boolean or a dictionary of options.")
+        if (
+            cudagraph
+            and self.compile_kwargs
+            and (
+                self.compile_kwargs.get("mode") in ("reduce-overhead", "max-autotune")
+                or self.compile_kwargs.get("backend") == "cudagraphs"
+                or (self.compile_kwargs.get("options") or {}).get("triton.cudagraphs")
+            )
+        ):
+            raise ValueError("Disable compiler CUDA graphs when using cudagraph=True.")
+        self.cudagraph = cudagraph
+        self.warmup_steps = warmup_steps
+        self._reset_execution()
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        # Compiled callables and captured pointers are local to a running learner.
+        self._reset_execution()
+
+    def _reset_execution(self) -> None:
+        self._train_step = None
+        self._graph_signature = None
+        self._owner = None
+        self._grad_buffers = None
+        self._module_storage = None
+
+    @staticmethod
+    def _batch_signature(batch: TensorDictBase) -> tuple:
+        leaves = []
+        device = None
+        for key, value in batch.items(True, True):
+            if (
+                not isinstance(value, torch.Tensor)
+                or not value.is_cuda
+                or value.requires_grad
+            ):
+                raise ValueError("CUDA graph inputs must be detached CUDA tensors.")
+            if device is not None and device != value.device:
+                raise ValueError("CUDA graph inputs must share a single device.")
+            device = value.device
+            leaves.append((key, value.shape, value.dtype))
+        if device is None:
+            raise ValueError("CUDA graph inputs cannot be empty.")
+        return device, batch.batch_size, leaves
+
     @staticmethod
     def _compute_and_clip_grad_norm(
-        optimizer: optim.Optimizer,
+        params: list[nn.Parameter],
         clip_grad_norm: bool,
         clip_norm: float | None,
-    ) -> float:
-        params = []
-        for param_group in optimizer.param_groups:
-            params += param_group["params"]
-
+    ) -> torch.Tensor:
         if clip_grad_norm and clip_norm is not None:
             gn = nn.utils.clip_grad_norm_(params, clip_norm)
         else:
             gn = sum([p.grad.pow(2).sum() for p in params if p.grad is not None]).sqrt()
             if clip_norm is not None:
                 nn.utils.clip_grad_value_(params, clip_norm)
-        return float(gn)
+        return gn.detach()
 
     def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
-        losses_td = trainer.compute_loss(sub_batch)
-
         if trainer.optimizer is None:
             raise RuntimeError(
                 "DefaultOptimizationStepper requires an optimizer. "
@@ -333,6 +483,173 @@ class DefaultOptimizationStepper(OptimizationStepper):
                 "OptimizationStepper that owns its optimizer(s)."
             )
 
+        if self.cudagraph and getattr(trainer, "process_group", None) is not None:
+            raise NotImplementedError("CUDA graph updates require a local learner.")
+        metrics = self._compute_gradients(
+            trainer.loss_module,
+            trainer.optimizer,
+            trainer.clip_grad_norm,
+            trainer.clip_norm,
+            sub_batch,
+            trainer=trainer,
+        )
+        if not self.cudagraph and self.compile_kwargs is None:
+            # Preserve the original eager Trainer metric for logging callbacks.
+            metrics["grad_norm"] = metrics["grad_norm"].to(
+                device=torch.get_default_device(), dtype=torch.get_default_dtype()
+            )
+        trainer.optimizer.step()
+        if self.cudagraph:
+            trainer.optimizer.zero_grad(set_to_none=False)
+        else:
+            trainer.optimizer.zero_grad()
+        return metrics
+
+    def make_forward_backward(
+        self,
+        loss_module: nn.Module,
+        optimizer: optim.Optimizer,
+        *,
+        clip_grad_norm: bool = True,
+        clip_norm: float | None = None,
+    ) -> Callable[[TensorDictBase], TensorDictBase]:
+        """Build a minibatch callable for a custom training loop.
+
+        Each call clears the optimizer's gradients, evaluates the loss, runs
+        backward and clips gradients. Call ``optimizer.step()`` yourself after
+        any scheduling decisions. Use one stepper per learner.
+
+        Args:
+            loss_module (torch.nn.Module): Returns a TensorDict of losses and metrics.
+            optimizer (torch.optim.Optimizer): Owns the parameters to update.
+
+        Keyword Args:
+            clip_grad_norm (bool, optional): Clip by norm if true, otherwise
+                by value. Defaults to ``True``.
+            clip_norm (float, optional): Clipping threshold. Defaults to
+                ``None``, which disables clipping.
+
+        Returns:
+            A callable taking a TensorDict minibatch and returning detached metrics.
+        """
+
+        def forward_backward(sub_batch: TensorDictBase) -> TensorDictBase:
+            optimizer.zero_grad(set_to_none=not self.cudagraph)
+            return self._compute_gradients(
+                loss_module,
+                optimizer,
+                clip_grad_norm,
+                clip_norm,
+                sub_batch,
+            )
+
+        return forward_backward
+
+    @staticmethod
+    def _gradient_storage(params: list[nn.Parameter]) -> tuple:
+        return tuple(
+            (id(p.grad), p.grad.data_ptr()) if p.grad is not None else None
+            for p in params
+        )
+
+    @staticmethod
+    def _storage_signature(module: nn.Module) -> tuple:
+        # A graph keeps the original addresses even if a registered tensor
+        # is replaced or its storage is reassigned after capture.
+        return tuple(
+            (id(t), t.data_ptr(), t.shape, t.stride(), t.requires_grad)
+            for t in itertools.chain(module.parameters(), module.buffers())
+        )
+
+    def _compute_gradients(
+        self,
+        loss_module: nn.Module,
+        optimizer: optim.Optimizer,
+        clip_grad_norm: bool,
+        clip_norm: float | None,
+        sub_batch: TensorDictBase,
+        *,
+        trainer: Trainer | None = None,
+    ) -> TensorDictBase:
+        compute_loss = trainer.compute_loss if trainer is not None else loss_module
+        # Keep optimizer groups out of Dynamo. Tracing them can change the
+        # optimizer's capturable setting.
+        params = [p for group in optimizer.param_groups for p in group["params"]]
+        if not self.cudagraph and self.compile_kwargs is None:
+            return self._forward_backward(
+                compute_loss, params, clip_grad_norm, clip_norm, sub_batch
+            )
+        signature = (clip_grad_norm, clip_norm)
+        if self.cudagraph:
+            if not isinstance(loss_module, nn.Module):
+                raise TypeError("CUDA graph warmup requires an nn.Module loss.")
+            modes = tuple(module.training for module in loss_module.modules())
+            signature = (*self._batch_signature(sub_batch), *signature, modes)
+        elif signature != self._graph_signature:
+            # Rebind the compiled callable when its clipping options change.
+            self._reset_execution()
+        if self._train_step is None:
+            if self.cudagraph and any(p.device != signature[0] for p in params):
+                raise ValueError(
+                    "Optimizer parameters must be on the input CUDA device."
+                )
+            self._train_step = _prepare_optimization_step(
+                partial(
+                    self._forward_backward,
+                    compute_loss,
+                    params,
+                    clip_grad_norm,
+                    clip_norm,
+                ),
+                sub_batch,
+                loss_module=loss_module,
+                optimizer=optimizer,
+                compile_kwargs=self.compile_kwargs,
+                graph_device=signature[0] if self.cudagraph else None,
+                warmup_steps=self.warmup_steps if self.cudagraph else 0,
+                check_input=self.cudagraph,
+            )
+            self._graph_signature = signature
+            self._owner = (trainer, loss_module, optimizer, params)
+            if self.cudagraph:
+                self._grad_buffers = self._gradient_storage(params)
+                self._module_storage = self._storage_signature(loss_module)
+        else:
+            original_owner, module, opt, original_params = self._owner
+            if (
+                trainer is not original_owner
+                or loss_module is not module
+                or opt is not optimizer
+                or len(original_params) != len(params)
+                or any(p is not q for p, q in zip(params, original_params))
+            ):
+                raise RuntimeError(
+                    "Use a new stepper when changing trainers, losses or optimizers."
+                )
+            if signature != self._graph_signature:
+                raise ValueError(
+                    "CUDA graph input keys, shapes, dtypes, device, clipping settings and module training modes must stay fixed."
+                )
+            if self.cudagraph:
+                if self._storage_signature(loss_module) != self._module_storage:
+                    raise RuntimeError(
+                        "Captured parameters or buffers changed. Update them in place or rebuild the graph."
+                    )
+                if self._gradient_storage(params) != self._grad_buffers:
+                    raise RuntimeError(
+                        "CUDA graph gradient buffers changed. Avoid setting gradients to None during replay."
+                    )
+        return self._train_step(sub_batch)
+
+    def _forward_backward(
+        self,
+        compute_loss: Callable[[TensorDictBase], TensorDictBase],
+        params: list[nn.Parameter],
+        clip_grad_norm: bool,
+        clip_norm: float | None,
+        sub_batch: TensorDictBase,
+    ) -> TensorDictBase:
+        losses_td = compute_loss(sub_batch)
         if self.loss_components is not None:
             items = [
                 item for key, item in losses_td.items() if key in self.loss_components
@@ -343,14 +660,11 @@ class DefaultOptimizationStepper(OptimizationStepper):
         loss.backward()
 
         gn = self._compute_and_clip_grad_norm(
-            trainer.optimizer,
-            trainer.clip_grad_norm,
-            trainer.clip_norm,
+            params,
+            clip_grad_norm,
+            clip_norm,
         )
-        losses_td["grad_norm"] = torch.tensor(gn)
-
-        trainer.optimizer.step()
-        trainer.optimizer.zero_grad()
+        losses_td["grad_norm"] = gn
 
         return losses_td.detach()
 

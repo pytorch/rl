@@ -10,13 +10,11 @@ from typing import Any, Literal, TYPE_CHECKING
 
 import torch
 from tensordict import TensorDictBase
-from tensordict.nn import CudaGraphModule
 
-from torchrl.checkpoint import GlobalRNGState
 from torchrl.modules.models.model_based import RSSMRolloutV3
 from torchrl.objectives.dreamer_v3 import DreamerV3Loss
 from torchrl.objectives.utils import TargetNetUpdater
-from torchrl.trainers.trainers import OptimizationStepper
+from torchrl.trainers.trainers import _prepare_optimization_step, OptimizationStepper
 
 if TYPE_CHECKING:
     from torchrl.trainers import Trainer
@@ -391,30 +389,18 @@ class DreamerV3OptimizationStepper(OptimizationStepper):
         if cudagraph and reference.device.type != "cuda":
             raise RuntimeError("CUDA graph learner updates require CUDA inputs.")
         self._ready = False
-        train_step = self._forward_backward
         if compile_train_step:
             self._check_compile_support()
             self._select_scan_backends()
-            train_step = torch.compile(train_step, mode=self.compile_mode)
-        if cudagraph:
-            train_step = CudaGraphModule(
-                train_step, warmup=self.warmup_steps, device=reference.device
-            )
-        rng = GlobalRNGState()
-        rng_state = rng.state_dict()
-        buffers = [
-            (buffer, buffer.detach().clone()) for buffer in self.loss_module.buffers()
-        ]
-        try:
-            for _ in range(self.warmup_steps):
-                train_step(sample)
-            self.optimizer.zero_grad(set_to_none=False)
-        finally:
-            with torch.no_grad():
-                for buffer, saved in buffers:
-                    buffer.copy_(saved)
-            rng.load_state_dict(rng_state)
-        self._train_step = train_step
+        self._train_step = _prepare_optimization_step(
+            self._forward_backward,
+            sample,
+            loss_module=self.loss_module,
+            optimizer=self.optimizer,
+            compile_kwargs={"mode": self.compile_mode} if compile_train_step else None,
+            graph_device=reference.device if cudagraph else None,
+            warmup_steps=self.warmup_steps,
+        )
         self._ready = True
 
     def step(
