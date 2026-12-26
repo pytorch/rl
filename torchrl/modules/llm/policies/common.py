@@ -1586,6 +1586,40 @@ class LLMWrapperBase(TensorDictModuleBase):
             padding_side="left",
         )
 
+    def _text_token_batch(
+        self, td: TensorDictBase, ids: torch.Tensor, attention: torch.Tensor
+    ) -> TensorDictBase:
+        """Move labels from the input text's padding layout to the tokenizer's."""
+        assistant = self._input_assistant_mask(td)
+        if assistant is not None:
+            # The tokenizer and the caller's annotations can be on different devices.
+            assistant = assistant.to(device=ids.device, dtype=torch.bool)
+            keep = td.get(
+                (self.masks_key, "all_attention_mask"),
+                None,
+                as_padded_tensor=bool(td.ndim),
+                padding_side="left",
+                padding_value=False,
+            )
+            if keep is not None:
+                # The same text can be rebatched with different padding on either side.
+                keep = keep.to(device=ids.device, dtype=torch.bool)
+                if not torch.equal(keep.sum(-1), attention.sum(-1)):
+                    raise ValueError(
+                        "The text and the supplied masks must describe the same tokens in each row."
+                    )
+                aligned = torch.zeros_like(attention, dtype=torch.bool)
+                aligned[attention.bool()] = assistant[keep]
+                assistant = aligned
+            else:
+                # Without input attention, text masks follow left padding.
+                left = ids.size(-1) - assistant.size(-1)
+                if left:
+                    assistant = torch.nn.functional.pad(
+                        assistant, (left, 0), value=False
+                    )
+        return self._token_batch(ids, attention, assistant)
+
     @staticmethod
     def _token_batch(
         ids: torch.Tensor,

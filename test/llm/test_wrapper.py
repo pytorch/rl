@@ -4675,19 +4675,20 @@ class TestTRLInterop:
 
 
 class TestMaskPreservation:
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
     @pytest.mark.parametrize(
         "padded_input,pad_output",
         [(False, False), (False, True), (True, False), (True, True)],
     )
     def test_logprobs_keeps_token_annotations(
-        self, transformers_instance, padded_input, pad_output
+        self, transformers_instance, input_mode, padded_input, pad_output
     ):
         model, tokenizer = transformers_instance
         key = ("custom", "masks")
         actor = TransformersWrapper(
             model,
             tokenizer=tokenizer,
-            input_mode="tokens",
+            input_mode=input_mode,
             generate=False,
             return_log_probs=True,
             masks_key=key,
@@ -4698,14 +4699,23 @@ class TestMaskPreservation:
         ids, keep = enc["input_ids"], enc["attention_mask"].bool()
         assistant = torch.tensor([[False, True], [True, False]])
         rows = []
-        for i in range(len(texts)):
+        for i, text in enumerate(texts):
             select = slice(None) if padded_input else keep[i]
             row = TensorDict(batch_size=[])
-            row["tokens"] = Tokens(full=ids[i, select])
+            if input_mode == "tokens":
+                row["tokens"] = Tokens(full=ids[i, select])
+            else:
+                row["text"] = Text(full=text)
             row[key] = Masks(
                 all_attention_mask=keep[i, select],
                 all_assistant_mask=assistant[i, select],
             )
+            if input_mode == "text" and padded_input:
+                # The source batch had one more padding column on the right.
+                row[key].all_attention_mask = torch.nn.functional.pad(keep[i], (0, 1))
+                row[key].all_assistant_mask = torch.nn.functional.pad(
+                    assistant[i], (0, 1)
+                )
             rows.append(row)
 
         out = actor(lazy_stack(rows))
@@ -4758,6 +4768,29 @@ class TestMaskPreservation:
         )
         td = TensorDict(tokens=Tokens(full=torch.tensor([[3, 4]])), batch_size=[1])
         assert "all_assistant_mask" not in actor(td)["masks"].keys()
+
+    def test_extra_tokenizer_padding(self, transformers_instance):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="text",
+            generate=False,
+            tokenizer_kwargs={"pad_to_multiple_of": 4},
+            pad_output=True,
+        )
+        td = TensorDict(
+            text=Text(full=["hi", "hello world"]),
+            masks=Masks(
+                all_assistant_mask=torch.tensor([[False, True], [False, True]])
+            ),
+            batch_size=[2],
+        )
+        out = actor(td)
+        assert (
+            out["masks", "all_assistant_mask"][:, :4].tolist()
+            == [[False, False, False, True]] * 2
+        )
 
 
 if __name__ == "__main__":

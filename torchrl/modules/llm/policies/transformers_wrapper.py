@@ -1548,40 +1548,10 @@ class TransformersWrapper(LLMWrapperBase):
         text_obj.full = text
         out.set(self.text_key, text_obj)
 
-        tokens_obj = Tokens._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
+        self._write_transformers_tokens(
+            out,
+            self._text_token_batch(td, tokens_full_padded, attention_mask_full_padded),
         )
-        if self.pad_output:
-            tokens_obj.full = tokens_full_padded
-        else:
-            input_ids_full_unpadded = _unpad_tensors(
-                tokens_full_padded, attention_mask_full_padded, as_nested=False
-            )
-            tokens_obj.full = input_ids_full_unpadded
-        tokens_obj.response = None
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        masks_obj = Masks._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(
-                (self.masks_key, "all_assistant_mask")
-            )
-        else:
-            attention_mask_full_unpadded = _unpad_tensors(
-                attention_mask_full_padded.bool(),
-                attention_mask_full_padded,
-                as_nested=False,
-            )
-            masks_obj.all_attention_mask = attention_mask_full_unpadded
-            masks_obj.all_assistant_mask = td.get(
-                (self.masks_key, "all_assistant_mask"), as_list=True
-            )
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
 
         if not logits_only:
             log_probs_obj = LogProbs._from_tensordict(
