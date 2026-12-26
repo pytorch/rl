@@ -658,6 +658,9 @@ class CrossQLoss(LossModule):
         """
         tensordict = tensordict.copy()
         # # compute next action
+        # The actor samples the target action in eval mode: its normalization layers
+        # read their running statistics and are not updated by this sample.
+        self.actor_network.eval()
         with torch.no_grad():
             with set_exploration_type(
                 ExplorationType.RANDOM
@@ -668,6 +671,7 @@ class CrossQLoss(LossModule):
                 next_dist = self.actor_network.get_dist(next_tensordict)
                 next_action, next_sample_log_prob = sample_and_log_prob(next_dist)
                 next_tensordict.set(self.tensor_keys.action, next_action)
+        self.actor_network.train()
 
         combined = torch.cat(
             [
