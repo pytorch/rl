@@ -76,6 +76,10 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         slice_len (int, optional): Steps per slice. Mutually exclusive with ``num_slices``.
             For batched streaming, one of the two is required and must divide the batch
             size, otherwise a ``ValueError`` is raised. Defaults to ``None``.
+        init_key (str or None, optional): By default, ``"is_init"`` marks the first
+            step of every sampled slice in both streaming and cached modes.
+            Pass ``None`` to preserve only the original episode starts from
+            ``is_first``. This leaves the slice-end flags unchanged.
         replacement (bool, optional): Sample slices with replacement. Defaults to
             ``None`` (enabled for cached slices, disabled for streams).
         pad (bool or float, optional): Short streamed slices use zero for either boolean,
@@ -169,6 +173,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         shuffle: bool = True,
         num_slices: int | None = None,
         slice_len: int | None = None,
+        init_key: Literal["is_init"] | None = "is_init",
         pad: float | bool | None = None,
         replacement: bool | None = None,
         streaming: bool | None = None,
@@ -198,6 +203,9 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
         self.shuffle = shuffle
         self.num_slices = num_slices
         self.slice_len = slice_len
+        if init_key not in ("is_init", None):
+            raise ValueError('OpenX init_key must be "is_init" or None.')
+        self.init_key = init_key
         self.pad = pad
         self.strict_length = strict_length
         if (self.num_slices is not None) and (self.slice_len is not None):
@@ -230,12 +238,14 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     sampler = SliceSampler(
                         num_slices=num_slices,
                         slice_len=slice_len,
+                        init_key=init_key,
                         strict_length=strict_length,
                     )
                 else:
                     sampler = SliceSamplerWithoutReplacement(
                         num_slices=num_slices,
                         slice_len=slice_len,
+                        init_key=init_key,
                         strict_length=strict_length,
                         shuffle=self.shuffle,
                     )
@@ -258,6 +268,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 shuffle=self.shuffle,
                 num_slices=self.num_slices,
                 slice_len=self.slice_len,
+                init_key=init_key,
                 pad=self.pad,
             )
             if sampler is None:
@@ -303,6 +314,7 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     num_slices = 1
                 sampler = SliceSamplerWithoutReplacement(
                     num_slices=num_slices,
+                    init_key=self.init_key,
                     strict_length=False,
                     shuffle=self.shuffle,
                 )
@@ -645,6 +657,7 @@ class _StreamingStorage(Storage):
         num_slices=None,
         slice_len=None,
         pad=None,
+        init_key="is_init",
     ):
         self.shuffle = shuffle
         self.dataset_id = dataset_id
@@ -656,6 +669,7 @@ class _StreamingStorage(Storage):
         self.num_slices = num_slices
         self.slice_len = slice_len
         self.pad = pad
+        self.init_key = init_key
 
     def _init(self):
         if not _has_datasets:
@@ -692,7 +706,12 @@ class _StreamingStorage(Storage):
             _format_data(data, episode)
             data = data[: _episode_len(steps)]
             if self.slice_len is not None:
-                yield _slice_data(data, slice_len=self.slice_len, pad_value=self.pad)
+                yield _slice_data(
+                    data,
+                    slice_len=self.slice_len,
+                    pad_value=self.pad,
+                    init_key=self.init_key,
+                )
             else:
                 yield data
 
@@ -742,7 +761,9 @@ class _StreamingStorage(Storage):
             ).contiguous()
             _format_data(data, episode)
             data = data[: _episode_len(steps)]
-            data = _slice_data(data, slice_len=slice_len, pad_value=self.pad)
+            data = _slice_data(
+                data, slice_len=slice_len, pad_value=self.pad, init_key=self.init_key
+            )
             data_list.append(data)
             total += data.numel()
             episode += 1
@@ -766,6 +787,7 @@ class _StreamingStorage(Storage):
             "truncated": self.truncate,
             "num_slices": self.num_slices,
             "slice_len": self.slice_len,
+            "init_key": self.init_key,
             "pad": self.pad,
         }
 
@@ -786,7 +808,7 @@ class _StreamingStorage(Storage):
         )
 
 
-def _slice_data(data: TensorDict, slice_len, pad_value):
+def _slice_data(data: TensorDict, slice_len, pad_value, init_key):
     if data.shape[-1] < slice_len:
         if pad_value is None:
             raise RuntimeError(
@@ -808,17 +830,18 @@ def _slice_data(data: TensorDict, slice_len, pad_value):
     else:
         raise NotImplementedError(data)
     data = data[..., random_range]
-    # a slice can start mid-episode: mark its first step so recurrent state resets
-    is_init = data.get("is_init")
-    data.set(
-        "is_init",
-        torch.index_fill(
-            is_init,
-            dim=data.ndim - 1,
-            value=True,
-            index=torch.as_tensor(0, device=is_init.device),
-        ),
-    )
+    if init_key is not None:
+        # a slice can start mid-episode: mark its first step so recurrent state resets
+        is_init = data.get(init_key)
+        data.set(
+            init_key,
+            torch.index_fill(
+                is_init,
+                dim=data.ndim - 1,
+                value=True,
+                index=torch.as_tensor(0, device=is_init.device),
+            ),
+        )
     truncated = data.get(("next", "truncated"))
     truncated = torch.index_fill(
         truncated,

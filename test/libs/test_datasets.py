@@ -2931,6 +2931,40 @@ def test_openx_streaming_slices_start_with_is_init(monkeypatch, mode):
     assert window["is_init"].tolist() == [True, False, False, False]
 
 
+@pytest.mark.parametrize(
+    "streaming,replacement", [(True, False), (False, False), (False, True)]
+)
+def test_openx_init_key_none_preserves_episode_starts(
+    monkeypatch, tmp_path, streaming, replacement
+):
+    episodes = [_openx_episode(list(range(length))) for length in (4, 10)]
+    monkeypatch.setitem(
+        sys.modules,
+        "datasets",
+        SimpleNamespace(load_dataset=lambda *args, **kwargs: episodes),
+    )
+    monkeypatch.setattr("torchrl.data.datasets.openx._has_datasets", True)
+    dataset = OpenXExperienceReplay(
+        "fake_id",
+        root=tmp_path,
+        streaming=streaming,
+        replacement=replacement,
+        shuffle=replacement,
+        slice_len=4,
+        init_key=None,
+    )
+    torch.manual_seed(2)
+    samples = [dataset.sample(8)]
+    if streaming:
+        samples.append(torch.cat(list(iter(dataset))))
+    for data in samples:
+        # One slice starts at an episode boundary and one starts mid-episode.
+        episode_starts = data["observation", "state"].squeeze(-1) == 0
+        assert episode_starts.sum() == 1
+        torch.testing.assert_close(data["is_init"], episode_starts)
+        assert data["next", "truncated"][3::4].all()
+
+
 @pytest.mark.skipif(not _has_sklearn, reason="Scikit-learn not found")
 @pytest.mark.parametrize(
     "dataset",
