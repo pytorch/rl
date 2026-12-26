@@ -95,6 +95,25 @@ class DreamerV3Optimizer(torch.optim.Optimizer):
             },
         )
 
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Load the optimizer state, keeping the moment estimates in float32.
+
+        Args:
+            state_dict (dict): State returned by :meth:`state_dict`.
+        """
+        super().load_state_dict(state_dict)
+        # The base class casts the moments to the parameter dtype, which loses
+        # precision for e.g. bfloat16 parameters: take the saved values instead.
+        saved_ids = (i for group in state_dict["param_groups"] for i in group["params"])
+        parameters = (p for group in self.param_groups for p in group["params"])
+        for saved_id, parameter in zip(saved_ids, parameters):
+            if parameter.dtype == torch.float32:
+                continue
+            for name, value in state_dict["state"].get(saved_id, {}).items():
+                self.state[parameter][name] = value.to(
+                    device=parameter.device, dtype=torch.float32
+                )
+
     @torch.no_grad()
     def step(
         self, closure: Callable[[], torch.Tensor] | None = None
