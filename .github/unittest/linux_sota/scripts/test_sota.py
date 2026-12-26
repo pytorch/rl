@@ -2,6 +2,7 @@
 #
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
+import copy
 import importlib.util
 import os
 import subprocess
@@ -14,15 +15,26 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 from tensordict import TensorDict
-from tensordict.nn import composite_lp_aggregate
+from tensordict.nn import composite_lp_aggregate, TensorDictModule
 from torchrl.checkpoint import Checkpoint, resolve_checkpoint_path
+from torchrl.data import Bounded, Unbounded
+from torchrl.envs import GymEnv
+from torchrl.envs.libs.gym import set_gym_backend
+from torchrl.modules.models.decision_transformer import (
+    _DecoupledDT,
+    DecisionTransformer,
+)
+from torchrl.objectives import DTLoss
 
 # Check that we're using the new behavior
 assert (
     not composite_lp_aggregate()
 ), "Composite LP must be set to False. Run this test with COMPOSITE_LP_AGGREGATE=0"
 
+_has_transformers = importlib.util.find_spec("transformers") is not None
+
 commands = {
+    "ddt": """python sota-implementations/decision_transformer/ddt.py checkpoint=$SOTA_LOG_DIR/policy.pt hydra.run.dir=$SOTA_LOG_DIR/ddt""",
     "fql": """python sota-implementations/fql/fql.py \
   device=cpu dataset.name=null dataset.random_frames=64 \
   env.max_episode_steps=20 \
@@ -610,13 +622,18 @@ def run_command(command):
 
 @pytest.mark.parametrize("algo", list(commands))
 def test_commands(algo, monkeypatch, tmp_path):
+    if algo == "ddt" and not _has_transformers:
+        pytest.skip("DDT requires transformers")
     dataset_id = _OFFLINE_DATASETS.get(algo)
     if dataset_id is not None:
         monkeypatch.setenv("HOME", str(tmp_path))
         _write_synthetic_d4rl_dataset(tmp_path, dataset_id)
-    if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
+    if algo in {"ddt", "ppo_mujoco", "sac", "fql", "transitive_rl"}:
         monkeypatch.setenv("SOTA_LOG_DIR", str(tmp_path))
     run_command(commands[algo])
+    if algo == "ddt":
+        state = torch.load(tmp_path / "policy.pt", weights_only=True)
+        assert state["updates"] == state["scheduler_steps"] == 2
     if algo in {"ppo_mujoco", "sac", "fql", "transitive_rl"}:
         scalar_roots = list(tmp_path.rglob("scalars"))
         assert len(scalar_roots) == 1
@@ -640,6 +657,295 @@ def test_commands(algo, monkeypatch, tmp_path):
         assert all(
             name.startswith(("training/", "evaluation/", "timing/"))
             for name in scalar_names
+        )
+
+
+@pytest.fixture
+def ddt_recipe():
+    if not _has_transformers:
+        pytest.skip("DDT requires transformers")
+    directory = (
+        Path(__file__).resolve().parents[4]
+        / "sota-implementations"
+        / "decision_transformer"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "ddt_utils", directory / "ddt_utils.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return directory, module
+
+
+@pytest.fixture
+def ddt_windows():
+    torch.manual_seed(184)
+    obs = torch.randn(4, 6, 3)
+    valid = torch.ones(4, 6, 1, dtype=torch.bool)
+    valid[0] = False
+    valid[1, :2] = False
+    return TensorDict(
+        {
+            "observation_cat": obs,
+            "action_cat": obs[..., :1].tanh(),
+            "return_to_go_cat": obs[..., 1:2],
+            "is_init": torch.zeros_like(valid),
+            ("collector", "mask"): valid,
+        },
+        [4, 6],
+    )
+
+
+def test_ddt_empty_update(ddt_recipe, ddt_windows):
+    _, recipe = ddt_recipe
+    batch = ddt_windows
+    assert recipe._valid_windows(batch).shape == (3, 6)
+    actor = TensorDictModule(
+        _DecoupledDT(
+            3,
+            1,
+            DecisionTransformer.DTConfig(n_embd=16, n_head=2, n_layer=1, n_inner=32),
+        ),
+        [
+            "observation_cat",
+            "action_cat",
+            "return_to_go_cat",
+            ("collector", "mask"),
+            "is_init",
+        ],
+        ["action"],
+    ).train()
+    loss = DTLoss(actor, loss_function="l2")
+    loss.set_keys(action_target="action_cat")
+    optimizer = torch.optim.Adam(loss.parameters(), lr=0.001, weight_decay=0.01)
+    schedule = torch.optim.lr_scheduler.StepLR(optimizer, 1, gamma=0.5)
+    torch.manual_seed(123)
+    valid = batch["collector", "mask"].squeeze(-1)
+    expected = (
+        (actor(batch.copy())["action"][valid] - batch["action_cat"][valid])
+        .square()
+        .mean()
+    )
+    batch["shifted_valid"] = valid.clone()
+    torch.manual_seed(123)
+    value = recipe._update(batch, loss, optimizer, schedule, 0.25)
+    torch.testing.assert_close(value, expected)
+    assert schedule.last_epoch == 1 and optimizer.state
+    assert any(state["exp_avg"].abs().sum() > 0 for state in optimizer.state.values())
+    before = copy.deepcopy(
+        (actor.state_dict(), optimizer.state_dict(), schedule.state_dict())
+    )
+    conflict = batch.clone()
+    conflict["shifted_valid"] = torch.zeros_like(batch["is_init"])
+    with pytest.raises(ValueError, match="shifted_valid"):
+        recipe._update(conflict, loss, optimizer, schedule, 0.25)
+    assert recipe._update(batch[:1], loss, optimizer, schedule, 0.25) is None
+    torch.testing.assert_close(
+        (actor.state_dict(), optimizer.state_dict(), schedule.state_dict()),
+        before,
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_ddt_invalid_windows(ddt_recipe, ddt_windows):
+    _, recipe = ddt_recipe
+    for key, value, reason in [
+        ("shifted_valid", torch.zeros(4, 6, 1, dtype=torch.bool), "shifted_valid"),
+        ("shifted_valid", ddt_windows["collector", "mask"].float(), "shifted_valid"),
+        (
+            "shifted_valid",
+            ddt_windows["collector", "mask"].expand(4, 6, 2),
+            "shifted_valid",
+        ),
+        ("action_cat", torch.full((4, 6, 1), float("nan")), "finite"),
+        ("action_cat", torch.full((4, 6, 1), 2.0), "Normalize"),
+        ("return_to_go_cat", torch.ones(4, 6, 2), "one return"),
+        (("collector", "mask"), torch.ones(4, 6, 1), "boolean"),
+        ("is_init", torch.ones(4, 6, 1, dtype=torch.bool), "valid step"),
+    ]:
+        data = ddt_windows.clone()
+        data[key] = value
+        with pytest.raises(ValueError, match=reason):
+            recipe._valid_windows(data)
+
+
+def test_ddt_saturated_actions(ddt_recipe):
+    _, recipe = ddt_recipe
+    spec = Bounded(torch.tensor([0.1, -0.3]), torch.tensor([0.3, -0.1]), shape=(2,))
+
+    class Saturated(torch.nn.Module):
+        def forward(self, observation, action, target, valid, starts):
+            return observation
+
+    prefix = recipe._Prefix(
+        Saturated(), {"loc": 0.0, "scale": 1.0, "return_scale": 1.0}, spec
+    )
+    prediction = torch.tensor([[-1.0, 1.0]])
+    args = (torch.zeros_like(prediction), torch.ones(1, 1), torch.zeros(1))
+    action = prefix(prediction, *args)
+    assert spec.is_in(action)
+    torch.testing.assert_close(
+        action, torch.stack([spec.low[0], spec.high[1]]), rtol=0, atol=0
+    )
+    for value in (torch.inf, -torch.inf, torch.nan):
+        with pytest.raises(FloatingPointError, match="Non-finite DDT action"):
+            prefix(prediction.fill_(value), *args)
+
+
+def test_ddt_quantized_history(ddt_recipe):
+    _, recipe = ddt_recipe
+    step = torch.finfo(torch.float32).eps
+    low = torch.tensor([1, -1 - step, 1, -1, -1e20, 0.1])
+    high = torch.tensor([1 + step, -1, 1 + 3 * step, 1, 0.1, 1e20])
+    spec = Bounded(low, high, shape=low.shape)
+
+    class Echo(torch.nn.Module):
+        def forward(self, observation, action, target, valid, starts):
+            self.history = action
+            return observation
+
+    model = Echo()
+    prefix = recipe._Prefix(
+        model, {"loc": 0.0, "scale": 1.0, "return_scale": 1.0}, spec
+    )
+    previous = torch.stack([low, low, high])
+    for value, expected in [(-1, low), (1, high)]:
+        action = prefix(
+            torch.full_like(previous, value),
+            previous,
+            torch.zeros(3, 1),
+            torch.tensor([2]),
+        )
+        torch.testing.assert_close(action, expected, rtol=0, atol=0)
+        torch.testing.assert_close(model.history[0], -torch.ones_like(low))
+        torch.testing.assert_close(model.history[1], torch.ones_like(low))
+        assert not model.history[-1].any()
+
+    # The first two dimensions have no representable interior action.
+    prediction = torch.full_like(previous, 0.25)
+    action = prefix(prediction, previous, torch.zeros(3, 1), torch.tensor([2]))
+    expected = (low.double() * 0.375 + high.double() * 0.625).float()
+    torch.testing.assert_close(action, expected, atol=0, rtol=0)
+    previous[-1] = action
+    prefix(prediction, previous, torch.zeros(3, 1), torch.tensor([1]))
+    reference = 2 * (action.double() - low) / (high.double() - low) - 1
+    torch.testing.assert_close(model.history[1], reference.float(), atol=0, rtol=0)
+    assert not model.history[[0, 2]].any()
+
+
+def test_ddt_episode_windows(ddt_recipe):
+    _, recipe = ddt_recipe
+    steps = torch.arange(5, dtype=torch.float32)[:, None]
+    episode = TensorDict(
+        {
+            "observation": steps,
+            "action": -steps / 4,
+            ("next", "reward"): steps + 1,
+            ("next", "done"): steps == 4,
+        },
+        [5],
+    )
+    windows = recipe._episode_windows(episode, context=2, return_scale=0.5)
+    assert windows["return_to_go_cat"].flatten().tolist() == [7.5, 7, 6, 4.5]
+    assert windows["is_init"].flatten().tolist() == [True, False, False, False]
+    assert windows["collector", "mask"].all()
+    torch.testing.assert_close(windows["observation_cat"].flatten(), steps[:4, 0])
+    torch.testing.assert_close(windows["action_cat"].flatten(), -steps[:4, 0] / 4)
+    for index in (1, 4):
+        broken = episode.clone()
+        broken["next", "done"][index].logical_not_()
+        with pytest.raises(ValueError, match="last transition"):
+            recipe._episode_windows(broken, context=2, return_scale=0.5)
+
+
+def test_ddt_offline_rollout(ddt_recipe, ddt_windows, tmp_path):
+    directory, recipe = ddt_recipe
+    checkpoint = tmp_path / "ddt.pt"
+    args = [
+        sys.executable,
+        str(directory / "ddt.py"),
+        f"checkpoint={checkpoint}",
+        f"hydra.run.dir={tmp_path}",
+        "normalization.loc=[1,2,3]",
+        "normalization.scale=[2,3,4]",
+        "normalization.return_scale=2.0",
+        "loss.loss_function=l1",
+    ]
+    ddt_windows[:1].clone().memmap_(tmp_path / "empty")
+    failed = subprocess.run(
+        [*args, f"windows={tmp_path}/empty"], capture_output=True, text=True
+    )
+    assert (
+        failed.returncode
+        and "No valid steps" in failed.stderr
+        and not checkpoint.exists()
+    )
+    ddt_windows.memmap_(tmp_path / "mixed")
+    trained = subprocess.run(
+        [*args, f"windows={tmp_path}/mixed"], capture_output=True, text=True, check=True
+    )
+    assert "Update 2, l1" in trained.stdout + trained.stderr
+    state = torch.load(checkpoint, weights_only=True)
+    assert state["updates"] == state["scheduler_steps"] == 2
+    for obs_dtype, act_dtype, key in [
+        (torch.float32, torch.float64, "action"),
+        (torch.float32, torch.int64, "action"),
+        (torch.float64, torch.float32, "observation"),
+    ]:
+        incompatible = SimpleNamespace(
+            observation_spec_unbatched={"observation": Unbounded(3, dtype=obs_dtype)},
+            action_spec_unbatched=Bounded(-2, 2, (1,), dtype=act_dtype),
+        )
+        with pytest.raises(TypeError, match=f"float32 {key}"):
+            recipe._restore(checkpoint, incompatible, target=9.0, context=3)
+    reference = _DecoupledDT(3, 1, state["config"]).eval()
+    reference.load_state_dict(state["weights"])
+    with set_gym_backend("gymnasium"):
+        base = GymEnv("Pendulum-v1", max_episode_steps=5, device="cpu")
+    # The last two finite targets exceed the reset and scaled ranges respectively.
+    for target in (float("nan"), float("inf"), -float("inf"), 3.4028235e38, 2e38):
+        with pytest.raises(ValueError, match="target.*float32"):
+            recipe._restore(checkpoint, base, target=target, context=3)
+    env, policy = recipe._restore(checkpoint, base, target=9.0, context=3)
+    env.set_seed(62)
+    try:
+        with torch.no_grad():
+            traj = env.rollout(9, policy, break_when_any_done=False)
+            invalid = env.reset()
+            invalid["targets"].fill_(float("nan"))
+            with pytest.raises(FloatingPointError, match="Non-finite DDT action"):
+                policy(invalid)
+    finally:
+        env.close()
+    assert traj["ddt_step"].flatten().tolist() == [0, 1, 2, 3, 4, 0, 1, 2, 3]
+    assert traj["next", "reward"].abs().sum() > 0
+    for t in range(9):
+        reset = 0 if t < 5 else 5
+        start = max(reset, t - 2)
+        obs = traj["observation"][start : t + 1]
+        torch.testing.assert_close(traj["obs_history"][t, -len(obs) :], obs)
+        history = traj["action"][start:t] / 2
+        if t > start:
+            torch.testing.assert_close(
+                traj["previous_actions"][t, -len(history) :], 2 * history
+            )
+        acts = torch.cat((history, history.new_zeros(1, 1)))
+        rewards = traj["next", "reward"][reset:t]
+        targets = (
+            9 - torch.cat((rewards.new_zeros(1, 1), rewards.cumsum(0)))[start - reset :]
+        )
+        torch.testing.assert_close(traj["targets"][t, -len(obs) :], targets)
+        valid = torch.ones(len(obs), dtype=torch.bool)
+        expected = reference(
+            (obs - torch.tensor([1, 2, 3])) / torch.tensor([2, 3, 4]),
+            acts,
+            targets * 2.0,
+            valid,
+            ~valid,
+        )
+        torch.testing.assert_close(
+            traj["action"][t], 2 * expected[-1], atol=2e-6, rtol=0
         )
 
 
