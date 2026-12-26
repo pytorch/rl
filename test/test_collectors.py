@@ -3229,6 +3229,37 @@ if __name__ == "__main__":
             f"redundant get(timeout=_TIMEOUT) calls likely regressed (issue #3840)"
         )
 
+    def test_multi_async_state_dict_during_rollout(self, monkeypatch):
+        """Regression test: ``state_dict()`` between batches froze MultiAsyncCollector.
+
+        Main asks a worker for its next rollout before yielding a batch. A
+        ``state_dict()`` call (e.g. a trainer checkpoint) then reaches the worker
+        mid-rollout. The worker used to discard that rollout and wait for a new
+        command, while main waited for the rollout: neither process moved again.
+        """
+        # Make main raise instead of waiting forever if a rollout never arrives.
+        monkeypatch.setattr("torchrl.collectors._multi_async._MAX_IDLE_COUNT", 10)
+        frames_per_batch = 10
+        total_frames = 3 * frames_per_batch
+        # Each rollout takes ~0.5s, so state_dict() reaches the worker mid-rollout.
+        make_env = functools.partial(
+            self.FixedIDEnv, env_id=0, max_steps=100, step_sleep=0.05
+        )
+        collector = MultiAsyncCollector(
+            create_env_fn=[make_env],
+            policy=RandomPolicy(make_env().action_spec),
+            frames_per_batch=frames_per_batch,
+            total_frames=total_frames,
+        )
+        try:
+            collected = 0
+            for batch in collector:
+                collected += batch.numel()
+                collector.state_dict()
+        finally:
+            collector.shutdown()
+        assert collected == total_frames
+
     def test_collector_next_method(self):
         """Non-regression test: next() should work correctly after __iter__.
 
