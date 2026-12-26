@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-25T06:22:37.620269+00:00",
+  "generated_at": "2026-12-26T06:15:01.536983+00:00",
   "analysis_period": {
-    "start": "2026-12-21",
-    "end": "2026-12-25",
+    "start": "2026-12-22",
+    "end": "2026-12-26",
     "runs_analyzed": 60
   },
   "summary": {
-    "total_tests": 33349,
+    "total_tests": 33357,
     "flaky_count": 2,
     "new_flaky_count": 2,
     "resolved_count": 0
@@ -14,44 +14,38 @@
   "flaky_tests": [
     {
       "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac]",
-      "executions": 23,
-      "failures": 7,
-      "failure_rate": 0.3043,
-      "flaky_score": 0.6087,
-      "passed": 16,
-      "failed": 7,
+      "executions": 28,
+      "failures": 2,
+      "failure_rate": 0.0714,
+      "flaky_score": 0.0571,
+      "passed": 26,
+      "failed": 2,
       "error": 0,
       "reruns": 0,
-      "avg_duration": 2.319,
+      "avg_duration": 3.143,
       "recent_failures": [
-        "2026-12-21T22:06:29Z",
-        "2026-12-21T22:08:05Z",
-        "2026-12-22T03:54:41Z",
         "2026-12-22T06:07:10Z",
         "2026-12-22T06:25:11Z"
       ],
-      "first_seen_flaky": "2026-12-21T21:42:08Z",
+      "first_seen_flaky": "2026-12-22T06:07:10Z",
       "is_new": true
     },
     {
       "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[satellite-sac-async]",
-      "executions": 23,
-      "failures": 7,
-      "failure_rate": 0.3043,
-      "flaky_score": 0.6087,
-      "passed": 16,
-      "failed": 7,
+      "executions": 28,
+      "failures": 2,
+      "failure_rate": 0.0714,
+      "flaky_score": 0.0571,
+      "passed": 26,
+      "failed": 2,
       "error": 0,
       "reruns": 0,
-      "avg_duration": 4.428,
+      "avg_duration": 5.954,
       "recent_failures": [
-        "2026-12-21T22:06:29Z",
-        "2026-12-21T22:08:05Z",
-        "2026-12-22T03:54:41Z",
         "2026-12-22T06:07:10Z",
         "2026-12-22T06:25:11Z"
       ],
-      "first_seen_flaky": "2026-12-21T21:42:08Z",
+      "first_seen_flaky": "2026-12-22T06:07:10Z",
       "is_new": true
     }
   ],
