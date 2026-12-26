@@ -1555,6 +1555,47 @@ class TestMujoco:
         assert torch.isfinite(td.get(("next", "reward"))).all()
         env.close()
 
+    @pytest.mark.parametrize("backend", _VMAP_BACKENDS)
+    def test_partial_reset_keeps_other_envs_state(self, tmp_path, backend):
+        # The filtered position servo carries an activation state (``act``)
+        # that drives the next step: a partial reset must not touch it, or
+        # any other state, in the envs it does not reset.
+        xml = tmp_path / "servo.xml"
+        xml.write_text(
+            """<mujoco><option timestep="0.002"/><worldbody>
+            <body name="arm" pos="0 0 1"><joint name="hinge" axis="0 1 0"/>
+            <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.04" mass="1"/>
+            </body></worldbody><actuator>
+            <position joint="hinge" kp="10" timeconst="0.05" ctrlrange="-1 1"/>
+            </actuator></mujoco>"""
+        )
+
+        class _ServoEnv(MujocoEnv):
+            def _compute_reward(self, state, action, next_state):
+                return torch.zeros(self.num_envs, 1, device=self.device)
+
+            def _compute_done(self, state, next_state):
+                return torch.zeros(
+                    self.num_envs, 1, dtype=torch.bool, device=self.device
+                )
+
+        env = _ServoEnv(xml_path=xml, backend=backend, num_envs=3, seed=0)
+        twin = _ServoEnv(xml_path=xml, backend=backend, num_envs=3, seed=0)
+        action = torch.ones(3, 1, device=env.device)
+        td, twin_td = env.reset(), twin.reset()
+        for _ in range(10):
+            td = env.step(td.set("action", action))["next"]
+            twin_td = twin.step(twin_td.set("action", action))["next"]
+        td["_reset"] = torch.tensor([[True], [False], [False]], device=env.device)
+        td = env.reset(td)
+        td = env.step(td.set("action", -action))["next"]
+        twin_td = twin.step(twin_td.set("action", -action))["next"]
+        torch.testing.assert_close(
+            td["observation"][1:], twin_td["observation"][1:], rtol=0, atol=1e-6
+        )
+        env.close()
+        twin.close()
+
     # ------------------------------------------------------------------
     # Satellite: spec, dim sanity, finite singularity reward.
     # ------------------------------------------------------------------
