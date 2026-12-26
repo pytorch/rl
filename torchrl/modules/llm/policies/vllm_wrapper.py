@@ -4,7 +4,6 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
-import collections
 import importlib.util
 import threading
 import warnings
@@ -23,7 +22,6 @@ from tensordict import (
 from tensordict.tensorclass import from_dataclass, TensorClass
 from tensordict.utils import NestedKey
 from torch import distributions as D
-from torch.nn.utils.rnn import pad_sequence
 
 from torchrl._utils import logger as torchrl_logger
 from torchrl.envs.utils import _classproperty
@@ -1000,106 +998,10 @@ class vLLMWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        # Check for existing tokens when prefer_tokens=True
-        # This enables token-first inference for KV cache consistency
-        existing_tokens = None
-        if self.prefer_tokens:
-            # Primary: tokens.prompt (from IncrementalTokenizer)
-            existing_tokens = tensordict_input.get((self.tokens_key, "prompt"), None)
-            if existing_tokens is None:
-                # Fallback: tokens.full (for backward compatibility)
-                existing_tokens = tensordict_input.get((self.tokens_key, "full"), None)
-
-        tokens_prompt_padded = None
-        tokens_prompt_unpadded = None
-
-        if existing_tokens is not None:
-            # Use existing tokens directly - skip tokenization for KV cache consistency
-            # Handle different token storage formats:
-            # - list: from manual construction or as_list=True retrieval
-            # - nested tensor: from IncrementalTokenizer (torch.nested.as_nested_tensor)
-            # - regular tensor: padded tensor
-            if isinstance(existing_tokens, list):
-                tokens_list = existing_tokens
-            elif (
-                isinstance(existing_tokens, torch.Tensor) and existing_tokens.is_nested
-            ):
-                # Unbind nested tensor to get list of tensors
-                tokens_list = list(existing_tokens.unbind(0))
-            else:
-                # Already a padded tensor - extract non-padded sequences
-                tokens_list = [
-                    tokens[tokens != self.padding_value] for tokens in existing_tokens
-                ]
-
-            if self.pad_output:
-                tokens_prompt_padded = pad_sequence(
-                    tokens_list,
-                    batch_first=True,
-                    padding_value=self.padding_value,
-                    padding_side="left",
-                )
-            else:
-                tokens_prompt_unpadded = tokens_list
-
-            # Still need text_prompt for output, but we can derive it from tokens
-            text_prompt = self.tokenizer.batch_decode(
-                tokens_list,
-                skip_special_tokens=False,
-            )
-        else:
-            # Fall back to tokenizing from history (original behavior)
-            # Apply chat template
-            tokenizer_kwargs = {}
-            if self.chat_template_name is not None:
-                tokenizer_kwargs.setdefault(
-                    "chat_template_name", self.chat_template_name
-                )
-            if self.chat_template is not None:
-                tokenizer_kwargs.setdefault("chat_template", self.chat_template)
-            tokenizer_kwargs.setdefault("add_generation_prompt", True)
-            text_prompt = history.apply_chat_template(
-                tokenizer=self.tokenizer, **tokenizer_kwargs
-            )
-
-            tokenizer_kwargs.setdefault("return_assistant_tokens_mask", False)
-            tokenizer_kwargs.setdefault("tokenize", True)
-            tokenizer_kwargs.setdefault("padding", False)
-            tokenizer_kwargs.setdefault("return_dict", True)
-            response_struct = history.apply_chat_template(
-                tokenizer=self.tokenizer, **tokenizer_kwargs
-            )
-            if self.pad_output:
-                tokens_prompt_padded = response_struct.get(
-                    "input_ids",
-                    as_padded_tensor=True,
-                    padding_value=self.padding_value,
-                    padding_side="left",
-                )
-            else:
-                tokens_prompt_unpadded = response_struct.get("input_ids", as_list=True)
-
-        result = self._generate_from_tokens(
-            tokens_prompt_padded=tokens_prompt_padded,
-            tokens_prompt_unpadded=tokens_prompt_unpadded,
-            sampling_params=sampling_params,
-            out=out,
+        prompt, text_prompt = self._history_prompt(
+            tensordict_input, history, padded=self.pad_output
         )
-
-        # Generate using text path
-        if self.pad_output:
-            result[(self.tokens_key, "prompt")] = (
-                tokens_prompt_padded
-                if not self.num_samples
-                else tokens_prompt_padded.unsqueeze(1).repeat(1, self.num_samples, 1)
-            )
-        else:
-            tokens_prompt_nested = torch.nested.as_nested_tensor(tokens_prompt_unpadded)
-            if not self.num_samples:
-                result[(self.tokens_key, "prompt")] = tokens_prompt_nested
-            else:
-                for r in result.unbind(1):
-                    r[(self.tokens_key, "prompt")] = tokens_prompt_nested
+        result = self._generate_from_tokens(prompt, sampling_params, out)
 
         text_result = Text._from_tensordict(result.empty())
         result.set(self.text_key, text_result)
@@ -1119,7 +1021,7 @@ class vLLMWrapper(LLMWrapperBase):
                 )
                 # Earlier assistant turns also belong to the full assistant mask.
                 # Decode just the new tokens using the response part of attention.
-                response_start = tokens_prompt_padded.size(-1)
+                response_start = prompt.size(-1)
                 text_response_tokens = [
                     ids[keep[response_start:]]
                     for ids, keep in zip(text_response_tokens, attention, strict=True)
@@ -1334,24 +1236,8 @@ class vLLMWrapper(LLMWrapperBase):
                 f"but found keys: {list(td.keys())}"
             )
 
-        tokens_prompt_padded = None
-        tokens_prompt_unpadded = None
-        if self.pad_output:
-            tokens_prompt_padded = td.get(self.input_key)
-        else:
-            tokens_prompt_unpadded = list(td.get(self.input_key, as_list=True))
-            # make sure we remove the padding tokens
-            tokens_prompt_unpadded = [
-                tokens[tokens != self.padding_value]
-                for tokens in tokens_prompt_unpadded
-            ]
-
-        return self._generate_from_tokens(
-            tokens_prompt_unpadded=tokens_prompt_unpadded,
-            tokens_prompt_padded=tokens_prompt_padded,
-            sampling_params=sampling_params,
-            out=out,
-        )
+        prompt = self._vllm_token_inputs(td)
+        return self._generate_from_tokens(prompt, sampling_params, out)
 
     def _from_vllm_logprobs_tokens(
         self, td: TensorDictBase, sampling_params: Any, out: TensorDictBase
@@ -1611,45 +1497,21 @@ class vLLMWrapper(LLMWrapperBase):
         return [ids.tolist() for ids in batch.get("input_ids", as_list=True)]
 
     def _generate_from_tokens(
-        self,
-        tokens_prompt_unpadded: list[torch.Tensor] | None,
-        tokens_prompt_padded: torch.Tensor | None,
-        sampling_params: Any,
-        out: TensorDictBase,
+        self, prompt: TensorDictBase, sampling_params: Any, out: TensorDictBase
     ) -> TensorDictBase:
-        """Generate text from tokens input."""
-        assert isinstance(
-            tokens_prompt_padded, (torch.Tensor, type(None))
-        ), f"tokens_prompt_padded must be torch.Tensor or None, got {type(tokens_prompt_padded)}"
-        assert isinstance(
-            tokens_prompt_unpadded, (list, type(None))
-        ), f"tokens_prompt_unpadded must be list or None, got {type(tokens_prompt_unpadded)}"
-        assert isinstance(
-            sampling_params, SamplingParams
-        ), f"sampling_params must be SamplingParams, got {type(sampling_params)}"
-        assert isinstance(
-            out, TensorDictBase
-        ), f"out must be TensorDictBase, got {type(out)}"
-
-        generate_kwargs = {"sampling_params": sampling_params}
-        args = ()
-        empirical_attention_mask = None
-
-        if tokens_prompt_unpadded is None:
-            # TODO: To be on the safe side, we may do this even in the unpadded case since we're not sure
-            #  the user passed an unpadded tensor in the first place.
-            empirical_attention_mask = tokens_prompt_padded != self.padding_value
-            tokens_prompt_list = self._to_list(
-                tokens_prompt_padded, empirical_attention_mask
-            )
-        else:
-            tokens_prompt_list = self._to_list(tokens_prompt_unpadded, None)
-        generate_kwargs.update({"prompt_token_ids": tokens_prompt_list})
-
-        # Call generate based on model type
-        request_output = self._call_generate(*args, **generate_kwargs)
-
+        """Generate once per prompt, then join each response with its token annotations."""
+        request_output = self._call_generate(
+            sampling_params=sampling_params, prompt_token_ids=self._prompt_ids(prompt)
+        )
         request_output_tc = _RequestOutput_tc.from_request_output(request_output)
+        tokens_prompt_padded = None
+        tokens_prompt_unpadded = None
+        empirical_attention_mask = None
+        if self.pad_output:
+            tokens_prompt_padded = prompt["input_ids"]
+            empirical_attention_mask = prompt["attention_mask"]
+        else:
+            tokens_prompt_unpadded = prompt.get("input_ids", as_list=True)
 
         # Extract response tokens and text
         outputs = (
@@ -1909,57 +1771,6 @@ class vLLMWrapper(LLMWrapperBase):
         log_probs.padded = MetaData(self.pad_output)
         out.set(self.log_probs_key, log_probs)
         return out
-
-    def _to_list(
-        self,
-        tokens_padded: torch.Tensor | list[torch.Tensor],
-        attention_mask_padded: torch.Tensor | None,
-    ) -> list[list[int]]:
-        """Converts a tensor of integers into a masked list (of lists) of integers."""
-        if isinstance(tokens_padded, torch.Tensor):
-            parent = []
-            queue = collections.deque()
-            if attention_mask_padded is None:
-                attention_mask_padded = torch.ones_like(tokens_padded)
-            queue.append((tokens_padded, attention_mask_padded.bool(), parent))
-            while queue:
-                token_tensor, attention_mask_bool, _parent = queue.popleft()
-                if token_tensor.ndim == 1:
-                    _parent.extend(token_tensor[attention_mask_bool].tolist())
-                else:
-                    _parent.extend([[] for _ in range(token_tensor.shape[0])])
-                    queue.extend(
-                        [
-                            (t, m, local_parent)
-                            for t, m, local_parent in zip(
-                                token_tensor, attention_mask_bool, _parent
-                            )
-                        ]
-                    )
-            tokens_list = parent
-        elif isinstance(tokens_padded, list):
-            parent = []
-            queue = collections.deque()
-            queue.append((tokens_padded, parent))
-            while queue:
-                tokens_list, _parent = queue.popleft()
-                if isinstance(tokens_list, list) and isinstance(
-                    tokens_list[0], (list, torch.Tensor)
-                ):
-                    _parent.extend([[] for _ in tokens_list])
-                    queue.extend(
-                        [
-                            (t, local_parent)
-                            for t, local_parent in zip(tokens_list, _parent)
-                        ]
-                    )
-                    continue
-                elif isinstance(tokens_list, torch.Tensor):
-                    tokens_list = tokens_list.tolist()
-                _parent.extend(tokens_list)
-            tokens_list = parent
-
-        return tokens_list
 
     @_classproperty
     def CompletionOutput_tc(cls):

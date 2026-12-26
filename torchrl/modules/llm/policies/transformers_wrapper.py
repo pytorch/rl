@@ -779,7 +779,7 @@ class TransformersWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        prompt, text_prompt = self._history_prompt(td, history)
+        prompt, text_prompt = self._history_prompt(td, history, padded=True)
         if self._device is not None:
             prompt = prompt.to(self._device)
         result = self._generate_from_tokens(prompt, cfg, out)
