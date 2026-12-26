@@ -4675,6 +4675,48 @@ class TestTRLInterop:
 
 
 class TestMaskPreservation:
+    @pytest.mark.parametrize(
+        "padded_input,pad_output",
+        [(False, False), (False, True), (True, False), (True, True)],
+    )
+    def test_logprobs_keeps_token_annotations(
+        self, transformers_instance, padded_input, pad_output
+    ):
+        model, tokenizer = transformers_instance
+        key = ("custom", "masks")
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            return_log_probs=True,
+            masks_key=key,
+            pad_output=pad_output,
+        )
+        texts = ["hi", "hello world"]
+        enc = tokenizer(texts, padding=True, padding_side="left", return_tensors="pt")
+        ids, keep = enc["input_ids"], enc["attention_mask"].bool()
+        assistant = torch.tensor([[False, True], [True, False]])
+        rows = []
+        for i in range(len(texts)):
+            select = slice(None) if padded_input else keep[i]
+            row = TensorDict(batch_size=[])
+            row["tokens"] = Tokens(full=ids[i, select])
+            row[key] = Masks(
+                all_attention_mask=keep[i, select],
+                all_assistant_mask=assistant[i, select],
+            )
+            rows.append(row)
+
+        out = actor(lazy_stack(rows))
+        for i, row in enumerate(out.unbind(0)):
+            select = slice(None) if pad_output else keep[i]
+            torch.testing.assert_close(row["tokens", "full"], ids[i, select])
+            torch.testing.assert_close(row[key].all_attention_mask, keep[i, select])
+            torch.testing.assert_close(
+                row[key].all_assistant_mask, assistant[i, select]
+            )
+
     def test_explicit_attention_keeps_eos_with_same_id_as_pad(
         self, transformers_instance
     ):
@@ -4693,10 +4735,10 @@ class TestMaskPreservation:
         )
         td = TensorDict(
             {
-                "tokens": Tokens(full=torch.tensor([[3, eos]])),
+                "tokens": Tokens(full=torch.tensor([[eos, 3, eos]])),
                 key: Masks(
-                    all_attention_mask=torch.tensor([[True, True]]),
-                    all_assistant_mask=torch.tensor([[False, True]]),
+                    all_attention_mask=torch.tensor([[False, True, True]]),
+                    all_assistant_mask=torch.tensor([[False, False, True]]),
                 ),
             },
             batch_size=[1],
@@ -4704,6 +4746,18 @@ class TestMaskPreservation:
         out = actor(td)
         assert out[0]["tokens", "full"].tolist() == [3, eos]
         assert out[0][key].all_assistant_mask.tolist() == [False, True]
+
+    def test_no_assistant_mask_on_plain_scoring(self, transformers_instance):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            return_log_probs=True,
+        )
+        td = TensorDict(tokens=Tokens(full=torch.tensor([[3, 4]])), batch_size=[1])
+        assert "all_assistant_mask" not in actor(td)["masks"].keys()
 
 
 if __name__ == "__main__":

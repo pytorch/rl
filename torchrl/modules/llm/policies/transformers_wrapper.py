@@ -1610,6 +1610,15 @@ class TransformersWrapper(LLMWrapperBase):
 
         return out
 
+    def _write_transformers_tokens(
+        self, out: TensorDictBase, batch: TensorDictBase, tokens: Tokens | None = None
+    ) -> None:
+        if not self.pad_output:
+            batch = lazy_stack(
+                _unpad_tensors(batch, batch["attention_mask"], as_nested=False)
+            )
+        self._set_full_tokens(out, batch, tokens)
+
     def _from_transformers_generate_tokens(
         self, td: TensorDictBase, cfg: dict | None, out: TensorDictBase
     ) -> TensorDictBase:
@@ -1811,28 +1820,9 @@ class TransformersWrapper(LLMWrapperBase):
             kwargs = self.generate_kwargs
 
         if self.pad_model_input:
-            tokens_full_padded = td.get(
-                self.input_key,
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=pad_val,
-            )
-            # Attention mask: try first the regular entry, then the key provided in the constructor, finally fallback on eager attention mask
-            attention_mask_full_padded = td.get(
-                (self.masks_key, "all_attention_mask"),
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=False,
-            )
-            if attention_mask_full_padded is None:
-                attention_mask_full_padded = td.get(
-                    self.attention_mask_key,
-                    as_padded_tensor=True,
-                    padding_side="left",
-                    padding_value=False,
-                )
-                if attention_mask_full_padded is None:
-                    attention_mask_full_padded = tokens_full_padded != pad_val
+            batch = self._token_inputs(td, pad_val)
+            tokens_full_padded = batch["input_ids"]
+            attention_mask_full_padded = batch["attention_mask"]
 
             (
                 log_probs_full_padded,
@@ -1911,6 +1901,12 @@ class TransformersWrapper(LLMWrapperBase):
                 padding_side="left",
             )
 
+            batch = self._token_batch(
+                tokens_full_padded,
+                attention_mask_full_padded,
+                self._input_assistant_mask(td),
+            )
+
         # Build output TensorClass objects
         text_obj = Text._from_tensordict(
             TensorDict(batch_size=out.batch_size).to_lazystack(0)
@@ -1920,40 +1916,7 @@ class TransformersWrapper(LLMWrapperBase):
         text_obj.full = None
         out.set(self.text_key, text_obj)
 
-        tokens_obj = Tokens._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if not self.pad_output:
-            input_ids_full_unpadded = _unpad_tensors(
-                tokens_full_padded, attention_mask_full_padded, as_nested=False
-            )
-            tokens_obj.full = input_ids_full_unpadded
-        else:
-            tokens_obj.full = tokens_full_padded
-        tokens_obj.response = None
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        masks_obj = Masks._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            masks_obj.all_assistant_mask = td.get(
-                (self.masks_key, "all_assistant_mask")
-            )
-        else:
-            masks_obj.all_attention_mask = _unpad_tensors(
-                attention_mask_full_padded.bool(),
-                attention_mask_full_padded,
-                as_nested=False,
-            )
-            masks_obj.all_assistant_mask = td.get(
-                (self.masks_key, "all_assistant_mask"), as_list=True
-            )
-
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
+        self._write_transformers_tokens(out, batch)
 
         if not logits_only:
             log_probs_obj = LogProbs._from_tensordict(

@@ -14,7 +14,7 @@ from functools import wraps
 from typing import Any, Literal, overload, TYPE_CHECKING
 
 import torch
-from tensordict import lazy_stack, NestedKey, TensorDictBase
+from tensordict import lazy_stack, MetaData, NestedKey, TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModuleBase
 from tensordict.tensorclass import TensorClass
 from torch import distributions as D
@@ -1556,6 +1556,68 @@ class LLMWrapperBase(TensorDictModuleBase):
         if isinstance(val, torch.Tensor):
             raise ValueError("Expected a list of tensors - not padded, got a tensor")
         return val
+
+    def _token_inputs(self, td: TensorDictBase, pad_id: int | None) -> TensorDictBase:
+        """Read one sequence or a left-padded batch with its token annotations."""
+        padding = {"as_padded_tensor": True, "padding_side": "left"} if td.ndim else {}
+        ids = td.get(self.input_key, padding_value=pad_id, **padding)
+        attention = td.get(
+            (self.masks_key, "all_attention_mask"), None, padding_value=False, **padding
+        )
+        if attention is None:
+            attention = td.get(
+                self.attention_mask_key, None, padding_value=False, **padding
+            )
+        if attention is None:
+            attention = (
+                ids.ne(pad_id)
+                if pad_id is not None
+                else torch.ones_like(ids, dtype=torch.bool)
+            )
+        assistant = self._input_assistant_mask(td)
+        return self._token_batch(ids, attention, assistant)
+
+    def _input_assistant_mask(self, td: TensorDictBase) -> torch.Tensor | None:
+        return td.get(
+            (self.masks_key, "all_assistant_mask"),
+            None,
+            as_padded_tensor=bool(td.ndim),
+            padding_value=False,
+            padding_side="left",
+        )
+
+    @staticmethod
+    def _token_batch(
+        ids: torch.Tensor,
+        attention: torch.Tensor,
+        assistant: torch.Tensor | None = None,
+    ) -> TensorDictBase:
+        """Keep each token and its annotations at the same batch and time index."""
+        batch = TensorDict(
+            {"input_ids": ids, "attention_mask": attention.bool()}, batch_size=ids.shape
+        )
+        if assistant is not None:
+            batch["assistant_mask"] = assistant.bool()
+        return batch
+
+    def _set_full_tokens(
+        self, out: TensorDictBase, batch: TensorDictBase, tokens: Tokens | None = None
+    ) -> None:
+        """Write token fields already in the requested output layout."""
+        if tokens is None:
+            tokens = Tokens._from_tensordict(out.empty())
+        masks = Masks._from_tensordict(out.empty())
+        as_list = not self.pad_output
+        with tokens.view(-1) as flat_tokens, masks.view(-1) as flat_masks:
+            flat_tokens.full = batch.get("input_ids", as_list=as_list)
+            flat_masks.all_attention_mask = batch.get("attention_mask", as_list=as_list)
+            if "assistant_mask" in batch:
+                flat_masks.all_assistant_mask = batch.get(
+                    "assistant_mask", as_list=as_list
+                )
+        tokens.padded = masks.padded = MetaData(self.pad_output)
+        out.set(self.tokens_key, tokens)
+        out.set(self.masks_key, masks)
 
     @property
     def log_prob_keys(self) -> list[NestedKey]:
