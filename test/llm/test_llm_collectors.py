@@ -20,6 +20,7 @@ from torchrl.collectors.llm.weight_update.vllm import vLLMUpdater
 from torchrl.data import LazyStackStorage, ReplayBuffer
 from torchrl.data.llm.history import History
 from torchrl.envs import AsyncEnvPool, StepCounter
+from torchrl.envs.llm import RetrieveKL
 from torchrl.envs.llm.chat import ChatEnv
 from torchrl.modules.llm import TransformersWrapper, vLLMWrapper
 from torchrl.modules.llm.backends import make_vllm_worker
@@ -534,6 +535,50 @@ class _DummyAssistantPolicy(TensorDictModuleBase):
         response = response.unsqueeze(-1)
         tensordict.set(("history", "full"), prompt.extend(response, dim=-1))
         return tensordict
+
+
+class _ConstantLogProb(TensorDictModuleBase):
+    in_keys = [("history", "full")]
+    out_keys = [("log_probs", "full")]
+    input_mode = "history"
+    log_probs_key = "log_probs"
+    generate = False
+    pad_output = True
+
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
+    def forward(self, td):
+        td["log_probs", "full"] = torch.full((*td.shape, 1), self.value)
+        return td
+
+
+class _ScoringAssistant(_DummyAssistantPolicy):
+    def get_new_version(self, **kwargs):
+        return _ConstantLogProb(-1.0)
+
+
+def test_retrieve_kl_from_collector():
+    env = ChatEnv.from_dataloader(
+        dataloader=DummyStrDataLoader(1), input_mode="history", batch_size=1
+    )
+    env = env.append_transform(
+        RetrieveKL(
+            "from_collector",
+            _ConstantLogProb(-3.0),
+            assistant_only=False,
+            add_to_reward=False,
+        )
+    )
+    collector = LLMCollector(
+        env=env,
+        policy_factory=_ScoringAssistant,
+        dialog_turns_per_batch=1,
+        total_dialog_turns=1,
+    )
+    (batch,) = list(collector)
+    assert batch["next", "kl_penalty"].item() == 2.0
 
 
 class TestLLMCollectorLastStepFrames:
