@@ -311,6 +311,47 @@ class TestHERReplayBuffer:
         rb.sample()
         assert rb._last_cache_key != key1
 
+    @pytest.mark.parametrize("restore", [None, "before_write", "after_write"])
+    def test_sample_after_overwriting_full_storage(self, restore):
+        from torchrl.data import (
+            HERReplayBuffer,
+            LazyTensorStorage,
+            SamplerWithoutReplacement,
+        )
+
+        def make_buffer():
+            return HERReplayBuffer(
+                reward_fn=self._sparse_reward_fn,
+                storage=LazyTensorStorage(4),
+                sampler=SamplerWithoutReplacement(shuffle=False),
+                batch_size=4,
+                her_ratio=1.0,
+                strategy="final",
+            )
+
+        def round_trip(rb):
+            restored = make_buffer()
+            restored.load_state_dict(rb.state_dict())
+            return restored
+
+        rb = make_buffer()
+        data = self._make_goal_env_data(4)
+        rb.extend(data[:2])
+        rb.extend(data[2:])
+        rb.sample()
+        if restore == "before_write":
+            rb = round_trip(rb)
+
+        # Replace one episode by two without changing the storage length.
+        data["next", "done"][1] = True
+        rb.extend(data)
+        if restore == "after_write":
+            rb = round_trip(rb)
+
+        torch.testing.assert_close(
+            rb.sample()["desired_goal"], data["next", "achieved_goal"][[1, 1, 3, 3]]
+        )
+
     # ------------------------------------------------------------------
     # HindsightStrategy enum
     # ------------------------------------------------------------------
