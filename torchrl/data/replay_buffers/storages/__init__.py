@@ -3,6 +3,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 from .base import Storage
+from .dataset import DatasetStorage
 from .ensemble import StorageEnsemble
 from .list import CompressedListStorage, LazyStackStorage, ListStorage
 from .store import StoreStorage
@@ -29,6 +30,7 @@ from .utils import (
 
 __all__ = [
     "CompressedListStorage",
+    "DatasetStorage",
     "LazyMemmapStorage",
     "LazyStackStorage",
     "LazyTensorStorage",
@@ -51,6 +53,7 @@ for _export in (
     LazyTensorStorage,
     LazyMemmapStorage,
     CompressedListStorage,
+    DatasetStorage,
     StorageEnsemble,
     StoreStorage,
     _mem_map_tensor_as_tensor,

@@ -4,20 +4,12 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
-import contextlib
 import math
 import warnings
-from typing import Any
+
+from typing import Any, TYPE_CHECKING, TypeVar
 
 import torch
-
-try:
-    from torch.compiler import is_compiling
-except ImportError:
-    from torch._dynamo import is_compiling
-
-from functools import partial
-from typing import TYPE_CHECKING, TypeVar
 
 from tensordict import is_tensor_collection, is_tensorclass, TensorDictBase
 from tensordict.nn.utils import _set_dispatch_td_nn_modules
@@ -38,13 +30,7 @@ from torchrl.data.replay_buffers.sample_units import (
     SubgoalTriplet,
 )
 from torchrl.data.replay_buffers.samplers import PrioritizedSampler
-from torchrl.data.replay_buffers.utils import (
-    _is_int,
-    _reduce,
-    _to_torch,
-    INT_CLASSES,
-    pin_memory_output,
-)
+from torchrl.data.replay_buffers.utils import _is_int, _reduce, _to_torch
 from torchrl.data.replay_buffers.writers import TensorDictRoundRobinWriter
 
 T = TypeVar("T")
@@ -54,7 +40,7 @@ else:
     Self = T
 
 
-from .base import _maybe_delay_init, _storage_index, ReplayBuffer
+from .base import _maybe_delay_init, ReplayBuffer
 
 
 class TensorDictReplayBuffer(ReplayBuffer):
@@ -219,13 +205,9 @@ class TensorDictReplayBuffer(ReplayBuffer):
     """
 
     _is_tensordict = True
+    _default_writer = TensorDictRoundRobinWriter
 
     def __init__(self, *, priority_key: str = "td_error", **kwargs) -> None:
-        writer = kwargs.get("writer", None)
-        if writer is None:
-            kwargs["writer"] = partial(
-                TensorDictRoundRobinWriter, compilable=kwargs.get("compilable")
-            )
         super().__init__(**kwargs)
         self.priority_key = priority_key
 
@@ -513,23 +495,3 @@ class TensorDictReplayBuffer(ReplayBuffer):
         if return_info:
             return data, info
         return data
-
-    @pin_memory_output
-    def _sample(self, batch_size: int) -> tuple[Any, dict]:
-        is_comp = is_compiling()
-        nc = contextlib.nullcontext()
-        with self._replay_lock if not is_comp else nc, self._write_lock if not is_comp else nc:
-            index, info = self._sampler.sample(self._storage, batch_size)
-            if self._sample_unit is not None:
-                index, info = self._sample_unit.expand(index, info, self._storage)
-            info["index"] = index
-            if self._writer.tracks_generations:
-                info["index_generation"] = self._writer.generations_of(index)
-            data = self._storage.get(_storage_index(index, self._storage))
-        if not isinstance(index, INT_CLASSES):
-            data = self._collate_fn(data)
-        data = self._sampler._set_sample_names(data)
-        if self._transform is not None and len(self._transform):
-            with data.unlock_(), _set_dispatch_td_nn_modules(True):
-                data = self._transform(data)
-        return data, info

@@ -92,6 +92,16 @@ def _make_online_data(n: int = 50, obs_dim: int = 4, action_dim: int = 2):
 
 
 class TestOfflineToOnlineReplayBuffer:
+    def test_mounted_dataset(self):
+        rows = TensorDict({"obs": torch.zeros(4)}, [4])
+        rb = OfflineToOnlineReplayBuffer(
+            ReplayBuffer.from_dataset(rows), online_capacity=4, offline_fraction=0.25
+        )
+        assert not rb.sample(8)["obs"].any()
+        rb.extend(TensorDict({"obs": torch.ones(4)}, [4]))
+        assert rb.sample(8)["obs"].sum() == 6
+        assert not rows["obs"].any()
+
     def test_construction_with_capacity(self):
         offline = _make_offline_buffer()
         rb = OfflineToOnlineReplayBuffer(

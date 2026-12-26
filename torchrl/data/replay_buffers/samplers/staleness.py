@@ -11,7 +11,7 @@ from typing import Any
 import torch
 from tensordict import TensorDict
 from tensordict.utils import NestedKey
-from torchrl.data.replay_buffers.storages import Storage, TensorStorage
+from torchrl.data.replay_buffers.storages import DatasetStorage, Storage, TensorStorage
 
 _EMPTY_STORAGE_ERROR = "Cannot sample from an empty storage."
 
@@ -148,6 +148,10 @@ class StalenessAwareSampler(Sampler):
         return versions
 
     def _get_versions(self, storage: Storage, n: int):
+        if isinstance(storage, DatasetStorage):
+            raise ValueError(
+                "StalenessAwareSampler would scan all rows of DatasetStorage."
+            )
         if isinstance(storage, TensorStorage):
             backing_storage = getattr(storage, "_storage", None)
             if backing_storage is not None:

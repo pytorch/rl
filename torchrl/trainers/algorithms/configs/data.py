@@ -353,6 +353,14 @@ class StorageConfig(ConfigBase):
 
 
 @dataclass
+class DatasetStorageConfig(StorageConfig):
+    """Hydra configuration for :class:`~torchrl.data.replay_buffers.DatasetStorage`."""
+
+    _target_: str = "torchrl.data.replay_buffers.DatasetStorage"
+    dataset: Any = MISSING
+
+
+@dataclass
 class TensorStorageConfig(StorageConfig):
     """Configuration for tensor-based storage in replay buffer."""
 

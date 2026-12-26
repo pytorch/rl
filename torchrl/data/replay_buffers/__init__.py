@@ -51,6 +51,7 @@ from .samplers import (
 )
 from .storages import (
     CompressedListStorage,
+    DatasetStorage,
     LazyMemmapStorage,
     LazyStackStorage,
     LazyTensorStorage,
@@ -88,6 +89,7 @@ __all__ = [
     "HERReplayBuffer",
     "HindsightStrategy",
     "CompressedListStorage",
+    "DatasetStorage",
     "CompressedListStorageCheckpointer",
     "FlatStorageCheckpointer",
     "H5StorageCheckpointer",

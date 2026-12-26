@@ -13,6 +13,7 @@ TorchRL provides various storage backends for replay buffers, each optimized for
 
     CompressedListStorage
     CompressedListStorageCheckpointer
+    DatasetStorage
     FlatStorageCheckpointer
     H5StorageCheckpointer
     ImmutableDatasetWriter
