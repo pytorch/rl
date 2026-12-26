@@ -543,7 +543,8 @@ class TestEnvConfigs:
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     @pytest.mark.parametrize("cls", [ParallelEnv, SerialEnv, AsyncEnvPool])
-    def test_batched_env_config(self, cls):
+    @pytest.mark.parametrize("device", [None, "cpu"])
+    def test_batched_env_config(self, cls, device):
         from hydra.utils import instantiate
         from torchrl.trainers.algorithms.configs.envs import BatchedEnvConfig
         from torchrl.trainers.algorithms.configs.envs_libs import GymEnvConfig
@@ -559,10 +560,15 @@ class TestEnvConfigs:
             create_env_fn=GymEnvConfig(env_name="CartPole-v1"),
             num_workers=2,
             batched_env_type=batched_env_type,
+            device=device,
         )
         env = instantiate(cfg)
         try:
             assert isinstance(env, cls)
+            if device is not None:
+                assert env.device == torch.device(device)
+                assert env.observation_spec["observation"].device == env.device
+                assert env.reset()["observation"].device == env.device
         finally:
             env.close(raise_if_closed=False)
 
@@ -577,6 +583,7 @@ class TestEnvConfigs:
             create_env_fn=GymEnvConfig(env_name="CartPole-v1"),
             num_workers=2,
             batched_env_type="async",
+            device="cpu",
             backend="multiprocessing",
             exchange="shm",
             envs_per_worker=2,
@@ -588,6 +595,7 @@ class TestEnvConfigs:
             env = instantiate(cfg)
         try:
             assert isinstance(env, AsyncEnvPool)
+            assert env.device == torch.device("cpu")
             assert env.exchange == "shm"
             assert env.num_workers == 1
         finally:
