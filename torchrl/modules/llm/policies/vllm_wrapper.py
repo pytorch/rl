@@ -36,7 +36,6 @@ from torchrl.modules.llm.policies.common import (
     Text,
     Tokens,
 )
-from torchrl.modules.utils.utils import _unpad_tensors
 
 
 _HAS_VLLM = importlib.util.find_spec("vllm") is not None
@@ -1231,9 +1230,29 @@ class vLLMWrapper(LLMWrapperBase):
             tokenizer=self.tokenizer, **tokenizer_kwargs
         )
 
-        result = self._logprobs_from_tokens(
-            response_struct=response_struct, sampling_params=sampling_params, out=out
-        )
+        if self.pad_output:
+            padding = {"as_padded_tensor": True, "padding_side": "left"}
+            batch = self._token_batch(
+                response_struct.get(
+                    "input_ids", padding_value=self.padding_value, **padding
+                ),
+                response_struct.get("attention_mask", padding_value=False, **padding),
+                response_struct.get(
+                    "assistant_masks", None, padding_value=False, **padding
+                ),
+            )
+        else:
+            batch = lazy_stack(
+                [
+                    self._token_batch(
+                        encoded["input_ids"],
+                        encoded["attention_mask"],
+                        encoded.get("assistant_masks", None),
+                    )
+                    for encoded in response_struct.unbind(0)
+                ]
+            )
+        result = self._logprobs_from_tokens(batch, sampling_params, out)
         text_result = Text._from_tensordict(result.empty())
         result.set(self.text_key, text_result)
         result[self.text_key, "full"] = text_full
@@ -1295,6 +1314,20 @@ class vLLMWrapper(LLMWrapperBase):
             raise ValueError(f"Expected '{self.input_key}' key for text input mode")
 
         return self._logprobs_from_text(text, sampling_params, out)
+
+    def _vllm_token_inputs(self, td: TensorDictBase) -> TensorDictBase:
+        """Only materialize a rectangular batch for padded output."""
+        if self.pad_output:
+            return self._token_inputs(td, self.padding_value)
+
+        # A single long prompt must not set the allocation size of every row.
+        rows = []
+        for item in td.unbind(0):
+            row = self._token_inputs(item, self.padding_value)
+            # Compute indices once, then gather every field with the same indices.
+            (positions,) = row["attention_mask"].nonzero(as_tuple=True)
+            rows.append(row[positions])
+        return lazy_stack(rows)
 
     def _from_vllm_generate_tokens(
         self, td: TensorDictBase, sampling_params: Any, out: TensorDictBase
@@ -1359,24 +1392,8 @@ class vLLMWrapper(LLMWrapperBase):
                 f"but found keys: {list(td.keys())}"
             )
 
-        tokens_full_padded = None
-        tokens_full_unpadded = None
-        if self.pad_output:
-            tokens_full_padded = td.get(self.input_key)
-        else:
-            tokens_full_unpadded = list(td.get(self.input_key, as_list=True))
-            # make sure we remove the padding tokens
-            tokens_full_unpadded = [
-                tokens[tokens != self.padding_value] for tokens in tokens_full_unpadded
-            ]
-
-        return self._logprobs_from_tokens(
-            response_struct=None,
-            tokens_full_unpadded=tokens_full_unpadded,
-            tokens_full_padded=tokens_full_padded,
-            sampling_params=sampling_params,
-            out=out,
-        )
+        batch = self._vllm_token_inputs(td)
+        return self._logprobs_from_tokens(batch, sampling_params, out)
 
     def _cat_text(
         self, text: str | list[str], response_text: str | list[str] | None
@@ -1672,6 +1689,16 @@ class vLLMWrapper(LLMWrapperBase):
         else:
             return torch.cat([tokens, response_tokens], dim=-1)
 
+    def _prompt_ids(self, batch: TensorDictBase) -> list[list[int]]:
+        if self.pad_output:
+            return [
+                ids[keep].tolist()
+                for ids, keep in zip(
+                    batch["input_ids"], batch["attention_mask"], strict=True
+                )
+            ]
+        return [ids.tolist() for ids in batch.get("input_ids", as_list=True)]
+
     def _generate_from_tokens(
         self,
         tokens_prompt_unpadded: list[torch.Tensor] | None,
@@ -1939,171 +1966,37 @@ class vLLMWrapper(LLMWrapperBase):
             out.set(self.log_probs_key, log_probs_obj)
         return out
 
+    def _prompt_scores(
+        self, batch: TensorDictBase, scores: list[torch.Tensor]
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """Put each engine score back at the token position sent to vLLM."""
+        if not self.pad_output:
+            return scores
+        padded = scores[0].new_zeros(batch["input_ids"].shape)
+        for row, keep, values in zip(
+            padded, batch["attention_mask"], scores, strict=True
+        ):
+            row[keep] = values
+        return padded
+
     def _logprobs_from_tokens(
         self,
-        *,
-        response_struct: TensorDictBase | None = None,
-        tokens_full_unpadded: list[torch.Tensor] | None = None,
-        tokens_full_padded: torch.Tensor | None = None,
-        sampling_params: Any | None = None,
-        out: TensorDictBase | None = None,
+        batch: TensorDictBase,
+        sampling_params: Any,
+        out: TensorDictBase,
     ) -> TensorDictBase:
-        """Compute log-probs from tokens input."""
-        assert isinstance(
-            response_struct, (TensorDictBase, type(None))
-        ), f"response_struct must be TensorDictBase or None, got {type(response_struct)}"
-        assert isinstance(
-            tokens_full_unpadded, (list, type(None))
-        ), f"tokens_full_unpadded must be list or None, got {type(tokens_full_unpadded)}"
-        assert isinstance(
-            tokens_full_padded, (torch.Tensor, type(None))
-        ), f"tokens_full_padded must be torch.Tensor or None, got {type(tokens_full_padded)}"
-        assert isinstance(
-            sampling_params, (SamplingParams, type(None))
-        ), f"sampling_params must be SamplingParams or None, got {type(sampling_params)}"
-        assert isinstance(
-            out, (TensorDictBase, type(None))
-        ), f"out must be TensorDictBase or None, got {type(out)}"
-
-        # Convert to list format for vLLM
-        if response_struct is not None:
-            tokens_full_padded = response_struct.get(
-                "input_ids",
-                as_padded_tensor=True,
-                padding_value=self.padding_value,
-                padding_side="left",
-            )
-            attention_mask_full_padded = response_struct.get(
-                "attention_mask",
-                as_padded_tensor=True,
-                padding_value=False,
-                padding_side="left",
-            ).bool()
-            tokens_full_unpadded = _unpad_tensors(
-                tokens_full_padded, attention_mask_full_padded, as_nested=False
-            )
-            attention_mask_full_unpadded = _unpad_tensors(
-                attention_mask_full_padded, attention_mask_full_padded, as_nested=False
-            )
-        elif tokens_full_unpadded is not None:
-            tokens_full_padded = pad_sequence(
-                tokens_full_unpadded,
-                padding_value=self.padding_value,
-                batch_first=True,
-                padding_side="left",
-            )
-            attention_mask_full_unpadded = [
-                t != self.padding_value for t in tokens_full_unpadded
-            ]
-            attention_mask_full_padded = pad_sequence(
-                attention_mask_full_unpadded,
-                padding_value=False,
-                batch_first=True,
-                padding_side="left",
-            )
-        elif tokens_full_padded is not None:
-            attention_mask_full_padded = tokens_full_padded != self.padding_value
-        else:
-            raise ValueError("Either response_struct or tokens must be provided")
-
-        assert isinstance(tokens_full_padded, torch.Tensor)
-        assert isinstance(attention_mask_full_padded, torch.Tensor)
-        if tokens_full_unpadded is None:
-            tokens_full_list = self._to_list(
-                tokens_full_padded, attention_mask_full_padded
-            )
-        else:
-            tokens_full_list = self._to_list(tokens_full_unpadded, None)
-
-        generate_kwargs = {
-            "sampling_params": sampling_params,
-            "prompt_token_ids": tokens_full_list,
-        }
-
-        # Generate with vLLM to get prompt_logprobs
-        tokens_out_stuct = self._call_generate(**generate_kwargs)
-
-        request_output_tc = _RequestOutput_tc.from_request_output(tokens_out_stuct)
-
-        # For unpadded case, extract from each sequence
-        log_probs_full_unpadded = request_output_tc.get("prompt_logprobs", as_list=True)
-
-        # Extract log-probs from prompt_logprobs
-        if self.pad_output:
-            # For padded case, use all prompt_logprobs
-            if attention_mask_full_padded is not None:
-                attention_mask_full_padded = tokens_full_padded != self.padding_value
-            log_probs_full_padded = torch.zeros_like(
-                tokens_full_padded, dtype=torch.get_default_dtype()
-            )
-            log_probs_full_padded[attention_mask_full_padded] = torch.cat(
-                log_probs_full_unpadded, -1
-            )
-        else:
-            self._check_not_padded(log_probs_full_unpadded)
-
-        assistant_mask_full_padded = None
-        if response_struct is not None:
-            assistant_mask_full_padded = response_struct.get(
-                "assistant_masks",
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=0,
-            )
-        if assistant_mask_full_padded is not None:
-            assistant_mask_full_padded = assistant_mask_full_padded.bool()
-            if not self.pad_output:
-                assistant_mask_full_unpadded = _unpad_tensors(
-                    assistant_mask_full_padded,
-                    attention_mask_full_padded,
-                    as_nested=False,
-                )
-            else:
-                assistant_mask_full_unpadded = None
-        else:
-            assistant_mask_full_unpadded = None
-
-        masks_obj = Masks._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
+        """Score exactly the same token positions that we return to the caller."""
+        self._set_full_tokens(out, batch)
+        result = self._call_generate(
+            sampling_params=sampling_params, prompt_token_ids=self._prompt_ids(batch)
         )
-        if self.pad_output:
-            self._check_padded(attention_mask_full_padded)
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            if assistant_mask_full_padded is not None:
-                masks_obj.all_assistant_mask = assistant_mask_full_padded
-        else:
-            self._check_not_padded(attention_mask_full_unpadded)
-            masks_obj.all_attention_mask = attention_mask_full_unpadded
-            if assistant_mask_full_unpadded is not None:
-                masks_obj.all_assistant_mask = assistant_mask_full_unpadded
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        tokens_obj = Tokens._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
+        scores = _RequestOutput_tc.from_request_output(result).get(
+            "prompt_logprobs", as_list=True
         )
-        if self.pad_output:
-            self._check_padded(tokens_full_padded)
-            tokens_obj.full = tokens_full_padded
-        else:
-            tokens_obj.full = tokens_full_unpadded
-        tokens_obj.response = None
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        log_probs_obj = LogProbs._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            self._check_padded(log_probs_full_padded)
-            log_probs_obj.full = log_probs_full_padded
-        else:
-            self._check_not_padded(log_probs_full_unpadded)
-            log_probs_obj.full = log_probs_full_unpadded
-        log_probs_obj.response = None
-        log_probs_obj.padded = MetaData(self.pad_output)
-        out.set(self.log_probs_key, log_probs_obj)
-
+        log_probs = LogProbs._from_tensordict(out.empty())
+        log_probs.full = self._prompt_scores(batch, scores)
+        log_probs.padded = MetaData(self.pad_output)
+        out.set(self.log_probs_key, log_probs)
         return out
 
     def _to_list(
