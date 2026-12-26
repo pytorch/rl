@@ -4674,6 +4674,617 @@ class TestTRLInterop:
         assert HFRewardModelWrapper is llm_mod.HFRewardModelWrapper
 
 
+class TestMaskPreservation:
+    """Ensure log-probs and generation paths preserve existing masks instead of overwriting with None."""
+
+    @staticmethod
+    def _build_transformers_td(
+        tokenizer,
+        *,
+        input_mode: str,
+        pad_output: bool,
+        masks_key: str,
+        include_assistant_mask: bool,
+        generate: bool = False,
+        input_padded: bool | None = None,
+    ):
+        if input_padded is None:
+            input_padded = pad_output
+        texts = ["Hello world", "How are you doing today?"]
+        enc = tokenizer(texts, return_tensors="pt", padding=True, padding_side="left")
+        input_ids = enc["input_ids"]
+        attention_mask = enc["attention_mask"].bool()
+        assistant_mask = attention_mask.clone()
+        assistant_mask[:, : attention_mask.shape[-1] // 2] = False
+
+        masks_kwargs = {"all_attention_mask": attention_mask}
+        if include_assistant_mask:
+            masks_kwargs["all_assistant_mask"] = assistant_mask
+
+        field = "prompt" if generate else "full"
+        data = (
+            {"tokens": Tokens(**{field: input_ids})}
+            if input_mode == "tokens"
+            else {"text": Text(**{field: texts})}
+        )
+        td = TensorDict(data, batch_size=(2,))
+        td.set(masks_key, Masks(**masks_kwargs))
+        td = td.to_lazystack(0)
+        expected_unpadded = (
+            [assistant_mask[i][attention_mask[i]].clone() for i in range(len(texts))]
+            if include_assistant_mask
+            else None
+        )
+        if not input_padded:
+            for _td in td.unbind(0):
+                mask = _td[masks_key].all_attention_mask
+                if input_mode == "tokens":
+                    setattr(_td["tokens"], field, getattr(_td["tokens"], field)[mask])
+                if include_assistant_mask:
+                    _td[masks_key].all_assistant_mask = _td[
+                        masks_key
+                    ].all_assistant_mask[mask]
+                _td[masks_key].all_attention_mask = mask[mask]
+
+        return td, assistant_mask, expected_unpadded
+
+    @pytest.mark.parametrize(
+        "backend",
+        [
+            pytest.param(
+                "transformers",
+                marks=pytest.mark.skipif(
+                    not _has_transformers, reason="transformers not available"
+                ),
+            ),
+            pytest.param(
+                "vllm",
+                marks=pytest.mark.skipif(not _has_vllm, reason="vllm not available"),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize(
+        "input_padded", [True, False], ids=["input_padded", "input_ragged"]
+    )
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    @pytest.mark.parametrize(
+        "masks_key",
+        ["masks", "custom_masks", ("custom", "masks")],
+        ids=["masks", "custom_masks", "nested_masks"],
+    )
+    def test_logprobs_preserves_assistant_mask(
+        self,
+        request,
+        backend,
+        pad_output,
+        input_padded,
+        input_mode,
+        masks_key,
+    ):
+        if backend == "transformers":
+            model, tokenizer = request.getfixturevalue("transformers_instance")
+            wrapper_cls = TransformersWrapper
+        else:
+            model, tokenizer = request.getfixturevalue("vllm_instance")
+            wrapper_cls = vLLMWrapper
+        wrapper = wrapper_cls(
+            model,
+            tokenizer=tokenizer,
+            input_mode=input_mode,
+            generate=False,
+            return_log_probs=True,
+            pad_output=pad_output,
+            masks_key=masks_key,
+        )
+        td, assistant_mask, expected_unpadded = self._build_transformers_td(
+            tokenizer,
+            input_mode=input_mode,
+            pad_output=pad_output,
+            masks_key=masks_key,
+            include_assistant_mask=True,
+            input_padded=input_padded,
+        )
+
+        out = wrapper(td)
+        assistant_key = (
+            (*masks_key, "all_assistant_mask")
+            if isinstance(masks_key, tuple)
+            else (masks_key, "all_assistant_mask")
+        )
+        preserved = out.get(assistant_key, as_list=not pad_output)
+        assert preserved is not None
+        if pad_output:
+            assert torch.equal(preserved, assistant_mask)
+        else:
+            assert len(preserved) == len(expected_unpadded)
+            for actual, expected in zip(preserved, expected_unpadded, strict=True):
+                assert actual is not None
+                assert torch.equal(actual, expected)
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    def test_transformers_logprobs_omits_missing_assistant_mask(
+        self,
+        transformers_instance,
+        pad_output,
+        input_mode,
+    ):
+        model, tokenizer = transformers_instance
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode=input_mode,
+            generate=False,
+            return_log_probs=True,
+            pad_output=pad_output,
+        )
+        td, _, _ = self._build_transformers_td(
+            tokenizer,
+            input_mode=input_mode,
+            pad_output=pad_output,
+            masks_key="masks",
+            include_assistant_mask=False,
+            generate=False,
+        )
+
+        out = wrapper(td)
+        assert "all_attention_mask" in out["masks"].keys()
+        assert "all_assistant_mask" not in out["masks"].keys()
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize(
+        "input_padded", [True, False], ids=["input_padded", "input_ragged"]
+    )
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    def test_transformers_generate_preserves_and_extends_assistant_mask(
+        self,
+        transformers_instance,
+        pad_output,
+        input_padded,
+        input_mode,
+    ):
+        model, tokenizer = transformers_instance
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode=input_mode,
+            generate=True,
+            generate_kwargs={"max_new_tokens": 2, "do_sample": False},
+            pad_output=pad_output,
+        )
+        td, assistant_mask, expected_unpadded = self._build_transformers_td(
+            tokenizer,
+            input_mode=input_mode,
+            pad_output=pad_output,
+            masks_key="masks",
+            include_assistant_mask=True,
+            generate=True,
+            input_padded=input_padded,
+        )
+
+        out = wrapper(td)
+        preserved = out.get(("masks", "all_assistant_mask"), as_list=not pad_output)
+        assert preserved is not None
+        if pad_output:
+            prompt_len = assistant_mask.shape[-1]
+            full_attn = out.get(("masks", "all_attention_mask"))
+            assert torch.equal(preserved[:, :prompt_len], assistant_mask)
+            assert torch.equal(preserved[:, prompt_len:], full_attn[:, prompt_len:])
+        else:
+            response_tokens = out.get(("tokens", "response"), as_list=True)
+            assert len(preserved) == len(expected_unpadded)
+            for actual, expected_prompt, resp in zip(
+                preserved, expected_unpadded, response_tokens, strict=True
+            ):
+                assert actual is not None
+                prompt_len = expected_prompt.numel()
+                assert torch.equal(actual[:prompt_len], expected_prompt)
+                assert torch.equal(
+                    actual[prompt_len:],
+                    torch.ones(resp.numel(), dtype=torch.bool, device=actual.device),
+                )
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("generate", [False, True], ids=["logprobs", "generate"])
+    def test_transformers_pad_to_multiple_of_aligns_assistant_mask(
+        self,
+        transformers_instance,
+        generate,
+    ):
+        model, tokenizer = transformers_instance
+        texts = ["hi", "hello world"]
+        enc_raw = [tokenizer(t, add_special_tokens=False)["input_ids"] for t in texts]
+        assert [len(ids) for ids in enc_raw] == [1, 2]
+
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="text",
+            generate=generate,
+            return_log_probs=True,
+            generate_kwargs={"max_new_tokens": 2, "do_sample": False}
+            if generate
+            else None,
+            pad_output=True,
+            tokenizer_kwargs={"pad_to_multiple_of": 4},
+        )
+        field = "prompt" if generate else "full"
+        td = TensorDict(
+            {"text": Text(**{field: texts})},
+            batch_size=(2,),
+        ).to_lazystack(0)
+        td[0]["masks"] = Masks(
+            all_attention_mask=torch.tensor([True]),
+            all_assistant_mask=torch.tensor([True]),
+        )
+        td[1]["masks"] = Masks(
+            all_attention_mask=torch.tensor([True, True]),
+            all_assistant_mask=torch.tensor([False, True]),
+        )
+
+        out = wrapper(td)
+        expected_prompt_mask = torch.tensor(
+            [
+                [False, False, False, True],
+                [False, False, False, True],
+            ],
+            dtype=torch.bool,
+        )
+        actual_mask = out.get(("masks", "all_assistant_mask"))
+        full_attn = out.get(("masks", "all_attention_mask"))
+        if generate:
+            assert torch.equal(actual_mask[:, :4], expected_prompt_mask)
+            assert torch.equal(actual_mask[:, 4:], full_attn[:, 4:])
+        else:
+            assert full_attn.shape == (2, 4)
+            assert torch.equal(actual_mask, expected_prompt_mask)
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    @pytest.mark.parametrize(
+        "num_samples", [None, 2], ids=["single_sample", "multi_sample"]
+    )
+    def test_transformers_generate_populates_prompt_and_response_masks(
+        self,
+        transformers_instance,
+        pad_output,
+        input_mode,
+        num_samples,
+    ):
+        model, tokenizer = transformers_instance
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode=input_mode,
+            generate=True,
+            generate_kwargs={"max_new_tokens": 2, "do_sample": num_samples is not None},
+            pad_output=pad_output,
+            num_samples=num_samples,
+        )
+        td, _, _ = self._build_transformers_td(
+            tokenizer,
+            input_mode=input_mode,
+            pad_output=pad_output,
+            masks_key="masks",
+            include_assistant_mask=False,
+            generate=True,
+        )
+
+        out = wrapper(td)
+        out_flat = out.view(-1) if num_samples is not None else out
+        attn_masks = out_flat.get(
+            ("masks", "all_attention_mask"), as_list=not pad_output
+        )
+        response_masks = out_flat.get(
+            ("masks", "all_response_mask"), as_list=not pad_output
+        )
+        assert response_masks is not None
+
+        if pad_output:
+            assert (response_masks.sum(-1) > 0).all()
+            assert ((attn_masks & ~response_masks).sum(-1) > 0).all()
+        else:
+            for r_m, a_m in zip(response_masks, attn_masks, strict=True):
+                assert r_m.sum() > 0
+                assert (a_m & ~r_m).sum() > 0
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    def test_get_dist_with_response_mask_and_missing_mask_raises(
+        self,
+        transformers_instance,
+        pad_output,
+    ):
+        model, tokenizer = transformers_instance
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            pad_output=pad_output,
+        )
+        texts = ["Hello world", "How are you doing today?"]
+        enc = tokenizer(texts, return_tensors="pt", padding=True, padding_side="left")
+        input_ids = enc["input_ids"]
+        attn = enc["attention_mask"].bool()
+        prompt_mask = attn.clone()
+        prompt_mask[:, attn.shape[-1] // 2 :] = False
+        response_mask = attn & ~prompt_mask
+
+        td = TensorDict(
+            {
+                "tokens": Tokens(full=input_ids),
+                "masks": Masks(
+                    all_attention_mask=attn,
+                    all_response_mask=response_mask,
+                ),
+            },
+            batch_size=(2,),
+        ).to_lazystack(0)
+        if not pad_output:
+            for _td in td.unbind(0):
+                m = _td["masks"].all_attention_mask
+                _td["tokens"].full = _td["tokens"].full[m]
+                _td["masks"].all_response_mask = _td["masks"].all_response_mask[m]
+                _td["masks"].all_attention_mask = m[m]
+
+        dist = wrapper.get_dist(
+            td, mask_key=("masks", "all_response_mask"), padding_side="left"
+        )
+        assert torch.equal(dist.mask, response_mask)
+
+        with pytest.raises(ValueError, match="Mask not found"):
+            wrapper.get_dist(
+                td, mask_key=("masks", "nonexistent_mask"), padding_side="left"
+            )
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    def test_logprobs_derives_prompt_response_masks_left_padded_unequal_lengths(
+        self,
+        transformers_instance,
+        pad_output,
+    ):
+        model, tokenizer = transformers_instance
+        pad_id = tokenizer.pad_token_id
+        wrapper = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            return_log_probs=True,
+            pad_output=pad_output,
+        )
+
+        prompt_padded = torch.tensor([[pad_id, 3], [1, 2]], dtype=torch.long)
+        full_padded = torch.tensor(
+            [[pad_id, pad_id, 3, 4, 5], [1, 2, 6, 7, 8]], dtype=torch.long
+        )
+        full_attn = torch.tensor(
+            [
+                [False, False, True, True, True],
+                [True, True, True, True, True],
+            ],
+            dtype=torch.bool,
+        )
+        expected_response_padded = torch.tensor(
+            [
+                [False, False, False, True, True],
+                [False, False, True, True, True],
+            ],
+            dtype=torch.bool,
+        )
+
+        td = TensorDict(
+            {
+                "tokens": Tokens(prompt=prompt_padded, full=full_padded),
+                "masks": Masks(all_attention_mask=full_attn),
+            },
+            batch_size=(2,),
+        ).to_lazystack(0)
+        if not pad_output:
+            prompt_attn = prompt_padded != pad_id
+            for _td, pm_row, fm_row in zip(
+                td.unbind(0), prompt_attn, full_attn, strict=True
+            ):
+                _td["tokens"].prompt = _td["tokens"].prompt[pm_row]
+                _td["tokens"].full = _td["tokens"].full[fm_row]
+                _td["masks"].all_attention_mask = _td["masks"].all_attention_mask[
+                    fm_row
+                ]
+
+        out = wrapper(td)
+        response_masks = out.get(("masks", "all_response_mask"), as_list=not pad_output)
+        if pad_output:
+            assert torch.equal(response_masks, expected_response_padded)
+        else:
+            for i in range(2):
+                m = full_attn[i]
+                assert torch.equal(response_masks[i], expected_response_padded[i][m])
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    @pytest.mark.parametrize("pad_output", [True, False], ids=["padded", "unpadded"])
+    @pytest.mark.parametrize("input_mode", ["tokens", "text"])
+    def test_generate_keeps_eos_when_pad_equals_eos(
+        self,
+        transformers_instance,
+        monkeypatch,
+        pad_output,
+        input_mode,
+    ):
+        model, tokenizer = transformers_instance
+        eos_id = tokenizer.eos_token_id
+        orig_pad_id = tokenizer.pad_token_id
+        tokenizer.pad_token_id = eos_id
+        try:
+            wrapper = TransformersWrapper(
+                model,
+                tokenizer=tokenizer,
+                input_mode=input_mode,
+                generate=True,
+                generate_kwargs={"max_new_tokens": 3, "do_sample": False},
+                pad_output=pad_output,
+            )
+            td, _, _ = self._build_transformers_td(
+                tokenizer,
+                input_mode=input_mode,
+                pad_output=pad_output,
+                masks_key="masks",
+                include_assistant_mask=False,
+                generate=True,
+            )
+
+            def _fake_generate(input_ids, attention_mask=None, **kwargs):
+                resp = torch.tensor(
+                    [
+                        [eos_id, eos_id, eos_id],
+                        [7, eos_id, eos_id],
+                    ],
+                    device=input_ids.device,
+                    dtype=input_ids.dtype,
+                )
+                logits = tuple(
+                    torch.zeros(
+                        input_ids.shape[0],
+                        model.config.vocab_size,
+                        device=input_ids.device,
+                    )
+                    for _ in range(3)
+                )
+                return {
+                    "sequences": torch.cat([input_ids, resp], dim=-1),
+                    "logits": logits,
+                }
+
+            monkeypatch.setattr(model, "generate", _fake_generate)
+            out = wrapper(td)
+            response_masks = out.get(
+                ("masks", "all_response_mask"), as_list=not pad_output
+            )
+            if pad_output:
+                expected_resp = torch.tensor(
+                    [
+                        [True, False, False],
+                        [True, True, False],
+                    ],
+                    dtype=torch.bool,
+                )
+                assert torch.equal(response_masks[:, -3:], expected_resp)
+            else:
+                response_tokens = out.get(("tokens", "response"), as_list=True)
+                assert response_tokens[0].tolist() == [eos_id]
+                assert response_tokens[1].tolist() == [7, eos_id]
+                assert response_masks[0][-1:].tolist() == [True]
+                assert response_masks[1][-2:].tolist() == [True, True]
+        finally:
+            tokenizer.pad_token_id = orig_pad_id
+
+    def test_masks_positional_padded_preserved(self):
+        attn = torch.ones(2, 3, dtype=torch.bool)
+        asst = torch.tensor([[False, True, True], [False, False, True]])
+        masks = Masks(attn, asst, True)
+        assert masks.padded is True
+        assert masks.all_response_mask is None
+
+    @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
+    def test_generate_per_call_eos_override_with_pad_equals_eos(
+        self,
+        transformers_instance,
+        monkeypatch,
+    ):
+        model, tokenizer = transformers_instance
+        orig_eos_id = tokenizer.eos_token_id
+        orig_pad_id = tokenizer.pad_token_id
+        tokenizer.eos_token_id = 2
+        tokenizer.pad_token_id = 2
+        try:
+            wrapper = TransformersWrapper(
+                model,
+                tokenizer=tokenizer,
+                input_mode="tokens",
+                generate=True,
+                generate_kwargs={"max_new_tokens": 2, "do_sample": False},
+                pad_output=True,
+            )
+            td = TensorDict(
+                {
+                    "tokens": Tokens(prompt=torch.tensor([[10, 11], [12, 13]])),
+                    "masks": Masks(
+                        all_attention_mask=torch.ones(2, 2, dtype=torch.bool)
+                    ),
+                },
+                batch_size=(2,),
+            )
+
+            def _fake_generate(input_ids, attention_mask=None, **kwargs):
+                resp = torch.tensor(
+                    [[3, 2], [4, 3]],
+                    device=input_ids.device,
+                    dtype=input_ids.dtype,
+                )
+                logits = tuple(
+                    torch.zeros(
+                        input_ids.shape[0],
+                        model.config.vocab_size,
+                        device=input_ids.device,
+                    )
+                    for _ in range(2)
+                )
+                return {
+                    "sequences": torch.cat([input_ids, resp], dim=-1),
+                    "logits": logits,
+                }
+
+            monkeypatch.setattr(model, "generate", _fake_generate)
+            out = wrapper(td, eos_token_id=3)
+            response_masks = out.get(("masks", "all_response_mask"))
+            expected_resp = torch.tensor(
+                [[True, False], [True, True]], dtype=torch.bool
+            )
+            assert torch.equal(response_masks[:, -2:], expected_resp)
+        finally:
+            tokenizer.eos_token_id = orig_eos_id
+            tokenizer.pad_token_id = orig_pad_id
+
+    def test_remote_transformers_wrapper_masks_key(self, monkeypatch):
+        class _FakeRemoteProp:
+            def __init__(self, val):
+                self._val = val
+
+            @property
+            def remote(self):
+                return self._val
+
+        class _FakeActor:
+            def __init__(self, model, **kwargs):
+                self.masks_key = _FakeRemoteProp(kwargs.get("masks_key", "masks"))
+
+        class _FakeRemoteClass:
+            def options(self, **kwargs):
+                return self
+
+            def remote(self, model, **kwargs):
+                return _FakeActor(model, **kwargs)
+
+        fake_ray = types.SimpleNamespace(
+            is_initialized=lambda: True,
+            remote=lambda cls: _FakeRemoteClass(),
+            get=lambda val: val,
+        )
+        monkeypatch.setitem(sys.modules, "ray", fake_ray)
+
+        wrapper = RemoteTransformersWrapper(
+            model="Qwen/Qwen2.5-0.5B",
+            validate_model=False,
+            masks_key="custom_masks",
+        )
+        assert wrapper.masks_key == "custom_masks"
+
+
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
     pytest.main([__file__, "--capture", "no", "--exitfirst"] + unknown)
