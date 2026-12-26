@@ -47,7 +47,8 @@ class DTypeCastTransform(Transform):
     during construction, the class behavior will change:
 
       * If the keys are provided, those entries and those entries only will be
-        transformed from ``dtype_in`` to ``dtype_out`` entries;
+        transformed from ``dtype_in`` to ``dtype_out`` entries. Passing only one
+        of ``in_keys`` or ``in_keys_inv`` leaves the other one empty;
       * If the keys are not provided and the object is within an environment
         register of transforms, the input and output specs that have a dtype
         set to ``dtype_in`` will be used as in_keys_inv / in_keys respectively.
@@ -162,6 +163,8 @@ class DTypeCastTransform(Transform):
     ):
         if in_keys is not None and in_keys_inv is None:
             in_keys_inv = []
+        elif in_keys_inv is not None and in_keys is None:
+            in_keys = []
 
         self.dtype_in = dtype_in
         self.dtype_out = dtype_out
@@ -421,7 +424,8 @@ class DoubleToFloat(DTypeCastTransform):
     during construction, the class behavior will change:
 
       * If the keys are provided, those entries and those entries only will be
-        transformed from ``float64`` to ``float32`` entries;
+        transformed from ``float64`` to ``float32`` entries. Passing only one of
+        ``in_keys`` or ``in_keys_inv`` leaves the other one empty;
       * If the keys are not provided and the object is within an environment
         register of transforms, the input and output specs that have a dtype
         set to ``float64`` will be used as in_keys_inv / in_keys respectively.
