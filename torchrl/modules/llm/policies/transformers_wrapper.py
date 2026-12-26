@@ -1321,27 +1321,25 @@ class TransformersWrapper(LLMWrapperBase):
         )
         tokens_full_padded = tokens_out_struct["sequences"]
         tokens_response_padded = tokens_full_padded[:, tokens_prompt_padded.shape[-1] :]
-        pad_val = getattr(self.tokenizer, "pad_token_id", None)
-        if pad_val is None:
-            pad_val = self.padding_value
-        attention_mask_response_padded = tokens_response_padded != pad_val
+        attention_mask_response_padded = self._response_attention(
+            tokens_response_padded, kwargs
+        )
         tokens_response_unpadded = _unpad_tensors(
             tokens_response_padded, attention_mask_response_padded, as_nested=False
         )
 
         if self.return_log_probs:
             # These are only for the new tokens, not for the prompt - to get that, we'd need to run the forward pass again
-            logits_response_padded = tokens_out_struct["logits"]
-            logits_response_padded = torch.stack(list(logits_response_padded), 1)
-            (
-                log_probs_response_padded,
-                logits_response_padded,
-            ) = self._log_probs_generate(
-                tokens_response_padded,
-                logits_response_padded,
-                pad_val=pad_val,
-                pad=False,
+            logits_response_padded = torch.stack(
+                tuple(tokens_out_struct["logits"]), dim=1
             )
+            # Generation returns one prediction per response token, including the first.
+            log_probs_response_padded = -torch.nn.functional.cross_entropy(
+                logits_response_padded.flatten(0, 1),
+                tokens_response_padded.flatten(),
+                reduction="none",
+            ).view_as(tokens_response_padded)
+            log_probs_response_padded.masked_fill_(~attention_mask_response_padded, 0)
 
         response_text = self.tokenizer.batch_decode(
             tokens_response_unpadded, skip_special_tokens=False
@@ -1540,32 +1538,30 @@ class TransformersWrapper(LLMWrapperBase):
                 out.set("logits", logits_full_unpadded)
         return out
 
-    @classmethod
-    def _log_probs_generate(cls, tokens, logits, pad_val=-100, pad: bool = True):
-        if pad:
-            tokens = pad_sequence(
-                tokens,
-                padding_value=pad_val,
-                batch_first=True,
-                padding_side="left",
-            )
-            logits = pad_sequence(
-                logits,
-                padding_value=0.0,
-                batch_first=True,
-                padding_side="left",
-            )
+    def _response_attention(self, ids: torch.Tensor, kwargs: dict) -> torch.Tensor:
+        """Include the first generated EOS even when the model pads with EOS."""
+        config = kwargs.get("generation_config")
+        defaults = getattr(self.model, "generation_config", None)
 
-        # logits = logits.log_softmax(dim=-1)
-        # log_probs = logits.gather(-1, tokens.unsqueeze(-1)).squeeze(-1)
-        td = TensorDict(logits=logits, tokens=tokens).auto_batch_size_()
-        with td.flatten() as tdflat:
-            tdflat["log_probs"] = -torch.nn.functional.cross_entropy(
-                tdflat["logits"], tdflat["tokens"], reduce=False, ignore_index=-100
-            )
-        td["log_probs"][:, 0] = 0
-        log_probs = td["log_probs"]
-        return log_probs, logits
+        def token_id(name):
+            if name in kwargs:
+                return kwargs[name]
+            value = getattr(config, name, None)
+            if value is None:
+                value = getattr(defaults, name, None)
+            return value if value is not None else getattr(self.tokenizer, name, None)
+
+        pad = token_id("pad_token_id")
+        eos = token_id("eos_token_id")
+        valid = (
+            ids.ne(pad) if pad is not None else torch.ones_like(ids, dtype=torch.bool)
+        )
+        if eos is None:
+            return valid
+        stop = torch.isin(ids, torch.as_tensor(eos, device=ids.device))
+        # Count EOS tokens strictly before each position.
+        before_stop = stop.cumsum(-1) == stop.long()
+        return before_stop & (valid | stop)
 
     def _compute_log_probs_from_model_output(
         self, model_output, input_ids, attention_mask, pad_val, logits_only=False

@@ -4853,6 +4853,47 @@ class TestMaskPreservation:
             row["tokens", "full"][len(prompt) :][valid[len(prompt) :]]
         )
 
+    def test_generated_eos_is_scored_once(self, transformers_instance, monkeypatch):
+        model, tokenizer = transformers_instance
+
+        def generate(input_ids, **kwargs):
+            # Both rows stop at 2. Only the first row has a padding token.
+            response = input_ids.new_tensor([[2, 2], [4, 2]])
+            return {
+                "sequences": torch.cat([input_ids, response], dim=-1),
+                "logits": torch.zeros(2, 2, 5, device=input_ids.device),
+            }
+
+        monkeypatch.setattr(model, "generate", generate)
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=True,
+            generate_kwargs={"pad_token_id": 2, "eos_token_id": [2, 3]},
+            pad_output=True,
+            return_log_probs=True,
+        )
+        out = actor(
+            TensorDict(
+                tokens=Tokens(prompt=torch.tensor([[1], [1]])),
+                masks=Masks(all_assistant_mask=torch.tensor([[False], [True]])),
+                batch_size=[2],
+            )
+        )
+        assert out["masks", "all_attention_mask"].tolist() == [
+            [True, True, False],
+            [True, True, True],
+        ]
+        assert out["masks", "all_assistant_mask"].tolist() == [
+            [False, True, False],
+            [True, True, True],
+        ]
+        score = -math.log(5)
+        torch.testing.assert_close(
+            out["log_probs", "response"], torch.tensor([[score, 0.0], [score, score]])
+        )
+
     def test_explicit_attention_keeps_eos_with_same_id_as_pad(
         self, transformers_instance
     ):
