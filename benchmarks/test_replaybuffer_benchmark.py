@@ -13,6 +13,7 @@ import torch
 from tensordict import TensorDict
 from torch.utils.data import DataLoader
 from torchrl.data import (
+    HERReplayBuffer,
     LazyMemmapStorage,
     LazyStackStorage,
     LazyTensorStorage,
@@ -370,6 +371,34 @@ def test_slice_sampler_boundary_query_benchmark(
         end_key=("next", "done"),
     )
     benchmark(sampler._get_stop_and_length, rb.storage)
+
+
+@pytest.mark.parametrize("storage_cls", [LazyTensorStorage, LazyMemmapStorage])
+@pytest.mark.parametrize("pixels", [False, True], ids=["vector", "pixels"])
+def test_her_sample(benchmark, storage_cls, pixels):
+    """Measure HER sampling with and without images unrelated to the goal."""
+    size = 1024
+    rb = HERReplayBuffer(
+        storage=storage_cls(size),
+        batch_size=256,
+        reward_fn=lambda td: -(td["achieved_goal"] - td["desired_goal"]).norm(
+            dim=-1, keepdim=True
+        ),
+    )
+    data = TensorDict(
+        {
+            "achieved_goal": torch.randn(size, 3),
+            "desired_goal": torch.randn(size, 3),
+            ("next", "reward"): torch.zeros(size, 1),
+            ("next", "done"): (torch.arange(size) % 32 == 31).unsqueeze(-1),
+        },
+        [size],
+    )
+    if pixels:
+        data["pixels"] = torch.zeros(size, 3, 128, 128, dtype=torch.uint8)
+    rb.extend(data)
+    rb.sample()  # Build the episode cache outside the timed region.
+    benchmark(rb.sample)
 
 
 @pytest.mark.parametrize("pixels", [False, True], ids=["vector", "pixels"])
