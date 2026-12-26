@@ -1361,5 +1361,13 @@ class TestDiscreteCQL(LossModuleTestBase):
             assert not torch.isclose(expected[key], unweighted[key])
 
 
+def test_dcql_missing_action_space_error():
+    value = TensorDictModule(
+        nn.Linear(3, 4), in_keys=["observation"], out_keys=["action_value"]
+    )
+    with pytest.raises(ValueError, match="action space could not be retrieved"):
+        DiscreteCQLLoss(value)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

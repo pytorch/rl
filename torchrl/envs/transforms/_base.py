@@ -2181,4 +2181,4 @@ class AutoResetEnv(TransformedEnv):
         return tensordict_reset
 
     def insert_transform(self, index: int, transform: Transform) -> None:
-        raise RuntimeError(f"Cannot insert a transform in {self.__class_.__name__}.")
+        raise RuntimeError(f"Cannot insert a transform in {self.__class__.__name__}.")
