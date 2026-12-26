@@ -1313,7 +1313,7 @@ class vLLMWrapper(LLMWrapperBase):
         if text is None:
             raise ValueError(f"Expected '{self.input_key}' key for text input mode")
 
-        return self._logprobs_from_text(text, sampling_params, out)
+        return self._logprobs_from_text(text, sampling_params, out, td=td)
 
     def _vllm_token_inputs(self, td: TensorDictBase) -> TensorDictBase:
         """Only materialize a rectangular batch for padded output."""
@@ -1548,6 +1548,7 @@ class vLLMWrapper(LLMWrapperBase):
         text: str | list[str] | NonTensorStack,
         sampling_params: Any,
         out: TensorDictBase,
+        td: TensorDictBase,
     ) -> TensorDictBase:
         """Compute log-probs from text input."""
         # Convert text to list format
@@ -1572,105 +1573,32 @@ class vLLMWrapper(LLMWrapperBase):
                 "Tokenizer is required for log-probs computation with text input"
             )
 
-        # Tokenize the text
-        tokenized_output = self.tokenizer(text, **self.tokenizer_kwargs)
+        encoded = self.tokenizer(text, **self.tokenizer_kwargs)
         if self.pad_output:
-            tokens_full_padded = tokenized_output["input_ids"]
-            attention_mask_full_padded = tokenized_output["attention_mask"]
-            tokens_full_list = self._to_list(
-                tokens_full_padded, attention_mask_full_padded
+            batch = self._text_token_batch(
+                td, encoded["input_ids"], encoded["attention_mask"]
             )
         else:
-            tokens_full_unpadded = tokenized_output["input_ids"]
-            tokens_full_list = self._to_list(tokens_full_unpadded, None)
-            attention_mask_full_unpadded = tokenized_output["attention_mask"]
-            attention_mask_full_unpadded = [
-                am.bool()
-                if isinstance(am, torch.Tensor)
-                else torch.tensor(am, dtype=torch.bool)
-                for am in attention_mask_full_unpadded
-            ]
-
-        # Convert to list format for vLLM
-        generate_kwargs = {
-            "sampling_params": sampling_params,
-            "prompt_token_ids": tokens_full_list,
-        }
-
-        # Generate with vLLM to get prompt_logprobs
-        request_output = self._call_generate(**generate_kwargs)
-
-        request_output_tc = _RequestOutput_tc.from_request_output(request_output)
-
-        # Extract log-probs from prompt_logprobs
-        if self.pad_output:
-            # For padded case, use all prompt_logprobs
-            log_probs_full_padded = request_output_tc.get(
-                "prompt_logprobs",
-                as_padded_tensor=True,
-                padding_value=0,
-                padding_side="left",
+            batch = lazy_stack(
+                [
+                    self._text_token_batch(
+                        item,
+                        torch.as_tensor(ids, dtype=torch.long),
+                        torch.as_tensor(attention, dtype=torch.bool),
+                    )
+                    for item, ids, attention in zip(
+                        td.unbind(0),
+                        encoded["input_ids"],
+                        encoded["attention_mask"],
+                        strict=True,
+                    )
+                ]
             )
-
-            # Mask out padding
-            attention_mask_full_padded = tokens_full_padded != self.padding_value
-            log_probs_full_padded = torch.where(
-                attention_mask_full_padded, log_probs_full_padded, 0.0
-            )
-        else:
-            # For unpadded case, extract from each sequence
-            log_probs_full_unpadded = request_output_tc.get(
-                "prompt_logprobs", as_list=True
-            )
-            self._check_not_padded(log_probs_full_unpadded)
-
-        masks_obj = Masks._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            self._check_padded(attention_mask_full_padded)
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-        else:
-            self._check_not_padded(attention_mask_full_unpadded)
-            masks_obj.all_attention_mask = attention_mask_full_unpadded
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        # Build output TensorClass objects
-        text_obj = Text._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        text_obj.prompt = None
-        text_obj.response = None
+        del encoded
+        self._logprobs_from_tokens(batch, sampling_params, out)
+        text_obj = Text._from_tensordict(out.empty())
         text_obj.full = text
         out.set(self.text_key, text_obj)
-
-        tokens_obj = Tokens._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            self._check_padded(tokens_full_padded)
-            tokens_obj.full = tokens_full_padded
-        else:
-            tokens_obj.full = tokens_full_unpadded
-        tokens_obj.response = None
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        if self.return_log_probs:
-            log_probs_obj = LogProbs._from_tensordict(
-                TensorDict(batch_size=out.batch_size).to_lazystack(0)
-            )
-            if self.pad_output:
-                self._check_padded(log_probs_full_padded)
-                log_probs_obj.full = log_probs_full_padded
-            else:
-                self._check_not_padded(log_probs_full_unpadded)
-                log_probs_obj.full = log_probs_full_unpadded
-            log_probs_obj.response = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
         return out
 
     def _cat_tensors(

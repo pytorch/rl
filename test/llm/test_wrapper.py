@@ -4698,13 +4698,11 @@ class TestMaskPreservation:
         [(False, False), (False, True), (True, False), (True, True)],
     )
     def test_logprobs_keeps_token_annotations(
-        self, transformers_instance, input_mode, padded_input, pad_output
+        self, backend, input_mode, padded_input, pad_output
     ):
-        model, tokenizer = transformers_instance
+        wrapper, tokenizer = backend
         key = ("custom", "masks")
-        actor = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
+        actor = wrapper(
             input_mode=input_mode,
             generate=False,
             return_log_probs=True,
