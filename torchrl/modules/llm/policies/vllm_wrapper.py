@@ -1470,22 +1470,6 @@ class vLLMWrapper(LLMWrapperBase):
         out.set(self.text_key, text_obj)
         return out
 
-    def _cat_tensors(
-        self,
-        tokens: list[torch.Tensor] | torch.Tensor | None,
-        response_tokens: list[torch.Tensor] | torch.Tensor | None,
-    ) -> list[torch.Tensor] | torch.Tensor | None:
-        """Concatenate tokens and response tokens."""
-        if tokens is None or response_tokens is None:
-            return None
-        if isinstance(tokens, list) or isinstance(response_tokens, list):
-            return [
-                self._cat_tensors(t, t_)
-                for t, t_ in zip(tokens, response_tokens, strict=True)
-            ]
-        else:
-            return torch.cat([tokens, response_tokens], dim=-1)
-
     def _prompt_ids(self, batch: TensorDictBase) -> list[list[int]]:
         if self.pad_output:
             return [
@@ -1504,240 +1488,110 @@ class vLLMWrapper(LLMWrapperBase):
             sampling_params=sampling_params, prompt_token_ids=self._prompt_ids(prompt)
         )
         request_output_tc = _RequestOutput_tc.from_request_output(request_output)
-        tokens_prompt_padded = None
-        tokens_prompt_unpadded = None
-        empirical_attention_mask = None
-        if self.pad_output:
-            tokens_prompt_padded = prompt["input_ids"]
-            empirical_attention_mask = prompt["attention_mask"]
-        else:
-            tokens_prompt_unpadded = prompt.get("input_ids", as_list=True)
+        outputs = request_output_tc.outputs
+        if self.num_samples is not None:
+            outputs = outputs.view(-1)
+        if self.return_log_probs:
+            self._write_generation_log_probs(out, prompt, request_output_tc, outputs)
+        response_rows = outputs.get("token_ids", as_list=True)
 
-        # Extract response tokens and text
-        outputs = (
-            request_output_tc.outputs.view(-1)
-            if self.num_samples is not None
-            else request_output_tc.outputs
-        )
+        # When no prompt mask is supplied, only response tokens are assistant tokens.
+        prompts = (prompt,) if self.pad_output else prompt.unbind(0)
+        for row in prompts:
+            if "assistant_mask" not in row:
+                attention = row["attention_mask"]
+                row["assistant_mask"] = attention.new_zeros(()).expand_as(attention)
+
+        tokens = Tokens._from_tensordict(out.empty())
         if self.pad_output:
-            tokens_response_padded = outputs.get(
+            ids = outputs.get(
                 "token_ids",
-                as_padded_tensor=self.pad_output,
+                as_padded_tensor=True,
                 padding_value=self.padding_value,
                 padding_side="right",
             )
-            self._check_padded(tokens_response_padded)
-        tokens_response_unpadded = outputs.get(
-            "token_ids",
-            as_list=True,
-        )
-        self._check_not_padded(tokens_response_unpadded)
-
-        tokens_obj = Tokens._from_tensordict(out.empty())
-        if self.pad_output:
-            self._check_padded(tokens_response_padded)
-            self._check_padded(tokens_prompt_padded)
-        else:
-            self._check_not_padded(tokens_response_unpadded)
-            self._check_not_padded(tokens_prompt_unpadded)
-
-        if self.num_samples is not None:
-            # replicate tokens
-            for i in range(self.num_samples):
-                tokens_obj[:, i].prompt = (
-                    tokens_prompt_unpadded
-                    if not self.pad_output
-                    else tokens_prompt_padded
-                )
-        else:
-            tokens_obj.prompt = (
-                tokens_prompt_unpadded if not self.pad_output else tokens_prompt_padded
+            lengths = torch.tensor(
+                [row.numel() for row in response_rows], device=ids.device
             )
-        with tokens_obj.view(-1) as tokens_obj_flat:
-            if self.pad_output:
-                tokens_obj_flat.response = tokens_response_padded
-                tokens_full_padded = self._cat_tensors(
-                    tokens_obj_flat.prompt, tokens_response_padded
+            valid = torch.arange(ids.size(-1), device=ids.device) < lengths.unsqueeze(
+                -1
+            )
+            response = self._token_batch(ids, valid, valid)
+            if self.num_samples is not None:
+                # Broadcast the prompt across samples. Only the full output needs a copy.
+                prompt = prompt.unsqueeze(1).expand(-1, self.num_samples, -1)
+                response = response.unflatten(0, (-1, self.num_samples))
+            tokens.prompt = prompt["input_ids"]
+            tokens.response = response["input_ids"]
+            full = torch.cat([prompt, response], dim=-1)
+            if self.num_samples is not None:
+                full = full.flatten(0, 1)
+        else:
+            if self.num_samples is not None:
+                prompt = lazy_stack(
+                    [row for row in prompt.unbind(0) for _ in range(self.num_samples)]
                 )
-                tokens_obj_flat.full = tokens_full_padded
-            else:
-                tokens_obj_flat.response = tokens_response_unpadded
-                tokens_full_unpadded = self._cat_tensors(
-                    tokens_obj_flat.get("prompt", as_list=True),
-                    tokens_response_unpadded,
-                )
-                tokens_obj_flat.full = tokens_full_unpadded
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
+            with tokens.view(-1) as flat:
+                flat.prompt = prompt.get("input_ids", as_list=True)
+                flat.response = response_rows
+            responses = []
+            for ids in response_rows:
+                valid = torch.ones_like(ids, dtype=torch.bool)
+                responses.append(self._token_batch(ids, valid, valid))
+            full = torch.cat([prompt, lazy_stack(responses)], dim=-1)
+        self._set_full_tokens(out, full, tokens)
 
-        masks_obj = Masks._from_tensordict(out.empty())
-        # self.return_tokens must be True
-        with masks_obj.view(-1) as masks_obj_flat, out.view(-1) as out_flat:
-            if self.pad_output:
-                # Get "real" attention masks
-                if empirical_attention_mask is not None:
-                    prompt_mask = empirical_attention_mask.bool()
-                    if self.num_samples is not None:
-                        prompt_mask = (
-                            prompt_mask.unsqueeze(1)
-                            .expand(-1, self.num_samples, -1)
-                            .reshape(-1, prompt_mask.shape[-1])
-                        )
-                else:
-                    prompt_mask = tokens_obj_flat.prompt != self.padding_value
-                response_lengths = torch.tensor(
-                    [response.numel() for response in tokens_response_unpadded],
-                    device=tokens_response_padded.device,
-                )
-                response_mask = torch.arange(
-                    tokens_response_padded.shape[-1],
-                    device=tokens_response_padded.device,
-                ).expand(response_lengths.shape[0], -1) < response_lengths.unsqueeze(-1)
-                full_attention_mask_padded = torch.cat(
-                    [prompt_mask.bool(), response_mask.bool()], dim=-1
-                )
-                masks_obj_flat.all_attention_mask = full_attention_mask_padded
-                masks_obj_flat.all_assistant_mask = torch.cat(
-                    [
-                        torch.zeros_like(prompt_mask, dtype=torch.bool),
-                        response_mask.bool(),
-                    ],
-                    dim=-1,
-                )
-            else:
-                # Get "real" attention masks
-                # We can use select to avoid batch-size problems
-                _td = torch.ones_like(
-                    out_flat.select(("tokens", "full"))
-                    .copy()
-                    .rename_key_(("tokens", "full"), "all_attention_mask")
-                ).bool()
-                del _td["tokens"]
-                masks_obj_flat.update(_td)
-                prompt_list = tokens_obj_flat.get("prompt", as_list=True)
-                masks_obj_flat.all_assistant_mask = [
-                    torch.cat(
-                        [
-                            torch.zeros_like(prompt, dtype=torch.bool),
-                            torch.ones_like(response, dtype=torch.bool),
-                        ],
-                        dim=-1,
-                    )
-                    for prompt, response in zip(
-                        prompt_list, tokens_response_unpadded, strict=True
-                    )
-                ]
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        if self.return_log_probs:
-            if self.pad_output:
-                log_probs_padded = outputs.get(
-                    "logprobs",
-                    as_padded_tensor=self.pad_output,
-                    padding_value=self.padding_value,
-                    padding_side="right",
-                )
-            else:
-                log_probs_list = outputs.get(
-                    "logprobs",
-                    as_list=True,
-                )
-                self._check_not_padded(log_probs_list)
-            prompt_logprobs_padded = None
-            prompt_logprobs_list = None
-            if self.num_samples is None:
-                # SamplingParams.prompt_logprobs is requested when
-                # return_log_probs=True, but the vLLM V1 generate path
-                # may still omit per-request prompt_logprobs. Only keep
-                # engine-provided values; never invent zeros.
-                if self.pad_output:
-                    prompt_logprobs_padded = request_output_tc.get(
-                        "prompt_logprobs",
-                        as_padded_tensor=self.pad_output,
-                        padding_value=self.padding_value,
-                        padding_side="right",
-                    )
-                    if (
-                        prompt_logprobs_padded is not None
-                        and prompt_logprobs_padded.shape[-1]
-                        != tokens_prompt_padded.shape[-1]
-                    ):
-                        tshape = tokens_prompt_padded.shape
-                        oshape = prompt_logprobs_padded.shape
-                        # it could be that the input was padded already - padding again then
-                        prompt_logprobs_padded = torch.cat(
-                            [
-                                prompt_logprobs_padded.new_zeros(
-                                    tshape[:-1] + (tshape[-1] - oshape[-1],)
-                                ),
-                                prompt_logprobs_padded,
-                            ],
-                            -1,
-                        )
-                else:
-                    prompt_logprobs_list = request_output_tc.get(
-                        "prompt_logprobs",
-                        as_list=True,
-                    )
-                    self._check_not_padded(prompt_logprobs_list)
-            log_probs_obj = LogProbs._from_tensordict(out.empty())
-            if self.pad_output:
-                self._check_padded(log_probs_padded)
-                if self.num_samples is None:
-                    if _has_usable_prompt_logprobs(
-                        prompt_logprobs_padded, pad_output=True
-                    ):
-                        self._check_padded(prompt_logprobs_padded)
-                        log_probs_obj.prompt = prompt_logprobs_padded
-                    else:
-                        _warn_missing_vllm_prompt_logprobs()
-            else:
-                self._check_not_padded(log_probs_list)
-                if self.num_samples is None:
-                    if _has_usable_prompt_logprobs(
-                        prompt_logprobs_list, pad_output=False
-                    ):
-                        self._check_not_padded(prompt_logprobs_list)
-                        log_probs_obj.prompt = prompt_logprobs_list
-                    else:
-                        _warn_missing_vllm_prompt_logprobs()
-            with log_probs_obj.view(-1) as log_probs_obj_flat:
-                log_probs_obj_flat.response = (
-                    log_probs_padded if self.pad_output else log_probs_list
-                )
-                if self.num_samples is None:
-                    prompt_lp = (
-                        log_probs_obj_flat.prompt
-                        if self.pad_output
-                        else log_probs_obj_flat.get("prompt", as_list=True)
-                    )
-                    response_lp = (
-                        log_probs_padded if self.pad_output else log_probs_list
-                    )
-                    prompt_tokens = (
-                        out.get((self.tokens_key, "prompt"))
-                        if self.pad_output
-                        else out.get((self.tokens_key, "prompt"), as_list=True)
-                    )
-                    if prompt_tokens is None:
-                        prompt_tokens = (
-                            tokens_prompt_padded
-                            if self.pad_output
-                            else tokens_prompt_unpadded
-                        )
-                    # Leave LogProbs.prompt unset when the engine omitted
-                    # scores. Still build a prompt+response `full` so
-                    # GRPOLoss / KL see the same length as tokens.full.
-                    # The prompt slice is NaN: 0.0 would be log P=1.
-                    log_probs_obj_flat.full = _assemble_generate_full_logprobs(
-                        prompt_lp, response_lp, prompt_tokens
-                    )
-                else:
-                    log_probs_obj_flat.full = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
         return out
+
+    def _write_generation_log_probs(
+        self,
+        out: TensorDictBase,
+        prompt: TensorDictBase,
+        request: _RequestOutput_tc,
+        outputs: TensorDictBase,
+    ) -> None:
+        """Align one set of prompt scores with each sampled response."""
+        scores = request.get("prompt_logprobs", None, as_list=True)
+        prompt_lp = None
+        if scores and all(row.numel() for row in scores):
+            prompt_lp = self._prompt_scores(prompt, scores)
+        if not _has_usable_prompt_logprobs(prompt_lp, pad_output=self.pad_output):
+            _warn_missing_vllm_prompt_logprobs()
+            prompt_lp = None
+
+        response_lp = outputs.get(
+            "logprobs",
+            as_padded_tensor=self.pad_output,
+            as_list=not self.pad_output,
+            padding_side="right",
+            padding_value=0.0,
+        )
+        prompt_ids = prompt.get("input_ids", as_list=not self.pad_output)
+        if self.num_samples is not None:
+            if self.pad_output:
+                response_lp = response_lp.unflatten(0, (-1, self.num_samples))
+                prompt_ids = prompt_ids.unsqueeze(1).expand(-1, self.num_samples, -1)
+                if prompt_lp is not None:
+                    prompt_lp = prompt_lp.unsqueeze(1).expand_as(prompt_ids)
+            else:
+                prompt_ids = [
+                    row for row in prompt_ids for _ in range(self.num_samples)
+                ]
+                if prompt_lp is not None:
+                    prompt_lp = [
+                        row for row in prompt_lp for _ in range(self.num_samples)
+                    ]
+
+        log_probs = LogProbs._from_tensordict(out.empty())
+        with log_probs.view(out.batch_size if self.pad_output else -1) as dest:
+            dest.response = response_lp
+            if prompt_lp is not None:
+                dest.prompt = prompt_lp
+            dest.full = _assemble_generate_full_logprobs(
+                prompt_lp, response_lp, prompt_ids
+            )
+        log_probs.padded = MetaData(self.pad_output)
+        out.set(self.log_probs_key, log_probs)
 
     def _prompt_scores(
         self, batch: TensorDictBase, scores: list[torch.Tensor]

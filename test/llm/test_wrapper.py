@@ -32,7 +32,10 @@ from torchrl.envs.llm.transforms.kl import KLComputation, RetrieveKL, RetrieveLo
 from torchrl.modules.distributions import LLMMaskedCategorical
 from torchrl.modules.llm import AsyncVLLM
 from torchrl.modules.llm.backends.vllm import vllm_async
-from torchrl.modules.llm.policies import RemoteTransformersWrapper
+from torchrl.modules.llm.policies import (
+    RemoteTransformersWrapper,
+    vllm_wrapper as vllm_mod,
+)
 from torchrl.modules.llm.policies.common import (
     _batching,
     ChatHistory,
@@ -3937,8 +3940,6 @@ class TestVLLMPromptLogprobsContract:
         assert _has_usable_prompt_logprobs(padded, pad_output=True)
 
     def test_missing_prompt_logprobs_warns_once(self, monkeypatch):
-        import torchrl.modules.llm.policies.vllm_wrapper as vllm_mod
-
         monkeypatch.setattr(vllm_mod, "_PROMPT_LOGPROBS_MISSING_WARNED", False)
         calls: list[str] = []
 
@@ -4774,13 +4775,9 @@ class TestMaskPreservation:
             assert row["masks", "all_assistant_mask"].tolist() == expected + [True]
 
     @pytest.mark.parametrize("pad_output", [True, False])
-    def test_generation_preserves_prompt_for_each_sample(
-        self, transformers_instance, pad_output
-    ):
-        model, tokenizer = transformers_instance
-        actor = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
+    def test_generation_preserves_prompt_for_each_sample(self, backend, pad_output):
+        wrapper, tokenizer = backend
+        actor = wrapper(
             input_mode="tokens",
             generate=True,
             return_log_probs=False,
@@ -4808,12 +4805,10 @@ class TestMaskPreservation:
     @pytest.mark.parametrize("pad_output", [True, False])
     @pytest.mark.parametrize("source", ["prompt", "full", "template"])
     def test_history_generation_preserves_assistant_turns(
-        self, transformers_instance, source, pad_output
+        self, backend, source, pad_output
     ):
-        model, tokenizer = transformers_instance
-        actor = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
+        wrapper, tokenizer = backend
+        actor = wrapper(
             input_mode="history",
             chat_template_name="chatml_format",
             prefer_tokens=True,
@@ -4908,6 +4903,54 @@ class TestMaskPreservation:
         torch.testing.assert_close(
             out["log_probs", "response"], torch.tensor([[score, 0.0], [score, score]])
         )
+
+    @pytest.mark.parametrize("num_samples", [None, 2])
+    def test_vllm_prompt_scores_follow_attention(
+        self, transformers_instance, monkeypatch, num_samples
+    ):
+        _, tokenizer = transformers_instance
+        # The engine sees only the two attended IDs in the first prompt.
+        response = TensorDict(
+            token_ids=torch.tensor([6]), logprobs=torch.tensor([-0.5])
+        )
+        if num_samples is not None:
+            response = response.expand(num_samples)
+        requests = lazy_stack(
+            [
+                TensorDict(
+                    prompt_logprobs=torch.tensor(scores),
+                    outputs=response,
+                )
+                for scores in ([0.0, -1.0], [0.0, -2.0, -3.0])
+            ]
+        )
+        result = types.SimpleNamespace(outputs=requests["outputs"], get=requests.get)
+        monkeypatch.setattr(vllm_mod, "SamplingParams", types.SimpleNamespace)
+        monkeypatch.setattr(
+            vLLMWrapper, "_call_generate", lambda *args, **kwargs: result
+        )
+        monkeypatch.setattr(
+            _RequestOutput_tc, "from_request_output", staticmethod(lambda x: x)
+        )
+        actor = vLLMWrapper(
+            types.SimpleNamespace(generate=None, remote=None),
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=True,
+            pad_output=True,
+            num_samples=num_samples,
+        )
+        ids = torch.tensor([[tokenizer.pad_token_id, 3, 4], [3, 4, 5]])
+        out = actor(TensorDict(tokens=Tokens(prompt=ids), batch_size=[2]))
+        expected = torch.tensor(
+            [
+                [0.0, 0.0, -1.0, -0.5],
+                [0.0, -2.0, -3.0, -0.5],
+            ]
+        )
+        if num_samples is not None:
+            expected = expected.unsqueeze(1).expand(-1, num_samples, -1)
+        torch.testing.assert_close(out["log_probs", "full"], expected)
 
     def test_explicit_attention_keeps_eos_with_same_id_as_pad(self, backend):
         wrapper, tokenizer = backend
