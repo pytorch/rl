@@ -1,0 +1,33 @@
+defaults:
+  - dt_config
+  - _self_
+
+# Optional directory of preprocessed TensorDict windows.
+windows: null
+env:
+  name: null
+logger:
+  model_name: DDT
+  exp_name: DDT-offline
+checkpoint: null
+normalization:
+  loc: 0.0
+  scale: 1.0
+  return_scale: 1.0
+optim:
+  device: cpu
+  pretrain_gradient_steps: 2
+  warmup_steps: 2
+replay_buffer:
+  dataset: null
+  batch_size: 4
+  stacked_frames: 8
+transformer:
+  n_embd: 32
+  n_layer: 1
+  n_head: 2
+  n_inner: 64
+  n_positions: 128
+hydra:
+  job:
+    chdir: false

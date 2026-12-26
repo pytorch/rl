@@ -18,7 +18,11 @@ from tensordict.nn import TensorDictModule, TensorDictSequential
 from torch import nn
 
 from torchrl.envs import InitTracker, TransformedEnv
-from torchrl.modules import set_recurrent_mode, TransformerModule
+from torchrl.modules import DTActor, set_recurrent_mode, TransformerModule
+from torchrl.modules.models.decision_transformer import (
+    _DecoupledDT,
+    DecisionTransformer,
+)
 from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv
 
 _DEVICE = torch.device("cuda:0" if torch.cuda.device_count() else "cpu")
@@ -132,6 +136,37 @@ def test_transformer_rollout_storage_is_cache_free(benchmark, context: int) -> N
     one_stream_cache = module.transformer.new_kv_cache(1)
     cache_bytes = sum(c.numel() * c.element_size() for c in one_stream_cache)
     assert long_bytes < cache_bytes
+
+
+@pytest.mark.parametrize("decoupled", [False, True])
+def test_decision_transformer_window(benchmark, decoupled: bool) -> None:
+    """Measure full-window continuous action prediction including DDT masking."""
+    pytest.importorskip("transformers")
+    cfg = DecisionTransformer.DTConfig(n_embd=64, n_layer=2, n_head=2, n_inner=256)
+    with torch.device(_DEVICE):
+        inputs = [torch.randn(8, 64, width) for width in (17, 6, 1)]
+        if decoupled:
+            model = _DecoupledDT(17, 6, cfg)
+            inputs.extend(
+                [
+                    torch.ones(8, 64, dtype=torch.bool),
+                    torch.zeros(8, 64, dtype=torch.bool),
+                ]
+            )
+        else:
+            model = DTActor(17, 6, cfg)
+            model.transformer.transformer.config.use_cache = False
+    model.eval()
+
+    def predict():
+        output = model(*inputs)
+        if not decoupled:
+            output = output.tanh()
+        _synchronize()
+        return output
+
+    with torch.no_grad():
+        benchmark(predict)
 
 
 if __name__ == "__main__":
