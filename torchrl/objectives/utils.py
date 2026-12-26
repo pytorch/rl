@@ -1116,6 +1116,15 @@ def _reduce(
     return result
 
 
+def _match_value_dtype(
+    value: torch.Tensor | TensorDictBase, reference: torch.Tensor | TensorDictBase
+) -> torch.Tensor | TensorDictBase:
+    """Match each critic head independently when the heads have different dtypes."""
+    if isinstance(reference, TensorDictBase):
+        return value.apply(lambda x, ref: x.to(dtype=ref.dtype), reference)
+    return value.to(dtype=reference.dtype)
+
+
 def _clip_value_loss(
     old_state_value: torch.Tensor | TensorDict,
     state_value: torch.Tensor | TensorDict,
@@ -1133,7 +1142,7 @@ def _clip_value_loss(
     pre_clipped = state_value - old_state_value
     clipped = pre_clipped.clamp(-clip_value, clip_value)
     with torch.no_grad():
-        clip_fraction = (pre_clipped != clipped).to(state_value.dtype).mean()
+        clip_fraction = _match_value_dtype(pre_clipped != clipped, state_value).mean()
     state_value_clipped = old_state_value + clipped
     loss_value_clipped = distance_loss(
         target_return,
