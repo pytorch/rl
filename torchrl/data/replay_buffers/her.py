@@ -240,8 +240,8 @@ class HERReplayBuffer(TensorDictReplayBuffer):
         else:
             boundary = terminated.bool()
 
-        # Move bookkeeping to CPU: sample indices live on CPU and the boundary
-        # tensor is a single binary signal so the transfer is cheap even for
+        # Keep the episode cache on CPU. The boundary tensor is a single
+        # binary signal so the transfer is cheap even for
         # CUDA storages. ``nonzero`` is a sync op and intentionally breaks the
         # compile graph here; there isn't a sparse-boundary alternative.
         boundary = boundary.to(device="cpu").reshape(-1)[:n]
@@ -291,7 +291,7 @@ class HERReplayBuffer(TensorDictReplayBuffer):
         idx: torch.Tensor,
         episode_ends: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        # Both idx and episode_ends live on CPU (see _build_episode_cache).
+        # Look up boundaries on the cache device, then use the storage index device.
         idx_cpu = idx.to(episode_ends.device)
         ep_end_pos = torch.searchsorted(episode_ends, idx_cpu, right=False).clamp(
             max=len(episode_ends) - 1
@@ -303,7 +303,7 @@ class HERReplayBuffer(TensorDictReplayBuffer):
             torch.zeros_like(ep_end),
             episode_ends[prev_pos] + 1,
         )
-        return ep_start, ep_end
+        return ep_start.to(idx.device), ep_end.to(idx.device)
 
     def _sample_goal_indices(
         self,
@@ -315,26 +315,26 @@ class HERReplayBuffer(TensorDictReplayBuffer):
         n = len(her_idx)
         device = her_idx.device
         strategy = self.strategy
-
-        if strategy == HindsightStrategy.FUTURE:
-            span = (ep_ends - her_idx).clamp(min=0).float()
-            offsets = (
-                (torch.rand(n, device=device) * (span + 1))
-                .long()
-                .clamp(max=span.long())
-            )
-            return her_idx + offsets
-
         if strategy == HindsightStrategy.FINAL:
             return ep_ends.clone()
 
+        # Episode indices can be on CPU even when the replay generator is not.
+        rng_device = self._rng.device if self._rng is not None else device
+        if strategy == HindsightStrategy.RANDOM:
+            return torch.randint(
+                storage_len, (n,), device=rng_device, generator=self._rng
+            ).to(device)
+
+        draws = torch.rand(n, device=rng_device, generator=self._rng).to(device)
+        if strategy == HindsightStrategy.FUTURE:
+            span = (ep_ends - her_idx).clamp(min=0).float()
+            offsets = (draws * (span + 1)).long().clamp(max=span.long())
+            return her_idx + offsets
+
         if strategy == HindsightStrategy.EPISODE:
             span = (ep_ends - ep_starts + 1).float()
-            offsets = (torch.rand(n, device=device) * span).long()
+            offsets = (draws * span).long()
             return ep_starts + offsets
-
-        if strategy == HindsightStrategy.RANDOM:
-            return torch.randint(storage_len, (n,), device=device)
 
         raise ValueError(f"Unknown strategy: {strategy!r}")
 
