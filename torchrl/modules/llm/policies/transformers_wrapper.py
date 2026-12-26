@@ -880,213 +880,6 @@ class TransformersWrapper(LLMWrapperBase):
         else:
             return text + response_text
 
-    def _generate_from_text(self, text, cfg, out) -> TensorDictBase:
-        """Generate text from text input."""
-        pad_val = self.tokenizer.pad_token_id
-
-        # Convert text to list format
-        if isinstance(text, str):
-            text = [text]
-        elif not isinstance(text, list):
-            text = text.tolist()
-
-        tokenizer_kwargs = dict(self.tokenizer_kwargs)
-        tokenizer_kwargs.setdefault("padding", True)
-
-        with torch.device(
-            self._device
-        ) if self._device is not None else contextlib.nullcontext():
-            tokens_in = self.tokenizer(text, **tokenizer_kwargs)
-        if self._device is not None:
-            tokens_in = tokens_in.to(self._device)
-        # We are going to map this tokens_in to a tensordict to facilitate the padding in case we need it
-        tokens_in = dict(tokens_in)
-        for k, v in dict(tokens_in).items():
-            if isinstance(v, list):
-                if isinstance(v[0], torch.Tensor):
-                    v = torch.nested.nested_tensor(v)
-                else:
-                    v = torch.nested.nested_tensor([torch.tensor(t) for t in v])
-            tokens_in[k] = v
-        tokens_in = (
-            TensorDict(batch_size=tokens_in["input_ids"].size(0))
-            .to_lazystack(0)
-            .update(tokens_in)
-        )
-        tokens_prompt_padded = tokens_in.get(
-            "input_ids",
-            as_padded_tensor=True,
-            padding_side="left",
-            padding_value=pad_val,
-        )
-        attention_mask_prompt_padded = tokens_in.get(
-            "attention_mask",
-            as_padded_tensor=True,
-            padding_side="left",
-            padding_value=0,
-        )
-
-        if cfg is not None:
-            kwargs = copy(self.generate_kwargs)
-            kwargs["generation_config"] = cfg
-        else:
-            kwargs = self.generate_kwargs
-
-        tokens_out = self.model.generate(
-            input_ids=tokens_prompt_padded,
-            attention_mask=attention_mask_prompt_padded,
-            **kwargs,
-        )
-        tokens_full_padded = tokens_out["sequences"]
-        tokens_response_padded = tokens_full_padded[
-            ..., tokens_prompt_padded.shape[-1] :
-        ]
-
-        attention_mask_response_padded = tokens_response_padded != pad_val
-        if self.num_samples:
-            attention_mask_full_padded = torch.cat(
-                [
-                    attention_mask_prompt_padded.repeat_interleave(
-                        self.num_samples, dim=0
-                    ),
-                    attention_mask_response_padded,
-                ],
-                dim=-1,
-            )
-        else:
-            attention_mask_full_padded = torch.cat(
-                [attention_mask_prompt_padded, attention_mask_response_padded], dim=-1
-            )
-        tokens_response_unpadded = _unpad_tensors(
-            tokens_response_padded, attention_mask_response_padded, as_nested=False
-        )
-
-        if self.return_log_probs:
-            # These are only for the new tokens, not for the prompt - to get that, we'd need to run the forward pass again
-            logits = torch.stack(list(tokens_out["logits"]), 1)
-            log_probs, logits = self._log_probs_generate(
-                tokens_response_padded, logits, pad_val=-100, pad=False
-            )
-
-        response_text = self.tokenizer.batch_decode(
-            tokens_response_unpadded, skip_special_tokens=False
-        )
-
-        # Build output TensorClass objects
-        if self.num_samples is not None:
-            text = [txt for txt in text for _ in range(self.num_samples)]
-        text_obj = Text._from_tensordict(out.empty())
-        with text_obj.view(-1) as text_obj_flat:
-            text_obj_flat.prompt = text
-            text_obj_flat.response = response_text
-            text_obj_flat.full = self._cat_text(text, response_text)
-        out.set(self.text_key, text_obj)
-
-        tokens_obj = Tokens._from_tensordict(out.empty())
-        if self.pad_output:
-            prompt = tokens_prompt_padded
-        else:
-            prompt = _unpad_tensors(
-                tokens_prompt_padded, attention_mask_prompt_padded, as_nested=False
-            )
-        if tokens_obj.ndim == 2:
-            for i in range(self.num_samples):
-                tokens_obj[:, i].prompt = prompt
-        else:
-            tokens_obj.prompt = prompt
-        with tokens_obj.view(-1) as tokens_obj_flat:
-            if not self.pad_output:
-                tokens_obj_flat.response = tokens_response_unpadded
-                tokens_full_unpadded = _unpad_tensors(
-                    tokens_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                tokens_obj_flat.full = tokens_full_unpadded
-            else:
-                tokens_obj_flat.response = tokens_response_padded
-                tokens_obj_flat.full = tokens_full_padded
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        masks_obj = Masks._from_tensordict(out.empty())
-        if out.ndim == 2:
-            attention_mask_full_padded = attention_mask_full_padded.unflatten(
-                0, (-1, self.num_samples)
-            )
-        if self.pad_output:
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-        else:
-            if out.ndim == 2:
-                with tokens_obj.view(-1) as tokens_obj_flat, masks_obj.view(
-                    -1
-                ) as masks_obj_flat:
-                    attention_mask_full_unpadded = attention_mask_full_padded.flatten(
-                        0, 1
-                    )
-                    attention_mask_full_unpadded = _unpad_tensors(
-                        attention_mask_full_unpadded.bool(),
-                        attention_mask_full_padded.flatten(0, 1),
-                        as_nested=False,
-                    )
-                    masks_obj_flat.all_attention_mask = attention_mask_full_unpadded
-            else:
-                attention_mask_full_unpadded = _unpad_tensors(
-                    attention_mask_full_padded.bool(),
-                    attention_mask_full_padded,
-                    as_nested=False,
-                )
-                masks_obj.all_attention_mask = attention_mask_full_unpadded
-        masks_obj.all_assistant_mask = None
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        if self.return_log_probs:
-            log_probs_obj = LogProbs._from_tensordict(out.empty())
-            with log_probs_obj.view(-1) as log_probs_obj_flat:
-                # Unfortunate but we only have the log-probs for the new tokens, not for the prompt - to get that, we'd need to run the forward pass again
-                if self.pad_output:
-                    log_probs_obj_flat.prompt = None
-                    log_probs_obj_flat.response = log_probs
-                    log_probs_obj_flat.full = None
-                else:
-                    log_probs_unpadded = _unpad_tensors(
-                        log_probs, attention_mask_response_padded, as_nested=False
-                    )
-                    log_probs_obj_flat.prompt = None
-                    log_probs_obj_flat.response = log_probs_unpadded
-                    log_probs_obj_flat.full = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
-        # Add logits to output if we're in a get_dist call
-        if self._in_get_dist_call:
-            if self.pad_output:
-                out.set("logits", logits)
-            else:
-                logits_full_unpadded = _unpad_tensors(
-                    logits, attention_mask_full_padded, as_nested=False
-                )
-                out.set("logits", logits_full_unpadded)
-
-        return out
-
-    def _cat_tensors(
-        self,
-        tokens: torch.Tensor | list[torch.Tensor],
-        response_tokens: torch.Tensor | list[torch.Tensor],
-        cast: torch.dtype | None = None,
-    ):
-        """Concatenate tokens and response tokens."""
-        if isinstance(tokens, list) or isinstance(response_tokens, list):
-            return [
-                self._cat_tensors(t, t_, cast=cast)
-                for t, t_ in zip(tokens, response_tokens, strict=True)
-            ]
-        else:
-            result = torch.cat([tokens, response_tokens], dim=-1)
-            if cast is not None:
-                result = result.to(cast)
-            return result
-
     def _logprobs_from_history_tokens(
         self, response_tokens, cfg, out, logits_only=False
     ):
@@ -1279,7 +1072,21 @@ class TransformersWrapper(LLMWrapperBase):
             text = text.tolist()
         if not isinstance(text, list):
             raise ValueError(f"Expected list of text for text input, got {type(text)}")
-        return self._generate_from_text(text, cfg, out)
+        encoded = self.tokenizer(text, **self.tokenizer_kwargs)
+        if self._device is not None:
+            encoded = encoded.to(self._device)
+        prompt = self._text_token_batch(
+            td, encoded["input_ids"], encoded["attention_mask"]
+        )
+        result = self._generate_from_tokens(prompt, cfg, out)
+        if self.num_samples is not None:
+            text = [item for item in text for _ in range(self.num_samples)]
+        with result.view(-1) as flat:
+            flat[self.text_key, "prompt"] = text
+            flat[self.text_key, "full"] = self._cat_text(
+                text, flat[self.text_key, "response"]
+            )
+        return result
 
     def _from_transformers_logprobs_text(self, td, cfg, out, logits_only=False):
         """Compute log-probs from text input."""
@@ -1559,29 +1366,29 @@ class TransformersWrapper(LLMWrapperBase):
 
         if self.return_log_probs:
             log_probs_obj = LogProbs._from_tensordict(out.empty())
-            if self.num_samples is None:
-                if self.pad_output:
-                    log_probs_obj.response = log_probs_response_padded
-                else:
-                    log_probs_response_unpadded = _unpad_tensors(
+            with log_probs_obj.view(-1) as flat:
+                flat.response = (
+                    log_probs_response_padded
+                    if self.pad_output
+                    else _unpad_tensors(
                         log_probs_response_padded,
                         attention_mask_response_padded,
                         as_nested=False,
                     )
-                    log_probs_obj.response = log_probs_response_unpadded
-            else:
-                with log_probs_obj.view(-1) as log_probs_obj_flat:
-                    if self.pad_output:
-                        log_probs_obj_flat.response = log_probs_response_padded
-                    else:
-                        log_probs_response_unpadded = _unpad_tensors(
-                            log_probs_response_padded,
-                            attention_mask_response_padded,
-                            as_nested=False,
-                        )
-                        log_probs_obj_flat.response = log_probs_response_unpadded
+                )
             log_probs_obj.padded = MetaData(self.pad_output)
             out.set(self.log_probs_key, log_probs_obj)
+            if self._in_get_dist_call:
+                out.set(
+                    "logits",
+                    logits_response_padded
+                    if self.pad_output
+                    else _unpad_tensors(
+                        logits_response_padded,
+                        attention_mask_response_padded,
+                        as_nested=False,
+                    ),
+                )
 
         return out
 

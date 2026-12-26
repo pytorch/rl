@@ -4895,18 +4895,25 @@ class TestMaskPreservation:
         td = TensorDict(tokens=Tokens(full=torch.tensor([[3, 4]])), batch_size=[1])
         assert "all_assistant_mask" not in actor(td)["masks"].keys()
 
-    def test_extra_tokenizer_padding(self, transformers_instance):
+    @pytest.mark.parametrize("generate", [False, True])
+    def test_extra_tokenizer_padding(self, transformers_instance, generate):
         model, tokenizer = transformers_instance
         actor = TransformersWrapper(
             model,
             tokenizer=tokenizer,
             input_mode="text",
-            generate=False,
+            generate=generate,
+            generate_kwargs={"max_new_tokens": 2} if generate else None,
             tokenizer_kwargs={"pad_to_multiple_of": 4},
             pad_output=True,
         )
+        text = (
+            Text(prompt=["hi", "hello world"])
+            if generate
+            else Text(full=["hi", "hello world"])
+        )
         td = TensorDict(
-            text=Text(full=["hi", "hello world"]),
+            text=text,
             masks=Masks(
                 all_assistant_mask=torch.tensor([[False, True], [False, True]])
             ),
