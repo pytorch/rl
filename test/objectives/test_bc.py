@@ -7,11 +7,21 @@ from __future__ import annotations
 import pytest
 import torch
 from tensordict import TensorDict
-from tensordict.nn import TensorDictModule
+from tensordict.nn import (
+    CompositeDistribution,
+    set_composite_lp_aggregate,
+    TensorDictModule,
+    TensorDictSequential,
+)
 from torch import nn
 
 from torchrl.data.tensor_specs import Bounded
-from torchrl.modules.distributions import NormalParamExtractor, TanhNormal
+from torchrl.modules.distributions import (
+    Delta,
+    NormalParamExtractor,
+    TanhDelta,
+    TanhNormal,
+)
 from torchrl.modules.tensordict_module.actors import Actor, ProbabilisticActor
 from torchrl.objectives import BCLoss
 
@@ -141,6 +151,114 @@ class TestBCLoss:
         )
         loss = loss_fn(td)["loss_bc"]
         torch.testing.assert_close(loss, loss.new_tensor(expected))
+
+    @pytest.mark.parametrize("batch", [(8,), (4, 5)])
+    @pytest.mark.parametrize("keys", [("mu", "sigma"), (("p", "loc"), ("p", "scale"))])
+    def test_continuous_nll_param_keys(self, keys, batch):
+        net = nn.Sequential(nn.Linear(4, 4), NormalParamExtractor())
+        actor = ProbabilisticActor(
+            TensorDictModule(net, in_keys=["observation"], out_keys=list(keys)),
+            in_keys=dict(zip(("loc", "scale"), keys)),
+            distribution_class=TanhNormal,
+        )
+        td = TensorDict(
+            observation=torch.randn(*batch, 4),
+            action=torch.rand(*batch, 2) - 0.5,
+            batch_size=batch,
+        )
+        expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("batch", [(8,), (4, 5)])
+    def test_categorical_nll(self, batch):
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                nn.Linear(4, 3), in_keys=["observation"], out_keys=["logits"]
+            ),
+            in_keys=["logits"],
+            distribution_class=torch.distributions.Categorical,
+        )
+        td = TensorDict(
+            observation=torch.randn(*batch, 4),
+            action=torch.randint(3, batch),
+            batch_size=batch,
+        )
+        expected = -actor.get_dist(td.clone()).log_prob(td["action"]).mean()
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("dist_cls", [Delta, TanhDelta])
+    def test_delta_actor_mse(self, dist_cls):
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                nn.Linear(4, 2), in_keys=["observation"], out_keys=["param"]
+            ),
+            in_keys=["param"],
+            distribution_class=dist_cls,
+        )
+        td = self._make_batch()
+        expected = nn.functional.mse_loss(actor(td.clone())["action"], td["action"])
+        torch.testing.assert_close(BCLoss(actor)(td)["loss_bc"], expected)
+
+    @pytest.mark.parametrize("aggregate", [False, True])
+    def test_composite_nll(self, aggregate):
+        params = TensorDictSequential(
+            TensorDictModule(
+                nn.Linear(4, 7), in_keys=["observation"], out_keys=["hidden"]
+            ),
+            TensorDictModule(
+                lambda x: (x[..., :2], x[..., 2:4].exp(), x[..., 4:]),
+                in_keys=["hidden"],
+                out_keys=[
+                    ("params", "cont", "loc"),
+                    ("params", "cont", "scale"),
+                    ("params", "disc", "logits"),
+                ],
+            ),
+        )
+        actor = ProbabilisticActor(
+            params,
+            in_keys=["params"],
+            distribution_class=CompositeDistribution,
+            distribution_kwargs={
+                "distribution_map": {
+                    "cont": TanhNormal,
+                    "disc": torch.distributions.Categorical,
+                },
+                "name_map": {"cont": ("action", "cont"), "disc": ("action", "disc")},
+            },
+        )
+        action = TensorDict(
+            cont=torch.rand(8, 2) - 0.5, disc=torch.randint(3, (8,)), batch_size=[8]
+        )
+        td = TensorDict(observation=torch.randn(8, 4), action=action, batch_size=[8])
+        out = params(td.clone())["params"]
+        expected = TanhNormal(**out["cont"]).log_prob(action["cont"])
+        expected += torch.distributions.Categorical(**out["disc"]).log_prob(
+            action["disc"]
+        )
+        with set_composite_lp_aggregate(aggregate):
+            loss = BCLoss(actor)(td)["loss_bc"]
+        torch.testing.assert_close(loss, -expected.mean())
+
+    @pytest.mark.parametrize("loss_function", ["cross_entropy", None])
+    @pytest.mark.parametrize("trailing_dim", [False, True])
+    @pytest.mark.parametrize("batch", [(8,), (4, 5), (4, 3)])
+    def test_cross_entropy_batch_dims(self, batch, trailing_dim, loss_function):
+        actor = TensorDictModule(
+            nn.Linear(4, 3), in_keys=["observation"], out_keys=["action"]
+        )
+        observation = torch.randn(*batch, 4)
+        action = torch.randint(3, batch)
+        expected = nn.functional.cross_entropy(
+            actor.module(observation).reshape(-1, 3), action.reshape(-1)
+        )
+        td = TensorDict(
+            observation=observation,
+            action=action.unsqueeze(-1) if trailing_dim else action,
+            batch_size=batch,
+        )
+        loss = BCLoss(actor, loss_function=loss_function)
+        torch.testing.assert_close(loss(td)["loss_bc"], expected)
 
     def test_custom_keys(self):
         actor = self._make_deterministic_actor()

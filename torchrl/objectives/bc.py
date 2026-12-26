@@ -12,11 +12,23 @@ from typing import Literal
 
 import torch
 import torch.nn.functional as F
-from tensordict import TensorDict, TensorDictBase, TensorDictParams
-from tensordict.nn import dispatch, TensorDictModule
+from tensordict import (
+    is_tensor_collection,
+    TensorDict,
+    TensorDictBase,
+    TensorDictParams,
+)
+from tensordict.nn import (
+    CompositeDistribution,
+    dispatch,
+    ProbabilisticTensorDictSequential,
+    TensorDictModule,
+)
 from tensordict.utils import NestedKey
 
+from torchrl.modules.distributions import Delta, TanhDelta
 from torchrl.objectives.common import LossModule
+from torchrl.objectives.utils import _sum_td_features
 
 
 class BCLoss(LossModule):
@@ -208,6 +220,16 @@ class BCLoss(LossModule):
             "out_keys match the loss's action key."
         )
 
+    @staticmethod
+    def _cross_entropy(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        # F.cross_entropy expects the classes in dim 1, actors write them last
+        class_dim = min(1, logits.ndim - 1)
+        if target.shape == logits.shape:
+            target = target.movedim(-1, class_dim)
+        elif target.ndim == logits.ndim:
+            target = target.squeeze(-1)
+        return F.cross_entropy(logits.movedim(-1, class_dim), target, reduction="none")
+
     def _set_in_keys(self):
         keys = [
             self.tensor_keys.action,
@@ -241,6 +263,7 @@ class BCLoss(LossModule):
         Returns:
             TensorDict with key "loss_bc".
         """
+        expert_tensordict = tensordict
         tensordict = tensordict.copy()
 
         # Get expert action
@@ -251,6 +274,15 @@ class BCLoss(LossModule):
             self.actor_network, preserve_module_state=False
         ):
             tensordict = self.actor_network(tensordict)
+
+            dist = None
+            if self.loss_function is None and isinstance(
+                self.actor_network, ProbabilisticTensorDictSequential
+            ):
+                dist = self.actor_network.get_dist(tensordict)
+                if isinstance(dist, (Delta, TanhDelta)):
+                    # deterministic policy, use a regression loss
+                    dist = None
 
             if self.loss_function is not None:
                 # Use provided loss function on predicted and expert actions
@@ -265,19 +297,21 @@ class BCLoss(LossModule):
                             action_pred, action_expert, reduction="none"
                         )
                     elif self.loss_function == "cross_entropy":
-                        loss = F.cross_entropy(
-                            action_pred,
-                            action_expert.squeeze(-1)
-                            if action_expert.ndim > 1
-                            else action_expert,
-                            reduction="none",
-                        )
+                        loss = self._cross_entropy(action_pred, action_expert)
                     else:
                         raise ValueError(
                             f"Unsupported loss_function: {self.loss_function}"
                         )
                 else:
                     loss = self.loss_function(action_pred, action_expert)
+            elif dist is not None:
+                if isinstance(dist, CompositeDistribution):
+                    log_prob = dist.log_prob(expert_tensordict)
+                    if is_tensor_collection(log_prob):
+                        log_prob = _sum_td_features(log_prob)
+                else:
+                    log_prob = dist.log_prob(action_expert)
+                loss = -log_prob
             elif self.tensor_keys.action in tensordict:
                 # Determine loss type based on action dtype and actor structure
 
@@ -285,13 +319,7 @@ class BCLoss(LossModule):
                 if action_expert.dtype in (torch.long, torch.int32, torch.int64):
                     # For discrete actions: target is 1D class indices, prediction is [batch, num_classes]
                     action_pred = self._get_prediction(tensordict, action_expert)
-                    loss = F.cross_entropy(
-                        action_pred,
-                        action_expert.squeeze(-1)
-                        if action_expert.ndim > 1
-                        else action_expert,
-                        reduction="none",
-                    )
+                    loss = self._cross_entropy(action_pred, action_expert)
                 # Priority 2: Check if actor has distributional outputs (stochastic actor)
                 elif hasattr(self.actor_network, "out_keys") and any(
                     k in self.actor_network.out_keys
