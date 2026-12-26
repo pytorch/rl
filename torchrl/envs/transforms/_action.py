@@ -666,7 +666,7 @@ class ActionDiscretizer(Transform):
                 action = intervals[action].squeeze(-1)
 
         if self.sampling == self.SamplingStrategy.RANDOM:
-            action = action + self.jitters * torch.rand_like(self.jitters)
+            action = action + self.jitters * torch.rand_like(action)
         return tensordict.set(self.in_keys_inv[0], action)
 
 
