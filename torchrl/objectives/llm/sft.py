@@ -314,27 +314,30 @@ class SFTLoss(LossModule):
         self,
         cur_log_prob: list[torch.Tensor],
         ref_log_prob: list[torch.Tensor],
+        mask: list[torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute KL divergence to reference model.
+        """Compute KL divergence to reference model over valid assistant tokens.
 
         Args:
-            cur_log_prob (List[torch.Tensor]): Log probabilities from current model. Must have shape [T] where T is the number of tokens in the assistant response.
-            ref_log_prob (List[torch.Tensor]): Log probabilities from reference model. Must have shape [T] where T is the number of tokens in the assistant response.
+            cur_log_prob (List[torch.Tensor]): Log probabilities from current model.
+            ref_log_prob (List[torch.Tensor]): Log probabilities from reference model.
+            mask (List[torch.Tensor], optional): Boolean assistant token masks matching ``cur_log_prob``.
 
         Returns:
             tuple[torch.Tensor, torch.Tensor]: (KL loss term, KL penalty for logging)
         """
-        # Apply mask
-        ref_log_prob = torch.cat(ref_log_prob)
-        cur_log_prob = torch.cat(cur_log_prob)
-        # ref_log_prob = ref_log_prob[mask]
-        # cur_log_prob = cur_log_prob[mask].squeeze()
-        if cur_log_prob.shape != ref_log_prob.shape:
+        ref_log_prob_cat = torch.cat([lp.reshape(-1) for lp in ref_log_prob])
+        cur_log_prob_cat = torch.cat([lp.reshape(-1) for lp in cur_log_prob])
+        if cur_log_prob_cat.shape != ref_log_prob_cat.shape:
             raise ValueError(
-                f"Current log probabilities and reference log probabilities have different shapes: {cur_log_prob.shape=} vs {ref_log_prob.shape=}."
+                f"Current log probabilities and reference log probabilities have different shapes: {cur_log_prob_cat.shape=} vs {ref_log_prob_cat.shape=}."
             )
+        if mask is not None:
+            valid_mask = torch.cat([m.reshape(-1).bool() for m in mask])
+            cur_log_prob_cat = cur_log_prob_cat[valid_mask]
+            ref_log_prob_cat = ref_log_prob_cat[valid_mask]
         # Compute KL using same approximation as GRPO
-        diff = ref_log_prob - cur_log_prob
+        diff = ref_log_prob_cat - cur_log_prob_cat
 
         kl_penalty = (diff.expm1() - diff).mean()
         return self.kl_to_ref_coeff * kl_penalty, kl_penalty
@@ -443,8 +446,9 @@ class SFTLoss(LossModule):
                 ]
 
                 loss_kl, kl_penalty = self._kl_to_ref(
-                    log_probs_masked,
+                    log_probs,
                     ref_log_probs,
+                    assistant_masks,
                 )
                 output = SFTLossOutput(
                     loss_sft=loss,
@@ -460,9 +464,13 @@ class SFTLoss(LossModule):
                     f"Reference log probs not found at {self.tensor_keys.ref_log_prob=} in tensordict with keys {tensordict.keys(True, True)} but loss_function is 'minor_sft'"
                 )
 
+            ref_log_probs_masked = [
+                lp.to(summed_log_probs.device).masked_fill(~mask, 0.0)
+                for lp, mask in zip(ref_log_probs, assistant_masks, strict=True)
+            ]
             # we need to re-sum ref_log_probs as they are not summed per-sequence
-            summed_ref_log_probs = torch.stack([lp.sum() for lp in ref_log_probs]).to(
-                summed_log_probs.device
+            summed_ref_log_probs = torch.stack(
+                [lp.sum(tensordict.ndim - 1) for lp in ref_log_probs_masked]
             )
             if self.normalize_by_seq_length:
                 summed_ref_log_probs = summed_ref_log_probs / seq_lengths.clamp(min=1)
@@ -471,13 +479,10 @@ class SFTLoss(LossModule):
             )
             if self.kl_to_ref_coeff is not None:
                 with torch.no_grad():
-                    log_probs_masked = [
-                        lp.masked_fill(~mask, 0.0)
-                        for lp, mask in zip(log_probs, assistant_masks, strict=True)
-                    ]
                     loss_kl, kl_penalty = self._kl_to_ref(
-                        log_probs_masked,
+                        log_probs,
                         ref_log_probs,
+                        assistant_masks,
                     )
                 output = SFTLossOutput(
                     loss_sft=loss,
