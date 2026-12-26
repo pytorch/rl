@@ -37,6 +37,7 @@ from torchrl.modules.tensordict_module.controllers import LowLevelController
 from torchrl.modules.tensordict_module.exploration import (
     AdditiveGaussianModule,
     AdditiveGaussianWrapper,
+    DAggerIntervener,
     EGreedyModule,
     EGreedyWrapper,
     InterventionModule,
@@ -98,6 +99,7 @@ __all__ = [
     "AdditiveGaussianWrapper",
     "EGreedyModule",
     "InterventionModule",
+    "DAggerIntervener",
     "EGreedyWrapper",
     "RandomPolicy",
     "OrnsteinUhlenbeckProcessModule",
