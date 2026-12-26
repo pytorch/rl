@@ -450,12 +450,12 @@ class RayTransform(Transform, ABC):
     @property
     def missing_tolerance(self):
         """Get missing tolerance."""
-        return self._ray.get(self._actor.missing_tolerance.remote())
+        return self._ray.get(self._actor._getattr.remote("missing_tolerance"))
 
     @property
     def primers(self):
         """Get primers."""
-        return self._ray.get(self._actor.__getattribute__.remote("primers"))
+        return self._ray.get(self._actor._getattr.remote("primers"))
 
     @primers.setter
     def primers(self, value):
@@ -479,7 +479,7 @@ class RayTransform(Transform, ABC):
     @property
     def in_keys(self):
         """Get in_keys property."""
-        return self._ray.get(self._actor.__getattribute__.remote("in_keys"))
+        return self._ray.get(self._actor._getattr.remote("in_keys"))
 
     @in_keys.setter
     def in_keys(self, value):
@@ -491,7 +491,7 @@ class RayTransform(Transform, ABC):
     @property
     def out_keys(self):
         """Get out_keys property."""
-        return self._ray.get(self._actor.__getattribute__.remote("out_keys"))
+        return self._ray.get(self._actor._getattr.remote("out_keys"))
 
     @out_keys.setter
     def out_keys(self, value):
@@ -503,7 +503,7 @@ class RayTransform(Transform, ABC):
     @property
     def in_keys_inv(self):
         """Get in_keys_inv property."""
-        return self._ray.get(self._actor.__getattribute__.remote("in_keys_inv"))
+        return self._ray.get(self._actor._getattr.remote("in_keys_inv"))
 
     @in_keys_inv.setter
     def in_keys_inv(self, value):
@@ -515,7 +515,7 @@ class RayTransform(Transform, ABC):
     @property
     def out_keys_inv(self):
         """Get out_keys_inv property."""
-        return self._ray.get(self._actor.__getattribute__.remote("out_keys_inv"))
+        return self._ray.get(self._actor._getattr.remote("out_keys_inv"))
 
     @out_keys_inv.setter
     def out_keys_inv(self, value):
