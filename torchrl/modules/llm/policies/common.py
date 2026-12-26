@@ -1505,6 +1505,8 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("assistant_mask_key", (self.masks_key, "all_assistant_mask"))
+        kwargs.setdefault("attention_mask_key", (self.masks_key, "all_attention_mask"))
         return self._get_dist_with_prompt_mask(tensordict, **kwargs)
 
     def _get_rlhf_dist(self, tensordict: TensorDictBase, **kwargs) -> D.Distribution:
@@ -1512,6 +1514,7 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("assistant_mask_key", (self.masks_key, "all_assistant_mask"))
         return self._get_dist_with_assistant_mask(tensordict, **kwargs)
 
     def _get_generic_dist(self, tensordict: TensorDictBase, **kwargs) -> D.Distribution:
@@ -1519,6 +1522,7 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("attention_mask_key", (self.masks_key, "all_attention_mask"))
         return self._get_dist_with_attention_mask(tensordict, **kwargs)
 
     def forward(
