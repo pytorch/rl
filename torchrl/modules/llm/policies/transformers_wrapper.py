@@ -4,11 +4,10 @@
 # LICENSE file in the root directory of this source tree.
 from __future__ import annotations
 
-import contextlib
 import threading
 from contextlib import nullcontext
 from copy import copy
-from typing import Any, Literal
+from typing import Literal
 
 import torch
 from tensordict import (
@@ -22,7 +21,6 @@ from tensordict import (
 )
 from tensordict.utils import NestedKey
 from torch import distributions as D
-from torch.nn.utils.rnn import pad_sequence
 from torchrl import logger as torchrl_logger
 from torchrl.modules.llm.policies.common import (
     _batching,
@@ -30,7 +28,6 @@ from torchrl.modules.llm.policies.common import (
     ChatHistory,
     LLMWrapperBase,
     LogProbs,
-    Masks,
     Text,
     Tokens,
 )
@@ -780,7 +777,7 @@ class TransformersWrapper(LLMWrapperBase):
             )
 
         with torch.device(self._device) if self._device is not None else nullcontext():
-            prompt, text_prompt = self._history_prompt(td, history, padded=True)
+            prompt, text_prompt = self._history_tokens(td, history, padded=True)
         # A supplied token cache can live on a device chosen by the caller.
         if self._device is not None and prompt["input_ids"].device != self._device:
             prompt = prompt.to(self._device)
@@ -840,36 +837,9 @@ class TransformersWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        # Apply chat template
-        tokenizer_kwargs = {}
-        if self.chat_template_name is not None:
-            tokenizer_kwargs.setdefault("chat_template_name", self.chat_template_name)
-        if self.chat_template is not None:
-            tokenizer_kwargs.setdefault("chat_template", self.chat_template)
-        tokenizer_kwargs.setdefault("add_generation_prompt", False)
-        text_full = history.apply_chat_template(
-            tokenizer=self.tokenizer, **tokenizer_kwargs
-        )
-
-        tokenizer_kwargs.setdefault("return_assistant_tokens_mask", True)
-        tokenizer_kwargs.setdefault("tokenize", True)
-        tokenizer_kwargs.setdefault("padding", False)
-        tokenizer_kwargs.setdefault("return_dict", True)
-
         with torch.device(self._device) if self._device is not None else nullcontext():
-            response_tokens = history.apply_chat_template(
-                tokenizer=self.tokenizer, **tokenizer_kwargs
-            )
-        if not isinstance(response_tokens, TensorDictBase):
-            raise ValueError(
-                f"Expected TensorDictBase for history input, got {type(response_tokens)}"
-            )
-        result = self._logprobs_from_history_tokens(
-            response_tokens, cfg, out, logits_only=logits_only
-        )
-        text_result = Text._from_tensordict(result.empty())
-        result.set(self.text_key, text_result)
-        result[self.text_key, "full"] = text_full
+            batch, text_full = self._history_tokens(td, history, padded=True)
+        result = self._score_tokens(batch, cfg, out, text_full, logits_only=logits_only)
         result.set(self.history_key, ChatHistory(full=history))
         return result
 
@@ -881,182 +851,6 @@ class TransformersWrapper(LLMWrapperBase):
             ]
         else:
             return text + response_text
-
-    def _logprobs_from_history_tokens(
-        self, response_tokens, cfg, out, logits_only=False
-    ):
-        """Compute log-probs from history tokens."""
-        pad_val = self.tokenizer.pad_token_id
-
-        if cfg is not None:
-            kwargs = copy(self.generate_kwargs)
-            kwargs["generation_config"] = cfg
-        else:
-            kwargs = self.generate_kwargs
-
-        # non-packed forward pass
-        if self.pad_model_input:
-            # unfortunately HF wants us to use padded tensors
-            tokens_full_padded = response_tokens.get(
-                "input_ids",
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=pad_val,
-            )
-            if not isinstance(tokens_full_padded, torch.Tensor):
-                raise ValueError(
-                    f"Expected Tensor for tokens_full_padded, got {type(tokens_full_padded)}"
-                )
-            attention_mask_full_padded = response_tokens.get(
-                "attention_mask",
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=0,
-            )
-            if not isinstance(attention_mask_full_padded, torch.Tensor):
-                raise ValueError(
-                    f"Expected Tensor for attention_mask_full_padded, got {type(attention_mask_full_padded)}"
-                )
-
-            (
-                log_probs_full_padded,
-                logits_full_padded,
-            ) = self._model_forward_with_padded_sequences(
-                tokens_full_padded,
-                attention_mask_full_padded,
-                pad_val=pad_val,
-                logits_only=logits_only,
-                **kwargs,
-            )
-        else:
-            # unfortunately HF wants us to use padded tensors
-            tokens_full_unpadded = response_tokens.get(
-                "input_ids",
-                as_nested_tensor=True,
-                layout=torch.jagged,
-            )
-            attention_mask_full_unpadded = response_tokens.get(
-                "attention_mask",
-                as_nested_tensor=True,
-                layout=torch.jagged,
-            )
-            (
-                log_probs_full_unpadded,
-                logits_full_unpadded,
-            ) = self._model_forward_with_packed_sequences(
-                # TODO: no padding if we don't need to
-                tokens_full_unpadded,
-                attention_mask_full_unpadded,
-                pad=False,
-                logits_only=logits_only,
-                **kwargs,
-            )
-            tokens_full_padded = pad_sequence(
-                tokens_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=pad_val,
-                padding_side="left",
-            )
-            attention_mask_full_padded = pad_sequence(
-                attention_mask_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0,
-                padding_side="left",
-            )
-            if log_probs_full_unpadded is not None:
-                log_probs_full_padded = pad_sequence(
-                    log_probs_full_unpadded.unbind(0),
-                    batch_first=True,
-                    padding_value=0.0,
-                    padding_side="left",
-                )
-            else:
-                log_probs_full_padded = None
-            logits_full_padded = pad_sequence(
-                logits_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0.0,
-                padding_side="left",
-            )
-        # Build output TensorClass objects
-        text_obj = Text._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        text_obj.prompt = None
-        text_obj.response = None
-        text_obj.full = None
-        out.set(self.text_key, text_obj)
-
-        all_assistant_mask_padded = response_tokens.get(
-            "assistant_masks",
-            as_padded_tensor=True,
-            padding_side="left",
-            padding_value=0,
-        )
-        if all_assistant_mask_padded is not None:
-            all_assistant_mask_padded = all_assistant_mask_padded.bool()
-        masks_obj = Masks._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            masks_obj.all_attention_mask = attention_mask_full_padded.bool()
-            if all_assistant_mask_padded is not None:
-                masks_obj.all_assistant_mask = all_assistant_mask_padded
-        else:
-            masks_obj.all_attention_mask = _unpad_tensors(
-                attention_mask_full_padded.bool(),
-                attention_mask_full_padded,
-                as_nested=False,
-            )
-            if all_assistant_mask_padded is not None:
-                masks_obj.all_assistant_mask = _unpad_tensors(
-                    all_assistant_mask_padded,
-                    attention_mask_full_padded,
-                    as_nested=False,
-                )
-        masks_obj.padded = MetaData(self.pad_output)
-        out.set(self.masks_key, masks_obj)
-
-        tokens_obj = Tokens._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        if self.pad_output:
-            tokens_obj.full = tokens_full_padded
-        else:
-            input_ids_full_unpadded = _unpad_tensors(
-                tokens_full_padded, attention_mask_full_padded, as_nested=False
-            )
-            tokens_obj.full = input_ids_full_unpadded
-        tokens_obj.response = None
-        tokens_obj.padded = MetaData(self.pad_output)
-        out.set(self.tokens_key, tokens_obj)
-
-        if not logits_only:
-            log_probs_obj = LogProbs._from_tensordict(
-                TensorDict(batch_size=out.batch_size).to_lazystack(0)
-            )
-            if self.pad_output:
-                log_probs_obj.full = log_probs_full_padded
-            else:
-                log_probs_full_unpadded = _unpad_tensors(
-                    log_probs_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                log_probs_obj.full = log_probs_full_unpadded
-            log_probs_obj.response = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
-        # Add logits to output if we're in a get_dist call
-        if self._in_get_dist_call:
-            if self.pad_output:
-                out.set("logits", logits_full_padded)
-            else:
-                logits_full_unpadded = _unpad_tensors(
-                    logits_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                out.set("logits", logits_full_unpadded)
-
-        return out
 
     def _from_transformers_generate_text(self, td, cfg, out) -> TensorDictBase:
         """Generate text from text input."""
@@ -1111,147 +905,12 @@ class TransformersWrapper(LLMWrapperBase):
                 "Tokenizer is required for log-probs computation with text input"
             )
 
-        # Convert text to list format
-        if isinstance(text, str):
-            text = [text]
-        elif not isinstance(text, list):
-            text = text.tolist()
-
-        # Tokenize the text
-        tokenizer_kwargs = dict(self.tokenizer_kwargs)
-        with torch.device(
-            self._device
-        ) if self._device is not None else contextlib.nullcontext():
-            tokens_in = self.tokenizer(text, **tokenizer_kwargs)
-
-        if cfg is not None:
-            kwargs = copy(self.generate_kwargs)
-            kwargs["generation_config"] = cfg
-        else:
-            kwargs = self.generate_kwargs
-
-        # We are going to map this tokens_in to a tensordict to facilitate the padding in case we need it
-        tokens_in = (
-            TensorDict(batch_size=len(tokens_in["input_ids"]))
-            .to_lazystack(0)
-            .update(dict(tokens_in))
+        with torch.device(self._device) if self._device is not None else nullcontext():
+            encoded = self.tokenizer(text, **self.tokenizer_kwargs)
+        batch = self._text_token_batch(
+            td, encoded["input_ids"], encoded["attention_mask"]
         )
-        pad_val = self.padding_value
-
-        if self.pad_model_input:
-            tokens_full_padded = tokens_in.get(
-                "input_ids",
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=pad_val,
-            )
-            attention_mask_full_padded = tokens_in.get(
-                "attention_mask",
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=0,
-            )
-
-            (
-                log_probs_full_padded,
-                logits_full_padded,
-            ) = self._model_forward_with_padded_sequences(
-                tokens_full_padded,
-                attention_mask_full_padded,
-                pad_val=pad_val,
-                logits_only=logits_only,
-                **kwargs,
-            )
-        else:
-            # packed forward pass
-            tokens_full_unpadded = tokens_in.get(
-                "input_ids",
-                as_nested_tensor=True,
-                layout=torch.jagged,
-            )
-            attention_mask_full_unpadded = tokens_in.get(
-                "attention_mask",
-                as_nested_tensor=True,
-                layout=torch.jagged,
-            )
-            (
-                log_probs_full_unpadded,
-                logits_full_unpadded,
-            ) = self._model_forward_with_packed_sequences(
-                tokens_full_unpadded, attention_mask_full_unpadded, pad=False, **kwargs
-            )
-            tokens_full_padded = pad_sequence(
-                tokens_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=pad_val,
-                padding_side="left",
-            )
-            attention_mask_full_padded = pad_sequence(
-                attention_mask_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0,
-                padding_side="left",
-            )
-            log_probs_full_padded = pad_sequence(
-                log_probs_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0.0,
-                padding_side="left",
-            )
-            logits_full_padded = pad_sequence(
-                logits_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0.0,
-                padding_side="left",
-            )
-
-        # Build output TensorClass objects
-        text_obj = Text._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        text_obj.prompt = None
-        text_obj.response = None
-        text_obj.full = text
-        out.set(self.text_key, text_obj)
-
-        self._write_transformers_tokens(
-            out,
-            self._text_token_batch(td, tokens_full_padded, attention_mask_full_padded),
-        )
-
-        if not logits_only:
-            log_probs_obj = LogProbs._from_tensordict(
-                TensorDict(batch_size=out.batch_size).to_lazystack(0)
-            )
-            if self.pad_output:
-                log_probs_obj.full = log_probs_full_padded
-            else:
-                log_probs_full_unpadded = _unpad_tensors(
-                    log_probs_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                log_probs_obj.full = log_probs_full_unpadded
-            log_probs_obj.response = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
-        # Add logits to output if we're in a get_dist call
-        if self._in_get_dist_call:
-            if self.pad_output:
-                out.set("logits", logits_full_padded)
-            else:
-                logits_full_unpadded = _unpad_tensors(
-                    logits_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                out.set("logits", logits_full_unpadded)
-
-        return out
-
-    def _write_transformers_tokens(
-        self, out: TensorDictBase, batch: TensorDictBase, tokens: Tokens | None = None
-    ) -> None:
-        if not self.pad_output:
-            batch = self._unpad_tokens(batch)
-        self._set_full_tokens(out, batch, tokens)
+        return self._score_tokens(batch, cfg, out, text, logits_only=logits_only)
 
     def _set_generated_tokens(
         self,
@@ -1279,7 +938,9 @@ class TransformersWrapper(LLMWrapperBase):
         attention = torch.cat([prompt["attention_mask"], response_mask], dim=-1)
         assistant = torch.cat([prompt["assistant_mask"], response_mask], dim=-1)
         full = self._token_batch(sequences, attention, assistant)
-        self._write_transformers_tokens(out, full, tokens)
+        if not self.pad_output:
+            full = self._unpad_tokens(full)
+        self._set_full_tokens(out, full, tokens)
 
     def _from_transformers_generate_tokens(
         self, td: TensorDictBase, cfg: dict | None, out: TensorDictBase
@@ -1402,138 +1063,68 @@ class TransformersWrapper(LLMWrapperBase):
                 f"but found keys: {list(td.keys(isinstance(self.input_key, tuple)))}"
             )
 
-        pad_val = self.tokenizer.pad_token_id
+        batch = self._token_inputs(td, self.tokenizer.pad_token_id)
+        return self._score_tokens(batch, cfg, out, logits_only=logits_only)
 
+    def _score_tokens(
+        self,
+        batch: TensorDictBase,
+        cfg,
+        out: TensorDictBase,
+        text=None,
+        *,
+        logits_only: bool,
+    ) -> TensorDictBase:
+        """Score the attended positions and keep annotations aligned through output."""
+        kwargs = self.generate_kwargs
         if cfg is not None:
-            kwargs = copy(self.generate_kwargs)
-            kwargs["generation_config"] = cfg
-        else:
-            kwargs = self.generate_kwargs
-
+            kwargs = dict(kwargs, generation_config=cfg)
+        ids = batch["input_ids"]
+        keep = batch["attention_mask"]
         if self.pad_model_input:
-            batch = self._token_inputs(td, pad_val)
-            tokens_full_padded = batch["input_ids"]
-            attention_mask_full_padded = batch["attention_mask"]
-
-            (
-                log_probs_full_padded,
-                logits_full_padded,
-            ) = self._model_forward_with_padded_sequences(
-                tokens_full_padded,
-                attention_mask_full_padded,
-                pad_val=pad_val,
-                logits_only=logits_only,
-                **kwargs,
+            scores, logits = self._model_forward_with_padded_sequences(
+                ids, keep, logits_only=logits_only, **kwargs
             )
         else:
-            # packed forward pass
-            # unfortunately HF wants us to use padded tensors
-            tokens_full_unpadded = td.get(
-                self.input_key,
-                as_nested_tensor=True,
-                layout=torch.jagged,
+            scores, logits = self._model_forward_with_packed_sequences(
+                ids[keep], keep.sum(-1), logits_only=logits_only, **kwargs
             )
-            if tokens_full_unpadded is None:
-                raise ValueError(
-                    f"Expected '{self.input_key}' key for tokens input mode, but found keys: {list(td.keys())}"
-                )
-            # Attention mask: try first the regular entry, then the key provided in the constructor, finally fallback on eager attention mask
-            attention_mask_full_unpadded = td.get(
-                (self.masks_key, "all_attention_mask"),
-                as_nested_tensor=True,
-                layout=torch.jagged,
-            )
-            if attention_mask_full_unpadded is None:
-                attention_mask_full_unpadded = td.get(
-                    self.attention_mask_key,
-                    as_nested_tensor=True,
-                    layout=torch.jagged,
-                )
-                if attention_mask_full_unpadded is None:
-                    # does this even work?
-                    attention_mask_full_unpadded = tokens_full_unpadded != pad_val
-
-            (
-                log_probs_full_unpadded,
-                logits_full_unpadded,
-            ) = self._model_forward_with_packed_sequences(
-                # TODO: no padding if we don't need to
-                tokens_full_unpadded,
-                attention_mask_full_unpadded,
-                pad=False,
-                logits_only=logits_only,
-                **kwargs,
-            )
-            tokens_full_padded = pad_sequence(
-                tokens_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=pad_val,
-                padding_side="left",
-            )
-            attention_mask_full_padded = pad_sequence(
-                attention_mask_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0,
-                padding_side="left",
-            )
-            if log_probs_full_unpadded is not None:
-                log_probs_full_padded = pad_sequence(
-                    log_probs_full_unpadded.unbind(0),
-                    batch_first=True,
-                    padding_value=0.0,
-                    padding_side="left",
-                )
-            else:
-                log_probs_full_padded = None
-            logits_full_padded = pad_sequence(
-                logits_full_unpadded.unbind(0),
-                batch_first=True,
-                padding_value=0.0,
-                padding_side="left",
-            )
-
-            batch = self._token_batch(
-                tokens_full_padded,
-                attention_mask_full_padded,
-                self._input_assistant_mask(td),
-            )
-
-        # Build output TensorClass objects
-        text_obj = Text._from_tensordict(
-            TensorDict(batch_size=out.batch_size).to_lazystack(0)
-        )
-        text_obj.prompt = None
-        text_obj.response = None
-        text_obj.full = None
-        out.set(self.text_key, text_obj)
-
-        self._write_transformers_tokens(out, batch)
+            # Restore the original positions. A row's first token has no prediction
+            # from its own sequence, even when another row precedes it in the pack.
+            first = keep.cumsum(-1) == 1
+            if scores is not None:
+                scores = self._restore_packed(scores, keep, first)
+            if self._in_get_dist_call:
+                logits = self._restore_packed(logits, keep, first)
 
         if not logits_only:
-            log_probs_obj = LogProbs._from_tensordict(
-                TensorDict(batch_size=out.batch_size).to_lazystack(0)
-            )
-            if self.pad_output:
-                log_probs_obj.full = log_probs_full_padded
-            else:
-                log_probs_full_unpadded = _unpad_tensors(
-                    log_probs_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                log_probs_obj.full = log_probs_full_unpadded
-            log_probs_obj.response = None
-            log_probs_obj.padded = MetaData(self.pad_output)
-            out.set(self.log_probs_key, log_probs_obj)
-
-        # Add logits to output if we're in a get_dist call
+            batch["log_probs"] = scores
         if self._in_get_dist_call:
-            if self.pad_output:
-                out.set("logits", logits_full_padded)
-            else:
-                logits_full_unpadded = _unpad_tensors(
-                    logits_full_padded, attention_mask_full_padded, as_nested=False
-                )
-                out.set("logits", logits_full_unpadded)
+            batch["logits"] = logits
+        if not self.pad_output:
+            batch = self._unpad_tokens(batch)
+        self._set_full_tokens(out, batch)
+        text_obj = Text._from_tensordict(out.empty())
+        text_obj.full = text
+        out.set(self.text_key, text_obj)
+        if not logits_only:
+            log_probs = LogProbs._from_tensordict(out.empty())
+            log_probs.full = batch.get("log_probs", as_list=not self.pad_output)
+            log_probs.padded = MetaData(self.pad_output)
+            out.set(self.log_probs_key, log_probs)
+        if self._in_get_dist_call:
+            out.set("logits", batch.get("logits", as_list=not self.pad_output))
         return out
+
+    @staticmethod
+    def _restore_packed(
+        values: torch.Tensor, keep: torch.Tensor, first: torch.Tensor
+    ) -> torch.Tensor:
+        flat = values.squeeze(0)
+        padded = flat.new_zeros((*keep.shape, *flat.shape[1:]))
+        padded[keep] = flat
+        padded[first] = 0
+        return padded
 
     def _response_attention(self, ids: torch.Tensor, kwargs: dict) -> torch.Tensor:
         """Include the first generated EOS even when the model pads with EOS."""
@@ -1561,7 +1152,7 @@ class TransformersWrapper(LLMWrapperBase):
         return before_stop & (valid | stop)
 
     def _compute_log_probs_from_model_output(
-        self, model_output, input_ids, attention_mask, pad_val, logits_only=False
+        self, model_output, input_ids, attention_mask, logits_only=False
     ):
         """Compute log-probs from model output without modifying original tensors.
 
@@ -1569,7 +1160,6 @@ class TransformersWrapper(LLMWrapperBase):
             model_output: Output from the model containing logits
             input_ids: Original input token ids
             attention_mask: Original attention mask
-            pad_val: Padding token value to ignore in loss computation
             logits_only: Whether to return only the logits.
 
         Returns:
@@ -1581,13 +1171,11 @@ class TransformersWrapper(LLMWrapperBase):
         # Create shifted versions for log-prob computation without modifying originals
         shifted_logits = logits[:, :-1, :]
         # shifted_logits = shifted_logits - shifted_logits.logsumexp(dim=-1, keepdim=True)
-        shifted_logits = torch.cat(
-            [torch.zeros_like(shifted_logits[:, :1]), shifted_logits], 1
-        )
+        shifted_logits = torch.cat([torch.zeros_like(logits[:, :1]), shifted_logits], 1)
 
         shifted_input_ids = input_ids[:, 1:]
         shifted_input_ids = torch.cat(
-            [torch.zeros_like(shifted_input_ids[:, :1]), shifted_input_ids], 1
+            [torch.zeros_like(input_ids[:, :1]), shifted_input_ids], 1
         )
 
         # Check that the shape is correct
@@ -1609,22 +1197,10 @@ class TransformersWrapper(LLMWrapperBase):
                 reduce=False,
                 ignore_index=-100,
             )
-        # For consistency with vllm, we set the log-probs of the first token to 0
-        #  However, the first element may not be the first - we want the first of the attention mask,
-        #  i.e, the first element that is true on the left
-        attention_mask = attention_mask.bool()
-        attention_mask_first_left = ~attention_mask[:, :-1] & attention_mask[:, 1:]
-        attention_mask_first_left = torch.cat(
-            [
-                torch.zeros_like(attention_mask_first_left[..., :1]),
-                attention_mask_first_left,
-            ],
-            -1,
-        )
-        attention_mask_first_left[~(attention_mask_first_left.any(-1)), 0] = True
-        assert attention_mask_first_left.any(-1).all()
-        attention_mask_first_left = attention_mask_first_left | ~attention_mask
-        td["log_probs"][attention_mask_first_left] = 0
+        # Padding and the first token of each sequence have no prediction.
+        valid = attention_mask.bool()
+        predictable = valid & torch.nn.functional.pad(valid[:, :-1], (1, 0))
+        td["log_probs"].masked_fill_(~predictable, 0)
 
         return td["log_probs"], shifted_logits
 
@@ -1807,46 +1383,11 @@ class TransformersWrapper(LLMWrapperBase):
             self._in_get_dist_call = False
             self.out_keys.remove("logits")
 
-    def _pack_sequences(
-        self,
-        input_ids: torch.nested.NestedTensor,
-        attention_mask: torch.nested.NestedTensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
-        """Pack sequences into a single tensor."""
-        packed_input_ids = input_ids.values()
-        lengths = input_ids.lengths()
-        if lengths is None:
-            offsets = input_ids.offsets()
-            lengths = offsets.diff()
-            offsets = offsets[1:]
-        else:
-            offsets = lengths.cumsum(0)
-        # Create block-diagonal attention mask to prevent cross-sequence attention
-        attention_mask = self._create_block_diagonal_attention_mask(lengths)
-        # Create position IDs that restart for each sequence
-        position_ids = self._create_packed_position_ids(
-            lengths, total_length=packed_input_ids.numel()
-        )
-
-        packing_metadata = {
-            "sequence_lengths": lengths,
-            "cumulative_lengths": offsets,
-            "attention_mask": attention_mask,
-            "position_ids": position_ids,
-        }
-
-        return (
-            packed_input_ids.unsqueeze(0),
-            attention_mask.unsqueeze(0),
-            packing_metadata,
-        )
-
     def _model_forward_with_padded_sequences(
         self,
         tokens_full_padded: torch.Tensor,
         attention_mask_full_padded: torch.Tensor,
         *,
-        pad_val: float | int | torch.Tensor | None = None,
         logits_only: bool = False,
         **kwargs,
     ):
@@ -1866,172 +1407,61 @@ class TransformersWrapper(LLMWrapperBase):
         tokens_out_struct = self.model(
             tokens_full_padded, attention_mask_full_padded, **kwargs
         )
-        (
-            log_probs_full_padded,
-            logits_full_padded,
-        ) = self._compute_log_probs_from_model_output(
+        return self._compute_log_probs_from_model_output(
             tokens_out_struct,
             tokens_full_padded,
             attention_mask_full_padded,
-            pad_val,
             logits_only=logits_only,
         )
-        return log_probs_full_padded, logits_full_padded
 
     def _model_forward_with_packed_sequences(
         self,
-        flat_input_ids: torch.Tensor,
-        block_diag_attention_mask: torch.Tensor,
+        flat_ids: torch.Tensor,
+        lengths: torch.Tensor,
         *,
-        pad: bool = True,
         logits_only: bool = False,
         **kwargs,
     ):
-        """Pack sequences into a single tensor and forward them through the model.
-
-        Args:
-            flat_input_ids (NestedTensor): NestedTensor of shape (batch_size, -1)
-            block_diag_attention_mask (NestedTensor): NestedTensor of shape (batch_size, -1)
-
-        Returns:
-            pad (bool): Whether to pad the output tensors.
-            logits_only (bool): Whether to return only logits.
-            kwargs (dict): Additional keyword arguments to pass to the model.
-
-        """
-        # Error handling for empty sequences
-        if flat_input_ids.numel() == 0:
+        """Score one flat stream with causal attention confined to each row."""
+        if flat_ids.numel() == 0:
             raise ValueError(
                 "Input contains empty sequences. Packing requires at least one token per sequence."
             )
-        # Error handling for overlong sequences
-        # Note: Skipping this check for nested tensors due to symbolic representation issues
-        # The model will handle sequence length limits internally
-        max_len = getattr(self.model.config, "max_position_embeddings", None)
-        if max_len is not None and not hasattr(flat_input_ids, "size"):
-            # Only check for regular tensors, not nested tensors
-            actual_size = flat_input_ids.shape[-1]
-            if actual_size > max_len:
-                raise ValueError(
-                    f"Input sequence length ({actual_size}) exceeds model's max_position_embeddings ({max_len}). Consider truncating or splitting your input."
-                )
-        (
-            flat_input_ids,
-            block_diag_attention_mask,
-            packing_metadata,
-        ) = self._pack_sequences(flat_input_ids, block_diag_attention_mask)
 
+        # Eager attention adds the 4D mask to its scores. SDPA also accepts this form.
+        dtype = self.model.dtype
+        attention_mask = torch.full(
+            (flat_ids.numel(), flat_ids.numel()),
+            torch.finfo(dtype).min,
+            dtype=dtype,
+            device=flat_ids.device,
+        )
+        attention_mask.masked_fill_(self.repeat_interleave_causal(lengths), 0)
+        position_ids = self._create_packed_position_ids(lengths, flat_ids.numel())
+        input_ids = flat_ids.unsqueeze(0)
         outputs = self.model(
-            input_ids=flat_input_ids,
-            attention_mask=block_diag_attention_mask.unsqueeze(0),
-            position_ids=packing_metadata["position_ids"],
-            use_cache=False,  # Disable KV cache for packing
+            input_ids=input_ids,
+            attention_mask=attention_mask[None, None],
+            position_ids=position_ids,
+            use_cache=False,
             **kwargs,
         )
-        log_probs, logits = self._unpack_outputs(
-            outputs, packing_metadata, flat_input_ids, pad=pad, logits_only=logits_only
-        )
-        return log_probs, logits
-
-    def _unpack_outputs(
-        self,
-        outputs,
-        packing_metadata: dict[str, Any],
-        flat_input_ids: torch.Tensor,
-        pad: bool = True,
-        logits_only: bool = False,
-    ) -> tuple[torch.Tensor | None, torch.Tensor]:
-        """Unpack outputs using nested tensors - zero syncs."""
-        # use cross_entropy to compute log_probs
-        log_probs, logits = self._compute_log_probs_from_model_output(
+        return self._compute_log_probs_from_model_output(
             outputs,
-            flat_input_ids,
-            torch.ones_like(flat_input_ids, dtype=torch.bool),
-            -100,
+            input_ids,
+            torch.ones_like(input_ids, dtype=torch.bool),
             logits_only=logits_only,
         )
-        # check shapes: [1, L] for log_probs, [1, L, vocab_size] for logits
-        sequence_lengths = packing_metadata["sequence_lengths"]
-        if logits_only:
-            log_probs = None
-        else:
-            if log_probs.shape != logits.shape[:2]:
-                raise ValueError(
-                    f"Log probs shape {log_probs.shape=} does not match logits shape {logits.shape[:2]=}"
-                )
-            if log_probs.ndim != 2:
-                raise ValueError(f"Log probs shape {log_probs.shape=} is not 2D")
-            if logits.ndim != 3:
-                raise ValueError(f"Logits shape {logits.shape=} is not 3D")
-            if log_probs.shape[1] != sequence_lengths.sum():
-                raise ValueError(
-                    f"Log probs shape {log_probs.shape=} does not match sequence lengths {sequence_lengths.sum()=}"
-                )
-
-            log_probs = log_probs.squeeze(0)
-            nested_logprobs = torch.nested.nested_tensor_from_jagged(
-                log_probs,
-                lengths=sequence_lengths,
-            )
-
-        logits = logits.squeeze(0)
-        nested_logits = torch.nested.nested_tensor_from_jagged(
-            logits,  # Remove batch dim: (total_length, vocab_size)
-            lengths=sequence_lengths,
-        )
-
-        if logits_only:
-            if pad:
-                return None, nested_logits.to_padded_tensor(padding=0.0)
-            return None, nested_logits
-        else:
-            if pad:
-                return nested_logprobs.to_padded_tensor(
-                    padding=0.0
-                ), nested_logits.to_padded_tensor(padding=0.0)
-            return nested_logprobs, nested_logits
-
-    def _create_block_diagonal_attention_mask(
-        self, sequence_lengths: torch.Tensor
-    ) -> torch.Tensor:
-        """Efficient creation of a block-diagonal attention mask.
-
-        Zero cuda syncs, no integer involved except len(tensor) - compilable.
-
-        Args:
-            sequence_lengths: Tensor of shape (batch_size,) containing the lengths of the sequences
-
-        Returns:
-            attention_mask: Tensor of shape (batch_size, total_length, total_length)
-                where each sequence can only attend to itself.
-        """
-        seq_ids = torch.arange(len(sequence_lengths), device=sequence_lengths.device)
-        position_to_seq_id = seq_ids.repeat_interleave(sequence_lengths)
-
-        attention_mask = position_to_seq_id.unsqueeze(
-            1
-        ) == position_to_seq_id.unsqueeze(0)
-        return attention_mask
 
     def repeat_interleave_causal(self, sequence_lengths: torch.Tensor) -> torch.Tensor:
-        """Same as _create_block_diagonal_attention_mask, but with causal masking."""
-        total_length = sequence_lengths.sum()
-
-        seq_ids = torch.arange(len(sequence_lengths), device=sequence_lengths.device)
-        position_to_seq_id = seq_ids.repeat_interleave(sequence_lengths)
-
-        positions = torch.arange(int(total_length), device=sequence_lengths.device)
-
-        same_sequence = position_to_seq_id.unsqueeze(1) == position_to_seq_id.unsqueeze(
-            0
-        )
-        causal = positions.unsqueeze(0) <= positions.unsqueeze(1)
-
-        attention_mask = same_sequence & causal
-        return attention_mask
+        """Return a causal mask that prevents attention across packed rows."""
+        rows = torch.arange(len(sequence_lengths), device=sequence_lengths.device)
+        rows = rows.repeat_interleave(sequence_lengths)
+        same_row = rows[:, None] == rows[None, :]
+        return same_row.tril_()
 
     def _create_packed_position_ids(
-        self, sequence_lengths: torch.Tensor, total_length: int | None = None
+        self, sequence_lengths: torch.Tensor, total_length: int
     ) -> torch.Tensor:
         """Create position IDs that restart from 0 for each sequence.
 
@@ -2039,20 +1469,19 @@ class TransformersWrapper(LLMWrapperBase):
 
         No cuda syncs.
         """
-        if total_length is None:
-            total_length = int(sequence_lengths.sum().item())
-
         # Create global position IDs: [0, 1, 2, 3, 4]
         global_positions = torch.arange(total_length, device=sequence_lengths.device)
 
         # Create sequence start offsets repeated for each position: [0, 0, 0, 3, 3]
         offsets = torch.cat(
             [
-                torch.zeros(1, device=sequence_lengths.device),
+                sequence_lengths.new_zeros(1),
                 sequence_lengths.cumsum(0)[:-1],
             ]
         )
-        sequence_starts = offsets.repeat_interleave(sequence_lengths)
+        sequence_starts = offsets.repeat_interleave(
+            sequence_lengths, output_size=total_length
+        )
 
         # Subtract to get local positions: [0, 1, 2, 0, 1]
         position_ids = global_positions - sequence_starts

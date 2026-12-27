@@ -2895,6 +2895,59 @@ class TestDistributionMethods:
 @pytest.mark.skipif(not _has_transformers, reason="transformers not available")
 @pytest.mark.parametrize("pad_output", [False, True])
 class TestPacking:
+    def test_packing_one_valid_token(self, transformers_instance, pad_output):
+        model, tokenizer = transformers_instance
+        actor = TransformersWrapper(
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            pad_output=pad_output,
+            pad_model_input=False,
+        )
+        ids = torch.tensor([[tokenizer.pad_token_id, 3]])
+        out = actor(TensorDict(tokens=Tokens(full=ids), batch_size=[1]))
+        assert out[0]["log_probs", "full"].tolist() == (
+            [0.0, 0.0] if pad_output else [0.0]
+        )
+
+    @pytest.mark.parametrize("attn_implementation", ["sdpa", "eager"])
+    def test_packing_respects_token_positions(
+        self, transformers_instance, pad_output, attn_implementation, request
+    ):
+        model, tokenizer = transformers_instance
+        request.addfinalizer(
+            partial(model.set_attn_implementation, model.config._attn_implementation)
+        )
+        model.set_attn_implementation(attn_implementation)
+        ids = torch.tensor([[3, 4, tokenizer.pad_token_id], [5, 6, 7]])
+        td = TensorDict(
+            tokens=Tokens(full=ids),
+            masks=Masks(
+                all_attention_mask=ids.ne(tokenizer.pad_token_id),
+                all_assistant_mask=ids.eq(3) | ids.eq(7),
+            ),
+            batch_size=[2],
+        )
+        wrapper = partial(
+            TransformersWrapper,
+            model,
+            tokenizer=tokenizer,
+            input_mode="tokens",
+            generate=False,
+            pad_output=pad_output,
+        )
+        packed = wrapper(pad_model_input=False)(td.clone())
+        padded = wrapper(pad_model_input=True)(td)
+        for row, expected in zip(packed.unbind(0), padded.unbind(0), strict=True):
+            torch.testing.assert_close(
+                row["masks", "all_assistant_mask"],
+                expected["masks", "all_assistant_mask"],
+            )
+            torch.testing.assert_close(
+                row["log_probs", "full"], expected["log_probs", "full"]
+            )
+
     def test_packing_history(
         self, transformers_instance, sample_history_assistant, pad_output
     ):

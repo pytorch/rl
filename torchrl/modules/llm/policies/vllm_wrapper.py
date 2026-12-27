@@ -997,7 +997,7 @@ class vLLMWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        prompt, text_prompt = self._history_prompt(
+        prompt, text_prompt = self._history_tokens(
             tensordict_input, history, padded=self.pad_output
         )
         result = self._generate_from_tokens(prompt, sampling_params, out)
@@ -1096,46 +1096,9 @@ class vLLMWrapper(LLMWrapperBase):
                 f"Expected History object for '{self.input_key}', got {type(history)}"
             )
 
-        # Apply chat template
-        tokenizer_kwargs = {}
-        if self.chat_template_name is not None:
-            tokenizer_kwargs.setdefault("chat_template_name", self.chat_template_name)
-        if self.chat_template is not None:
-            tokenizer_kwargs.setdefault("chat_template", self.chat_template)
-        tokenizer_kwargs.setdefault("add_generation_prompt", False)
-        text_full = history.apply_chat_template(
-            tokenizer=self.tokenizer, **tokenizer_kwargs
+        batch, text_full = self._history_tokens(
+            tensordict_input, history, padded=self.pad_output
         )
-        tokenizer_kwargs.setdefault("return_assistant_tokens_mask", True)
-        tokenizer_kwargs.setdefault("tokenize", True)
-        tokenizer_kwargs.setdefault("padding", False)
-        tokenizer_kwargs.setdefault("return_dict", True)
-        response_struct = history.apply_chat_template(
-            tokenizer=self.tokenizer, **tokenizer_kwargs
-        )
-
-        if self.pad_output:
-            padding = {"as_padded_tensor": True, "padding_side": "left"}
-            batch = self._token_batch(
-                response_struct.get(
-                    "input_ids", padding_value=self.padding_value, **padding
-                ),
-                response_struct.get("attention_mask", padding_value=False, **padding),
-                response_struct.get(
-                    "assistant_masks", None, padding_value=False, **padding
-                ),
-            )
-        else:
-            batch = lazy_stack(
-                [
-                    self._token_batch(
-                        encoded["input_ids"],
-                        encoded["attention_mask"],
-                        encoded.get("assistant_masks", None),
-                    )
-                    for encoded in response_struct.unbind(0)
-                ]
-            )
         result = self._logprobs_from_tokens(batch, sampling_params, out)
         text_result = Text._from_tensordict(result.empty())
         result.set(self.text_key, text_result)

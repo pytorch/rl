@@ -1696,12 +1696,12 @@ class LLMWrapperBase(TensorDictModuleBase):
             batch["assistant_mask"] = ids.new_zeros((), dtype=torch.bool).expand_as(ids)
         return batch
 
-    def _history_prompt(
+    def _history_tokens(
         self, td: TensorDictBase, history: History, *, padded: bool
     ) -> tuple[TensorDictBase, list[str]]:
-        """Read cached prompt tokens or tokenize history with its own assistant labels."""
+        """Reuse cached IDs for generation. Scoring tokenizes the entire history."""
         token_key = None
-        if self.prefer_tokens:
+        if self.generate and self.prefer_tokens:
             for field in ("prompt", "full"):
                 if (self.tokens_key, field) in td.keys(True, True):
                     token_key = (self.tokens_key, field)
@@ -1721,7 +1721,7 @@ class LLMWrapperBase(TensorDictModuleBase):
                 "tokenizer": self.tokenizer,
                 "chat_template_name": self.chat_template_name,
                 "chat_template": self.chat_template,
-                "add_generation_prompt": True,
+                "add_generation_prompt": self.generate,
             }
             text = history.apply_chat_template(**template)
             encoded = history.apply_chat_template(
