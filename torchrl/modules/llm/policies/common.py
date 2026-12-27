@@ -1697,7 +1697,7 @@ class LLMWrapperBase(TensorDictModuleBase):
         return batch
 
     def _history_prompt(
-        self, td: TensorDictBase, history: History
+        self, td: TensorDictBase, history: History, *, padded: bool
     ) -> tuple[TensorDictBase, list[str]]:
         """Read cached prompt tokens or tokenize history with its own assistant labels."""
         token_key = None
@@ -1746,7 +1746,8 @@ class LLMWrapperBase(TensorDictModuleBase):
                     )
                 )
 
-        return self._pad_token_rows(rows), text
+        prompt = self._pad_token_rows(rows) if padded else lazy_stack(rows)
+        return prompt, text
 
     def _pad_token_rows(self, rows: list[TensorDictBase]) -> TensorDictBase:
         """Left-pad IDs and annotations only when a dense layout is required."""

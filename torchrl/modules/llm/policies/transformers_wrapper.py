@@ -780,7 +780,7 @@ class TransformersWrapper(LLMWrapperBase):
             )
 
         with torch.device(self._device) if self._device is not None else nullcontext():
-            prompt, text_prompt = self._history_prompt(td, history)
+            prompt, text_prompt = self._history_prompt(td, history, padded=True)
         # A supplied token cache can live on a device chosen by the caller.
         if self._device is not None and prompt["input_ids"].device != self._device:
             prompt = prompt.to(self._device)
