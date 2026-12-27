@@ -1011,6 +1011,8 @@ class TensorSpec(metaclass=abc.ABCMeta):
         """
         if len(shape) == 1 and not isinstance(shape[0], int):
             return self.reshape(*shape[0])
+        if -1 in shape and -1 not in self.shape:
+            shape = torch.zeros(self.shape, device="meta").reshape(shape).shape
         return self._reshape(shape)
 
     view = reshape

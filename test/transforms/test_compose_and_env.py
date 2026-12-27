@@ -1253,6 +1253,7 @@ class TestBatchSizeTransform(TransformBase):
         "stateless,reshape_fn",
         [
             [False, "reshape"],
+            [False, "reshape_infer"],
             [False, "unsqueeze"],
             [False, "unflatten"],
             [False, "squeeze"],
@@ -1271,6 +1272,10 @@ class TestBatchSizeTransform(TransformBase):
                 base_env = CountingEnv(max_steps=3)
                 reshape_fn = lambda x: x.reshape(1, 1)
                 expected_batch_size = torch.Size([1, 1])
+            elif reshape_fn == "reshape_infer":
+                base_env = SerialEnv(2, lambda: CountingEnv(max_steps=3))
+                reshape_fn = lambda x: x.reshape(1, -1)
+                expected_batch_size = torch.Size([1, 2])
             elif reshape_fn == "unsqueeze":
                 base_env = CountingEnv(max_steps=3)
                 reshape_fn = lambda x: x.unsqueeze(0)
