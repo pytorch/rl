@@ -551,6 +551,14 @@ By embracing such metaphors, we're encouraged to look beyond the obvious and app
 class TestMATHRewardParser:
     """Unit tests for the MATH reward parser (no model/dataset required)."""
 
+    @pytest.mark.parametrize(
+        "reference, predicted", [("$2<x<5$", "$(2,5)$"), ("$(2,5)$", "$2<x<5$")]
+    )
+    def test_math_verify_uses_reference_as_gold(self, reference, predicted):
+        verifier = pytest.importorskip("math_verify")
+        expected = verifier.verify(verifier.parse(reference), verifier.parse(predicted))
+        assert MATHRewardParser.answers_match(predicted, reference) == expected
+
     def test_extract_boxed_simple(self):
         assert MATHRewardParser.extract_boxed(r"The answer is $\boxed{42}$.") == "42"
 
