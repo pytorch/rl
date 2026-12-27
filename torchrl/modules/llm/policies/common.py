@@ -1349,13 +1349,8 @@ class LLMWrapperBase(TensorDictModuleBase):
                 "You can create a new version of this wrapper using the `get_new_version` method."
             )
         td_out = self.forward(tensordict.copy(), logits_only=True)
-        # Update the tokens key to reflect the tokenized history when querying the log-probs
-        tensordict.update(
-            td_out,
-            keys_to_update=[
-                ("tokens", "full"),
-            ],
-        )
+        # GRPO must score the IDs from this encoding of the history.
+        tensordict.update(td_out, keys_to_update=[(self.tokens_key, "full")])
 
         if self.pad_output:
             logits = td_out.get(logits_key)
@@ -1505,6 +1500,9 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("tokens_key", (self.tokens_key, "prompt"))
+        kwargs.setdefault("assistant_mask_key", (self.masks_key, "all_assistant_mask"))
+        kwargs.setdefault("attention_mask_key", (self.masks_key, "all_attention_mask"))
         return self._get_dist_with_prompt_mask(tensordict, **kwargs)
 
     def _get_rlhf_dist(self, tensordict: TensorDictBase, **kwargs) -> D.Distribution:
@@ -1512,6 +1510,7 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("assistant_mask_key", (self.masks_key, "all_assistant_mask"))
         return self._get_dist_with_assistant_mask(tensordict, **kwargs)
 
     def _get_generic_dist(self, tensordict: TensorDictBase, **kwargs) -> D.Distribution:
@@ -1519,6 +1518,7 @@ class LLMWrapperBase(TensorDictModuleBase):
 
         This is a provisional method that will be replaced by the `get_dist` method once we have a better masking strategy.
         """
+        kwargs.setdefault("attention_mask_key", (self.masks_key, "all_attention_mask"))
         return self._get_dist_with_attention_mask(tensordict, **kwargs)
 
     def forward(
