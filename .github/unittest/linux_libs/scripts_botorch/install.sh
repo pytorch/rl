@@ -40,14 +40,12 @@ else
   exit 1
 fi
 
-# install tensordict
-pip install git+https://github.com/pytorch/tensordict.git --progress-bar off
+# Resolve TorchRL's runtime dependencies, including the supported TensorDict range.
+python -m pip install -e . --no-build-isolation
 
-# smoke test
-python -c "import functorch;import tensordict"
+# Only development jobs exercise TensorDict main, which may be outside that range.
+if [[ "$RELEASE" == 0 ]]; then
+    python -m pip install git+https://github.com/pytorch/tensordict.git --progress-bar off
+fi
 
-printf "* Installing torchrl\n"
-python -m pip install -e . --no-build-isolation --no-deps
-
-# smoke test
-python -c "import torchrl"
+python -c "import functorch; import tensordict; import torchrl"
