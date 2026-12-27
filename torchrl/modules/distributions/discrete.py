@@ -44,7 +44,6 @@ def rand_one_hot(values: torch.Tensor, do_softmax: bool = True) -> torch.Tensor:
 
 
 def _one_hot_to_index(value: torch.Tensor) -> torch.Tensor:
-    # argmax does not support boolean tensors, the default dtype of OneHot specs
     if value.dtype == torch.bool:
         value = value.int()
     return value.argmax(dim=-1)
