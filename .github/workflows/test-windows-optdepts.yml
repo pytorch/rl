@@ -1,6 +1,6 @@
 name: Unit-tests on Windows
 
-# The full-suite Windows run takes ~70 minutes. It no longer runs on pull
+# The Windows suite runs in two parallel jobs. It no longer runs on pull
 # requests or pushes to main: the nightly orchestrator drives it daily via
 # workflow_call (and feeds the nightly dashboard). For an on-demand run on a
 # PR branch, use workflow_dispatch on that branch.
@@ -29,19 +29,18 @@ jobs:
           - "3.11"
         runner: ["windows.4xlarge"]
         gpu-arch-type: ["cpu"]
+        shard: [multiprocessing, remainder]
       fail-fast: false
     uses: pytorch/test-infra/.github/workflows/windows_job.yml@main
     with:
       repository: pytorch/rl
       runner: ${{ matrix.runner }}
-      # The suite takes ~60 minutes; with timeout: 60 it regularly hit the
-      # limit, and a timed-out job is reported as "cancelled", polluting the
-      # nightly orchestrator's conclusion and dashboard.
       timeout: 90
       test-infra-ref: main
       script: |
         set -euxo pipefail
 
+        export WINDOWS_TEST_SHARD=${{ matrix.shard }}
         export PYTHON_VERSION=${{ matrix.python-version }}
         export CU_VERSION="cpu"
         export torch_cuda="False"

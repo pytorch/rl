@@ -165,9 +165,29 @@ echo "Pytest executable: $(which pytest)"
 # Create test-results directory if it doesn't exist
 mkdir -p test-results
 
+# These four files took about half the Windows pytest time in December 2026.
+# Keep one list so new files automatically run in the remainder job.
+multiprocessing_tests=(
+    test/test_collectors.py
+    test/test_inference_server.py
+    test/envs/test_special.py
+    test/envs/test_parallel.py
+)
+selection=()
+case "${WINDOWS_TEST_SHARD:-all}" in
+    multiprocessing) selection=("${multiprocessing_tests[@]}") ;;
+    remainder)
+        for file in "${multiprocessing_tests[@]}"; do
+            selection+=(--ignore "$file")
+        done
+        ;;
+    all) ;;
+    *) echo "Unknown WINDOWS_TEST_SHARD: $WINDOWS_TEST_SHARD" >&2; exit 1 ;;
+esac
+
 # Run pytest with explicit error handling
 set +e  # Don't exit on error for pytest
-pytest --junitxml=test-results/junit.xml -v --durations 200 --ignore test/test_distributed.py --ignore test/test_rlhf.py --ignore test/llm
+pytest --junitxml=test-results/junit.xml -v --durations 200 --ignore test/test_distributed.py --ignore test/test_rlhf.py --ignore test/llm "${selection[@]}"
 PYTEST_EXIT_CODE=$?
 set -e  # Re-enable exit on error
 
