@@ -1627,7 +1627,12 @@ class LLMWrapperBase(TensorDictModuleBase):
         )
 
     def _text_token_batch(
-        self, td: TensorDictBase, ids: torch.Tensor, attention: torch.Tensor
+        self,
+        td: TensorDictBase,
+        ids: torch.Tensor,
+        attention: torch.Tensor,
+        *,
+        batch_width: int | None = None,
     ) -> TensorDictBase:
         """Move labels from the input text's padding layout to the tokenizer's."""
         assistant = self._input_assistant_mask(td)
@@ -1652,10 +1657,17 @@ class LLMWrapperBase(TensorDictModuleBase):
                 aligned[attention.bool()] = assistant[keep]
                 return self._token_batch(ids, attention, aligned)
         else:
-            # Without input attention we can add left padding, never crop labels.
+            # Without input attention assume left padding to the batch width.
             left = ids.size(-1) - assistant.size(-1)
             if left == 0:
                 return self._token_batch(ids, attention, assistant)
+            if (
+                left < 0
+                and assistant.size(-1) == batch_width
+                and not assistant[..., :-left].any()
+            ):
+                # vLLM returns individual rows even for a padded input batch.
+                return self._token_batch(ids, attention, assistant[..., -left:])
             if left > 0 and not attention[..., :left].any():
                 return self._token_batch(
                     ids, attention, torch.nn.functional.pad(assistant, (left, 0))
