@@ -1932,6 +1932,38 @@ class TestRoboset:
         assert "obs_norm" in sample.keys()
 
 
+def test_vd4rl_rate_limited_index(tmp_path, monkeypatch):
+    """A failed metadata request must still allow downloads and cached reopens."""
+    pytest.importorskip("h5py")
+    hub = pytest.importorskip("huggingface_hub")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("429 Too Many Requests")
+
+    def download(repo_id, *, subfolder, filename, revision, **kwargs):
+        assert repo_id == "conglu/vd4rl"
+        assert subfolder == "vd4rl/main/walker_walk/random/64px"
+        assert revision and filename.endswith(".npz")
+        return str(shard)
+
+    shard = tmp_path / "episode.npz"
+    np.savez(
+        shard,
+        image=np.arange(24, dtype=np.uint8).reshape(2, 2, 2, 3),
+        reward=np.array([3.0, 5.0]),
+    )
+    monkeypatch.setattr(hub.HfApi, "dataset_info", unavailable)
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    name = "main/walker_walk/random/64px"
+    assert name in VD4RLExperienceReplay.available_datasets
+    for fetch in (True, False):
+        replay = VD4RLExperienceReplay(
+            name, batch_size=2, root=tmp_path, download=fetch, totensor=False
+        )
+        assert replay[:2]["next", "reward"].flatten().tolist() == [3.0, 5.0]
+        assert torch.equal(replay[0]["next", "pixels"], replay[1]["pixels"])
+
+
 @pytest.mark.slow
 class TestVD4RL:
     @pytest.mark.parametrize("image_size", [None, (37, 33)])

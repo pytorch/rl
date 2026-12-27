@@ -100,8 +100,8 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
         available_datasets: a list of accepted entries to be downloaded. These
             names correspond to the directory path in the huggingface dataset
             repository. If possible, the list will be dynamically retrieved from
-            huggingface. If no internet connection is available, it a cached
-            version will be used.
+            Hugging Face. If the Hub metadata service is unavailable, the
+            bundled index is used. Uncached files still require network access.
 
     .. note:: Since not all experience replay have start and stop signals, we
         do not mark the episodes in the retrieved dataset.
@@ -179,7 +179,8 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
             raise ImportError(
                 "h5py and huggingface_hub are required for V-D4RL datasets."
             )
-        if dataset_id not in self.available_datasets:
+        revision, datasets = self._parse_datasets()
+        if dataset_id not in datasets:
             raise ValueError(
                 f"The dataset_id {dataset_id} isn't part of the accepted datasets. "
                 f"To check which dataset can be downloaded, call `{type(self)}.available_datasets`."
@@ -202,7 +203,11 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
                 except FileNotFoundError:
                     pass
             storage = self._download_and_preproc(
-                dataset_id, data_path=self.data_path, num_workers=self.num_workers
+                dataset_id,
+                data_path=self.data_path,
+                num_workers=self.num_workers,
+                filenames=datasets[dataset_id],
+                revision=revision,
             )
         elif self.split_trajs and not os.path.exists(self.data_path):
             storage = self._make_split()
@@ -244,18 +249,27 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
 
     @classmethod
     def _parse_datasets(cls):
-        from huggingface_hub import HfApi
+        # A list of IDs alone cannot locate shards if the Hub API is rate limited.
+        # Pin file downloads to the same revision as their directory listing.
+        try:
+            from huggingface_hub import HfApi
 
-        dataset = HfApi().dataset_info("conglu/vd4rl")
-        sibs = defaultdict(list)
+            dataset = HfApi().dataset_info("conglu/vd4rl")
+        except (ImportError, OSError) as error:
+            torchrl_logger.warning(f"Using bundled V-D4RL index: {error}")
+            with open(THIS_DIR / "vd4rl_datasets.json") as file:
+                index = json.load(file)
+            return index["revision"], index["files"]
+
+        files = defaultdict(list)
         for sib in dataset.siblings:
-            if sib.rfilename.endswith("npz") or sib.rfilename.endswith("hdf5"):
-                path = Path(sib.rfilename)
-                sibs[path.parent].append(path)
-        return sibs
+            path = Path(sib.rfilename)
+            if path.suffix in (".npz", ".hdf5") and path.parts[0] == "vd4rl":
+                files[path.parent.relative_to("vd4rl").as_posix()].append(path.name)
+        return dataset.sha, files
 
     @classmethod
-    def _hf_hub_download(cls, subfolder, filename, *, tmpdir):
+    def _hf_hub_download(cls, filename, *, subfolder, revision, tmpdir):
         from huggingface_hub import hf_hub_download
 
         return hf_hub_download(
@@ -263,39 +277,28 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
             subfolder=subfolder,
             filename=filename,
             repo_type="dataset",
+            revision=revision,
             cache_dir=str(tmpdir),
         )
 
     @classmethod
-    def _download_and_preproc(cls, dataset_id, data_path, num_workers):
-
+    def _download_and_preproc(
+        cls, dataset_id, data_path, num_workers, *, filenames, revision
+    ):
         tds = []
         with tempfile.TemporaryDirectory() as tmpdir:
-            sibs = cls._parse_datasets()
             total_steps = 0
-
-            paths_to_proc = []
-            files_to_proc = []
-
-            for path in sibs:
-                if dataset_id not in str(path):
-                    continue
-                for file in sibs[path]:
-                    paths_to_proc.append(str(path))
-                    files_to_proc.append(str(file.parts[-1]))
-            func = functools.partial(cls._hf_hub_download, tmpdir=tmpdir)
+            download = functools.partial(
+                cls._hf_hub_download,
+                subfolder=f"vd4rl/{dataset_id}",
+                revision=revision,
+                tmpdir=tmpdir,
+            )
             if num_workers > 0:
                 with mp.Pool(num_workers) as pool:
-                    files = pool.starmap(
-                        func,
-                        zip(paths_to_proc, files_to_proc),
-                    )
-                    files = list(files)
+                    files = pool.map(download, filenames)
             else:
-                files = [
-                    func(subfolder, filename)
-                    for (subfolder, filename) in zip(paths_to_proc, files_to_proc)
-                ]
+                files = [download(filename) for filename in filenames]
             torchrl_logger.info("Downloaded, processing files")
             if _has_tqdm:
                 import tqdm
@@ -374,18 +377,8 @@ class VD4RLExperienceReplay(BaseDatasetExperienceReplay):
 
     @_classproperty
     def available_datasets(cls):
-        return cls._available_datasets()
-
-    @classmethod
-    def _available_datasets(cls):
-        # try to gather paths from hf
-        try:
-            sibs = cls._parse_datasets()
-            return [str(path)[6:] for path in sibs]
-        except Exception:
-            # return the default datasets
-            with open(THIS_DIR / "vd4rl.json") as file:
-                return json.load(file)
+        _, datasets = cls._parse_datasets()
+        return list(datasets)
 
     def _make_split(self):
         from torchrl.collectors.utils import split_trajectories
