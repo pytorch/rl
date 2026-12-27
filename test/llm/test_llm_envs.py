@@ -555,7 +555,6 @@ class TestMATHRewardParser:
     )
     def test_math_verify_uses_reference_as_gold(self, reference, predicted):
         verifier = pytest.importorskip("math_verify")
-        # Inequality-to-interval comparison can be directional.
         expected = verifier.verify(verifier.parse(reference), verifier.parse(predicted))
         assert MATHRewardParser.answers_match(predicted, reference) == expected
 
