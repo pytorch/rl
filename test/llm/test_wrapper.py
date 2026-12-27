@@ -4802,6 +4802,23 @@ class TestTRLInterop:
 
 
 class TestMaskPreservation:
+    @pytest.fixture(
+        params=[
+            "transformers",
+            pytest.param(
+                "vllm",
+                marks=[
+                    pytest.mark.gpu,
+                    pytest.mark.skipif(not _has_vllm, reason="vllm not available"),
+                ],
+            ),
+        ]
+    )
+    def backend(self, request):
+        model, tokenizer = request.getfixturevalue(f"{request.param}_instance")
+        cls = TransformersWrapper if request.param == "transformers" else vLLMWrapper
+        return partial(cls, model, tokenizer=tokenizer), tokenizer
+
     @pytest.mark.parametrize("with_attention", [True, False])
     def test_retokenized_text_drops_stale_labels(
         self, transformers_instance, with_attention
@@ -5098,16 +5115,12 @@ class TestMaskPreservation:
             out["log_probs", "response"], torch.tensor([[score, 0.0], [score, score]])
         )
 
-    def test_explicit_attention_keeps_eos_with_same_id_as_pad(
-        self, transformers_instance
-    ):
-        model, tokenizer = transformers_instance
+    def test_explicit_attention_keeps_eos_with_same_id_as_pad(self, backend):
+        wrapper, tokenizer = backend
         eos = tokenizer.eos_token_id
         assert eos == tokenizer.pad_token_id
         key = ("custom", "masks")
-        actor = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
+        actor = wrapper(
             input_mode="tokens",
             generate=False,
             return_log_probs=True,
@@ -5128,15 +5141,9 @@ class TestMaskPreservation:
         assert out[0]["tokens", "full"].tolist() == [3, eos]
         assert out[0][key].all_assistant_mask.tolist() == [False, True]
 
-    def test_no_assistant_mask_on_plain_scoring(self, transformers_instance):
-        model, tokenizer = transformers_instance
-        actor = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
-            input_mode="tokens",
-            generate=False,
-            return_log_probs=True,
-        )
+    def test_no_assistant_mask_on_plain_scoring(self, backend):
+        wrapper, _ = backend
+        actor = wrapper(input_mode="tokens", generate=False, return_log_probs=True)
         td = TensorDict(tokens=Tokens(full=torch.tensor([[3, 4]])), batch_size=[1])
         assert "all_assistant_mask" not in actor(td)["masks"].keys()
 
