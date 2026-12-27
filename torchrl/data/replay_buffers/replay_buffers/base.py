@@ -2975,6 +2975,9 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 torch.cuda.synchronize(device)
             elif device.type == "mps":
                 torch.mps.synchronize()
+            elif device.type == "tpu":
+                # torch.tpu.synchronize raises if called from outside of torch.
+                torch.accelerator.synchronize(device)
 
     def _export_dataset(
         self, trajectory_key: NestedKey | None, step_key: NestedKey | None
