@@ -922,8 +922,11 @@ class BaseCollector(IterableDataset, metaclass=abc.ABCMeta):
             td = TensorDict.from_module(policy)
             return td.data
 
-        # We need to use ".data" otherwise buffers may disappear from the `get_original_weights` function
-        with param_and_buf.data.to("meta").to_module(
+        # We need to use ".data" otherwise buffers may disappear from the `get_original_weights` function.
+        # Pass non_blocking=False so TensorDict.to() skips _sync_all() on non-CUDA
+        # targets (calls torch.tpu.synchronize before tensordict#4268 and hits
+        # pytorch/pytorch#211277 afterward).
+        with param_and_buf.data.to("meta", non_blocking=False).to_module(
             policy, preserve_module_state=False
         ):
             policy_new_device = deepcopy(policy)

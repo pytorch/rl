@@ -743,7 +743,9 @@ def _maybe_normalize_replay_buffer_tensordict_device(
 
     data = data.copy()
     data.clear_device_()
-    return data.to(storage_device)
+    # Pass non_blocking=False so TensorDict.to() skips _sync_all(); every leaf
+    # is already on storage_device above.
+    return data.to(storage_device, non_blocking=False)
 
 
 def _traj_ingest(

@@ -3702,6 +3702,239 @@ class TestCollectorDevices:
                     assert u == i, i
                 mock_synchronize.assert_not_called()
 
+    @staticmethod
+    def _mock_tpu_host(monkeypatch, host_acc_type="tpu", sync_cb=None):
+        host_acc = (
+            Mock(type="tpu", index=None)
+            if host_acc_type == "tpu"
+            else (None if host_acc_type is None else torch.device(host_acc_type))
+        )
+        synced = []
+        monkeypatch.delattr(torch, "npu", raising=False)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+        monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda: host_acc)
+        monkeypatch.setattr(
+            torch.accelerator,
+            "synchronize",
+            sync_cb if sync_cb is not None else synced.append,
+        )
+        monkeypatch.setattr(
+            torch,
+            "tpu",
+            Mock(
+                synchronize=Mock(
+                    side_effect=AssertionError("use torch.accelerator.synchronize")
+                )
+            ),
+            raising=False,
+        )
+        return synced
+
+    def test_tpu_destination_sync_and_h2d(self, monkeypatch):
+        """TPU destinations stay async no-ops and keep H2D non-blocking when no_cuda_sync=True."""
+        # torch.device("tpu") requires torch_tpu to rename PrivateUse1.
+        tpu = Mock(type="tpu", index=0)
+        synced = self._mock_tpu_host(monkeypatch)
+        collector = Collector(
+            functools.partial(ContinuousActionVecMockEnv, device="cpu"),
+            frames_per_batch=1,
+            total_frames=1,
+            device="cpu",
+            no_cuda_sync=True,
+        )
+        try:
+            collector._get_sync_fn(tpu)()
+            assert synced == []
+            # TPU H2D stays non-blocking even when no_cuda_sync=True.
+            h2d_carrier = Mock(device=torch.device("cpu"))
+            collector._to_rollout_device(h2d_carrier, tpu, collector._get_sync_fn(tpu))
+            h2d_carrier.to.assert_called_once_with(tpu, non_blocking=True)
+        finally:
+            collector.shutdown()
+
+    def test_unsupported_accelerator_device_raises(self, monkeypatch):
+        """Non-TPU accelerators outside CUDA/MPS/NPU remain unsupported on TPU hosts."""
+        self._mock_tpu_host(monkeypatch, host_acc_type="tpu")
+        with pytest.raises(RuntimeError, match="Non supported device"):
+            Collector(
+                functools.partial(self.GoesThroughEnv, n_obs=3, device="cpu"),
+                frames_per_batch=1,
+                total_frames=1,
+                device="cpu",
+                storing_device="xpu",
+            )
+
+    def test_tpu_rollout_device_sync(self, monkeypatch):
+        """Public rollouts skip same-device sync, refresh inferred env_device, and sync D2H."""
+        synced = self._mock_tpu_host(monkeypatch)
+
+        # 1. CPU-only Collector on a TPU host skips sync when carrier matches device.
+        collector = Collector(
+            functools.partial(ContinuousActionVecMockEnv, device="cpu"),
+            frames_per_batch=4,
+            total_frames=4,
+            device="cpu",
+        )
+        try:
+            batch = next(iter(collector))
+            assert batch.device == torch.device("cpu")
+            assert synced == []
+        finally:
+            collector.shutdown()
+
+        # 2. Inferred env_device=None -> env.device="cpu" refreshes _sync_env in _apply_env_device.
+        inferred_collector = Collector(
+            self.EnvWithDevice("cpu"),
+            self.DeviceLessPolicy(),
+            storing_device=None,
+            policy_device=None,
+            env_device=None,
+            frames_per_batch=1,
+            total_frames=1,
+        )
+        try:
+            next(iter(inferred_collector))
+            assert synced == [0]
+        finally:
+            inferred_collector.shutdown()
+
+        # 3. Deviceless carrier -> CPU syncs when no_cuda_sync=False and skips when True or on CUDA-wheel CPU host.
+        for host_acc_type, no_cuda_sync, expected_syncs in (
+            ("tpu", False, [0, 0]),
+            ("tpu", True, []),
+            ("cuda", False, []),
+        ):
+            synced = self._mock_tpu_host(monkeypatch, host_acc_type=host_acc_type)
+            deviceless_collector = Collector(
+                self.DeviceLessEnv(torch.device("cpu")),
+                self.DeviceLessPolicy(),
+                storing_device="cpu",
+                frames_per_batch=2,
+                total_frames=2,
+                no_cuda_sync=no_cuda_sync,
+            )
+            try:
+                batch = next(iter(deviceless_collector))
+                assert batch.device == torch.device("cpu")
+                assert synced == expected_syncs
+            finally:
+                deviceless_collector.shutdown()
+
+    @pytest.mark.parametrize("no_cuda_sync", [False, True])
+    def test_init_random_frames_sync(self, monkeypatch, no_cuda_sync):
+        """Cross-device init_random_frames syncs before env.step (or blocks when no_cuda_sync=True)."""
+        events = []
+        orig_to = torch.Tensor.to
+        self._mock_tpu_host(
+            monkeypatch, sync_cb=lambda dev=None: events.append(("sync", dev))
+        )
+        env = self.DeviceLessEnv(torch.device("cpu"))
+        orig_step = env._step
+
+        def _spy_step(td):
+            events.append("step")
+            return orig_step(td)
+
+        monkeypatch.setattr(env, "_step", _spy_step)
+        collector = Collector(
+            env,
+            self.PolicyWithDevice(torch.device("cpu")),
+            policy_device="cpu",
+            storing_device=None,
+            init_random_frames=2,
+            frames_per_batch=2,
+            total_frames=2,
+            no_cuda_sync=no_cuda_sync,
+        )
+        try:
+            events.clear()
+
+            def _spy_to(self_tensor, *args, **kwargs):
+                if "non_blocking" in kwargs:
+                    events.append(("to", kwargs["non_blocking"]))
+                return orig_to(self_tensor, *args, **kwargs)
+
+            monkeypatch.setattr(torch.Tensor, "to", _spy_to)
+            next(iter(collector))
+        finally:
+            collector.shutdown()
+
+        expected = (
+            [("to", False), "step", ("to", False), "step"]
+            if no_cuda_sync
+            else [("to", True), ("sync", 0), "step", ("to", True), ("sync", 0), "step"]
+        )
+        assert events == expected
+
+    def test_collector_metadata_and_init_casts_skip_sync_all(self, monkeypatch):
+        """Collector replay-buffer normalization, relocation, and init casts pass non_blocking=False."""
+        self._mock_tpu_host(monkeypatch)
+        monkeypatch.setattr(
+            TensorDict,
+            "_sync_all",
+            Mock(side_effect=AssertionError("unexpected TensorDict._sync_all")),
+        )
+        orig_td_to = TensorDict.to
+        init_to_calls = []
+
+        def _spy_td_to(self_td, *args, **kwargs):
+            caller = sys._getframe(1).f_code.co_filename
+            if f"{os.sep}torchrl{os.sep}collectors{os.sep}" in caller:
+                init_to_calls.append((os.path.basename(caller), args, dict(kwargs)))
+            return orig_td_to(self_td, *args, **kwargs)
+
+        policy = TensorDictModule(torch.nn.Linear(3, 3), ["observation"], ["action"])
+
+        # 1. _maybe_normalize_replay_buffer_tensordict_device (utils.py) must not call _sync_all.
+        rb = Mock(_storage=Mock(device=torch.device("meta")))
+        normalized = _maybe_normalize_replay_buffer_tensordict_device(
+            TensorDict({"a": torch.zeros(1, device="meta")}, []), rb
+        )
+        assert normalized.device == torch.device("meta")
+
+        # 2. _maybe_make_final_rollout (_single.py) passes non_blocking=False on policy probe casts
+        #    for both no-spec and partial-spec (missing_out_keys) policies.
+        class _PartialSpecPolicy(TensorDictModuleBase):
+            in_keys = ["observation"]
+            out_keys = ["action", "extra"]
+            spec = Composite(action=Unbounded(3))
+
+            def forward(self, td):
+                td.set("action", torch.zeros(3))
+                td.set("extra", torch.zeros(3))
+                return td
+
+        monkeypatch.setattr(TensorDict, "to", _spy_td_to)
+        for pol in (policy, _PartialSpecPolicy()):
+            init_to_calls.clear()
+            collector = Collector(
+                functools.partial(self.GoesThroughEnv, n_obs=3, device="cpu"),
+                pol,
+                policy_device="cpu",
+                env_device="cpu",
+                storing_device="cpu",
+                frames_per_batch=1,
+                total_frames=1,
+                trust_policy=True,
+                auto_register_policy_transforms=False,
+            )
+            try:
+                assert any(
+                    fname == "_single.py" for fname, _, _ in init_to_calls
+                ), init_to_calls
+                assert all(
+                    kw.get("non_blocking") is False for _, _, kw in init_to_calls
+                ), init_to_calls
+                # 3. BaseCollector._get_policy_and_device relocation (_base.py) must not call _sync_all.
+                if pol is policy:
+                    relocated, _ = collector._get_policy_and_device(
+                        policy=policy, policy_device=torch.device("meta")
+                    )
+                    assert next(relocated.parameters()).device == torch.device("meta")
+            finally:
+                collector.shutdown()
+
     @pytest.mark.gpu
     @pytest.mark.parametrize("device", ["cuda", "cpu"])
     @pytest.mark.parametrize("storing_device", ["cuda", "cpu"])

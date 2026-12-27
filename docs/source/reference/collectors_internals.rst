@@ -117,8 +117,10 @@ Sync points
 -----------
 
 Three explicit synchronisation functions are installed at construction time in
-:meth:`Collector._setup_devices` and called inside the rollout loop
-when the corresponding explicit sync is not disabled by ``no_cuda_sync=True``:
+:meth:`Collector._setup_devices` (with ``_sync_env`` refreshed in
+:meth:`Collector._apply_env_device` when ``env_device`` is inferred from
+``env.device``) and called inside the rollout loop when the corresponding
+explicit sync is not disabled by ``no_cuda_sync=True``:
 
 ``_sync_policy``
     Called after copying the carrier to ``policy_device`` and before the
@@ -139,19 +141,25 @@ What ``_sync_*`` actually is depends on the destination device; see
 +-------------------+------------------------------------------------------+
 | Destination       | Sync function                                        |
 +===================+======================================================+
-| ``cuda`` device   | ``_do_nothing`` (CUDA handles ordering itself)       |
+| ``cuda`` /        | ``_do_nothing`` (stream handles ordering)            |
+| ``tpu`` device    |                                                      |
 +-------------------+------------------------------------------------------+
-| Non-CUDA, CUDA    | ``_cuda_sync_if_initialized`` (safe to call after a  |
-| available         | GPU-to-host transfer; no-op in fork subprocesses     |
+| Non-CUDA/TPU,     | ``_cuda_sync_if_initialized`` (safe to call after a  |
+| CUDA available    | GPU-to-host transfer; no-op in fork subprocesses     |
 |                   | where CUDA was not initialised)                      |
 +-------------------+------------------------------------------------------+
-| Non-CUDA, MPS     | ``torch.mps.synchronize``                            |
-| available         |                                                      |
+| Non-CUDA/TPU,     | ``torch.mps.synchronize``                            |
+| MPS available     |                                                      |
 +-------------------+------------------------------------------------------+
-| Non-CUDA, NPU     | ``torch.npu.synchronize``                            |
-| available         |                                                      |
+| Non-CUDA/TPU,     | ``torch.npu.synchronize``                            |
+| NPU available     |                                                      |
 +-------------------+------------------------------------------------------+
-| ``cpu`` (no GPU)  | ``_do_nothing``                                      |
+| ``cpu`` (TPU      | ``torch.accelerator.synchronize(0)`` (no-op when TPU |
+| host)             | is not initialised; avoids                           |
+|                   | ``torch.tpu.synchronize``)                           |
++-------------------+------------------------------------------------------+
+| ``cpu`` (no       | ``_do_nothing``                                      |
+| accelerator)      |                                                      |
 +-------------------+------------------------------------------------------+
 | ``None``          | ``_do_nothing``                                      |
 +-------------------+------------------------------------------------------+
