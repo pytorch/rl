@@ -380,6 +380,7 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
         sys.modules, "vllm.distributed.weight_transfer.nccl_engine", fake_transfer_nccl
     )
     monkeypatch.setattr(vllm_async, "_has_vllm", True)
+    monkeypatch.setattr(vllm_async, "_uses_weight_trainer", lambda: False)
     monkeypatch.setattr(
         vllm_async,
         "_get_ray",
@@ -415,6 +416,82 @@ def test_async_vllm_trainer_error_before_worker_timeout(monkeypatch):
     with pytest.raises(RuntimeError, match="trainer initialization failed"):
         service.init_weight_update_group()
     assert not pending.done()
+
+
+def test_async_vllm_trainer_replica_ranks(monkeypatch):
+    """Each tensor-parallel replica must join a distinct range after rank zero."""
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    monkeypatch.setattr(vllm_async, "_uses_weight_trainer", lambda: True)
+    service.engine_args.tensor_parallel_size = 2
+    service.num_replicas = 2
+    ranks = []
+
+    def join(request):
+        info = request.init_info
+        ranks.append((info["world_size"], info["rank_offset"]))
+
+    actor = types.SimpleNamespace(
+        init_weight_transfer_engine=types.SimpleNamespace(remote=join)
+    )
+    service.actors = [actor, actor]
+
+    updates = []
+
+    def record_update(method, *, kwargs):
+        updates.append((method, kwargs["update_info"]))
+        return []
+
+    service.collective_rpc = record_update
+
+    def init(info, *, client, source):
+        client.init_weight_transfer_engine(
+            {"world_size": info.world_size, "rank_offset": 1}
+        )
+
+        def send_weights():
+            client.update_weights({"names": [name for name, _ in source.weights]})
+
+        return types.SimpleNamespace(source=source, send_weights=send_weights)
+
+    package = "vllm.distributed.weight_transfer"
+    monkeypatch.setitem(
+        sys.modules,
+        package + ".factory",
+        types.SimpleNamespace(
+            WeightTransferTrainerFactory=types.SimpleNamespace(trainer_init=init)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        package + ".nccl_engine",
+        types.SimpleNamespace(NCCLTrainerInitInfo=types.SimpleNamespace),
+    )
+    service.init_weight_update_group()
+    assert ranks == [(5, 1), (5, 3)]
+    service.actors = [_FakeVLLMActor([]), _FakeVLLMActor([])]
+    service.update_weights(iter([("weight", torch.zeros(2))]))
+    assert updates == [("update_weights", {"names": ["weight"]})]
+
+
+def test_async_vllm_partial_update_keeps_replicas_paused(monkeypatch):
+    events = []
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=True, events=events
+    )
+
+    def fail_after_send():
+        raise RuntimeError("replica failed")
+
+    source = types.SimpleNamespace(weights=[])
+    service._weight_trainer = types.SimpleNamespace(
+        source=source, send_weights=fail_after_send
+    )
+    with pytest.raises(RuntimeError, match="replica failed"):
+        service.update_weights(iter([("weight", torch.zeros(2))]))
+    assert events == ["sleep"]
+    assert not source.weights
 
 
 def test_async_vllm_update_weights_resets_prefix_cache(monkeypatch):
