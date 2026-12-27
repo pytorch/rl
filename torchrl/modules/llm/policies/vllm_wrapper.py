@@ -1109,42 +1109,25 @@ class vLLMWrapper(LLMWrapperBase):
             for r in result.unbind(1):
                 r[self.text_key, "prompt"] = text_prompt
         with result.view(-1) as result_flat:
-            tokens_full_padded = result_flat.get(
-                (self.tokens_key, "full"),
-                as_padded_tensor=True,
-                padding_side="right",
-                padding_value=self.padding_value,
+            text_full_tokens = result_flat.get((self.tokens_key, "full"), as_list=True)
+            text_response_tokens = result_flat.get(
+                (self.tokens_key, "response"), as_list=True
             )
-            attention_mask_padded = result_flat.get(
-                (self.masks_key, "all_attention_mask"),
-                as_padded_tensor=True,
-                padding_side="right",
-                padding_value=0,
-            )
-            assistant_mask_padded = result_flat.get(
-                (self.masks_key, "all_assistant_mask"),
-                as_padded_tensor=True,
-                padding_side="right",
-                padding_value=0,
-            )
-            if tokens_full_padded is None:
-                raise ValueError("tokens_full_padded is None")
-            if attention_mask_padded is None:
-                raise ValueError("attention_mask_padded is None")
-            if assistant_mask_padded is None:
-                raise ValueError("assistant_mask_padded is None")
-            text_full_tokens = [
-                tokens[mask.bool()].long()
-                for tokens, mask in zip(
-                    tokens_full_padded, attention_mask_padded, strict=True
+            if self.pad_output:
+                attention = result_flat.get(
+                    (self.masks_key, "all_attention_mask"), as_list=True
                 )
-            ]
-            text_response_tokens = [
-                tokens[mask.bool()].long()
-                for tokens, mask in zip(
-                    tokens_full_padded, assistant_mask_padded, strict=True
-                )
-            ]
+                # Earlier assistant turns also belong to the full assistant mask.
+                # Decode just the new tokens using the response part of attention.
+                response_start = tokens_prompt_padded.size(-1)
+                text_response_tokens = [
+                    ids[keep[response_start:]]
+                    for ids, keep in zip(text_response_tokens, attention, strict=True)
+                ]
+                text_full_tokens = [
+                    ids[keep]
+                    for ids, keep in zip(text_full_tokens, attention, strict=True)
+                ]
             text_full = self.tokenizer.batch_decode(
                 text_full_tokens, skip_special_tokens=False
             )
