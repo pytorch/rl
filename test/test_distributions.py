@@ -25,6 +25,7 @@ from tensordict.nn import (
 )
 from torch import autograd, nn
 from torch.utils._pytree import tree_map
+from torchrl.data import OneHot
 from torchrl.modules import (
     IndependentNormal,
     OneHotCategorical,
@@ -1218,8 +1219,30 @@ class TestOneHotCategorical:
         s_b[s_b.detach().bool()].sum().backward()
         assert logits.grad is not None and logits.grad.norm() > 0
 
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("dist_cls", [OneHotCategorical, OneHotOrdinal])
+    def test_log_prob_spec_sample(self, dist_cls, device):
+        dist = dist_cls(torch.randn(4, 3, device=device))
+        action = OneHot(3, device=device).rand((4,))
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
 
 class TestMaskedOneHotCategorical:
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("sparse", [True, False])
+    def test_log_prob_spec_sample(self, sparse, device):
+        logits = torch.randn(4, 3, device=device)
+        mask = torch.tensor([True, False, True], device=device).expand(4, 3)
+        if sparse:
+            indices = torch.tensor([0, 2], device=device).expand(4, 2)
+            dist = MaskedOneHotCategorical(logits=logits, indices=indices)
+        else:
+            dist = MaskedOneHotCategorical(logits=logits, mask=mask)
+        action = OneHot(3, shape=(4, 3), device=device, mask=mask).rand()
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("batch_shape", [(), (2,), (2, 3)])
     @pytest.mark.parametrize("use_probs", [False, True])
