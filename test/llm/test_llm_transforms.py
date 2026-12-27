@@ -1031,6 +1031,32 @@ class TestKLRewardTransformKeys:
         torch.testing.assert_close(first.squeeze(-1), torch.tensor([0.0, -2.0]))
         torch.testing.assert_close(second.squeeze(-1), torch.tensor([0.0, -2.0, -3.0]))
 
+    @pytest.mark.parametrize("pad_output", [True, False])
+    def test_kl_reward_only_counts_current_reply(self, pad_output):
+        model = _MockLLMModule()
+        model.pad_output = pad_output
+        transform = KLRewardTransform(model, add_to_reward=False)
+        env = TransformedEnv(ChatEnv(input_mode="tokens", batch_size=(2,)), transform)
+        # An earlier assistant token may have a score or a NaN placeholder.
+        ids = torch.tensor([[1, 2, 3, 4], [1, 2, 3, 4]])
+        scores = torch.tensor([[0.0, -5.0, 0.0, 5.0], [0.0, float("nan"), 0.0, 5.0]])
+        td = TensorDict(
+            {
+                ("tokens", "prompt"): ids[:, :3],
+                ("tokens", "full"): ids,
+                ("masks", "all_assistant_mask"): ids.remainder(2).eq(0),
+                ("log_probs", "full"): scores,
+                "next": TensorDict(batch_size=[2]),
+            },
+            batch_size=[2],
+        )
+        out = env.transform(td)
+        for row in out["next", "kl_penalty"].unbind(0):
+            torch.testing.assert_close(
+                row.squeeze(-1), torch.tensor([0.0, 0.0, 0.0, 1.0])
+            )
+        assert td["masks", "all_assistant_mask"][:, 1].all()
+
     def test_kl_reward_transform_rejects_non_string_key(self):
         # unravel_key turns ("reward", 1) into the empty key (); the transform
         # must reject it rather than read and write the root.

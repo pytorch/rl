@@ -189,7 +189,8 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
 
     Keyword Args:
         ref_model_factory (Callable[[], LLMWrapperBase], optional): A callable that returns a reference model.
-        assistant_only (bool): whether to only compute KL on assistant tokens. Defaults to `True`.
+        assistant_only (bool): whether to compute KL only on assistant tokens in the current
+            reply. When prompt tokens are available, earlier turns are excluded. Defaults to `True`.
         tokenizer (transformers.AutoTokenizer): the tokenizer to use. Defaults to `None`.
         detach (bool): whether to detach the KL from the computation graph. Defaults to `True`.
         device (torch.device): Device used to place the reference model at
@@ -403,27 +404,21 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
                 self.log_prob_full_key, as_list=True  # type: ignore[misc]
             )
         if self.assistant_only:
-            # Get the assistant mask
+            # The full assistant mask includes earlier turns. Only reward this reply.
             mask = tensordict.get(
                 ("masks", "all_assistant_mask"), None, as_list=not self.pad_output
             )
-            # mask will often be None - fall back on prompt / response separation
             if mask is None:
-                if self.pad_output:
-                    # simple case: just take the prompt length
-                    prompt_length = tensordict.get(("tokens", "prompt")).shape[-1]
-                    mask = tensordict.get(("masks", "all_attention_mask")).clone()
-                    mask[..., :prompt_length] = False
-                else:
-                    # simple case: just take the prompt length
-                    prompt_length = [
-                        t.size(-1)
-                        for t in tensordict.get(("tokens", "prompt"), as_list=True)  # type: ignore[misc]
-                    ]
-                    mask = tensordict.get(("masks", "all_attention_mask"), as_list=True)  # type: ignore[misc]
-                    for i in range(len(prompt_length)):
-                        mask[i] = mask[i].clone()
-                        mask[i][..., : prompt_length[i]] = False
+                mask = tensordict.get(
+                    ("masks", "all_attention_mask"), as_list=not self.pad_output
+                )
+            prompts = tensordict.get(
+                ("tokens", "prompt"), None, as_list=not self.pad_output
+            )
+            if prompts is not None:
+                mask = [row.clone() for row in mask]
+                for row, prompt in zip(mask, prompts, strict=True):
+                    row[..., : prompt.size(-1)] = False
 
             # we want to keep the batch dimension
             ref_log_prob_list = []
