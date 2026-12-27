@@ -404,7 +404,9 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
             )
         if self.assistant_only:
             # Get the assistant mask
-            mask = tensordict.get(("masks", "all_assistant_mask"))
+            mask = tensordict.get(
+                ("masks", "all_assistant_mask"), None, as_list=not self.pad_output
+            )
             # mask will often be None - fall back on prompt / response separation
             if mask is None:
                 if self.pad_output:
