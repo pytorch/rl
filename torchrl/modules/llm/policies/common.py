@@ -1557,13 +1557,43 @@ class LLMWrapperBase(TensorDictModuleBase):
             raise ValueError("Expected a list of tensors - not padded, got a tensor")
         return val
 
-    def _token_inputs(self, td: TensorDictBase, pad_id: int | None) -> TensorDictBase:
-        """Read one sequence or a left-padded batch with its token annotations."""
+    def _token_inputs(
+        self,
+        td: TensorDictBase,
+        pad_id: int | None,
+        *,
+        token_key: NestedKey | None = None,
+    ) -> TensorDictBase:
+        """Masks describe the input IDs, or tokens.full when reusing a rollout."""
+        has_full = self.generate and (self.tokens_key, "full") in td.keys(True, True)
+        if has_full and td.ndim:
+            # Align each cached sequence before padding. Reply lengths can differ.
+            return self._pad_token_rows(
+                [
+                    self._token_inputs(row, pad_id, token_key=token_key)
+                    for row in td.unbind(0)
+                ]
+            )
         padding = {"as_padded_tensor": True, "padding_side": "left"} if td.ndim else {}
-        ids = td.get(self.input_key, padding_value=pad_id, **padding)
+        ids = td.get(
+            token_key if token_key is not None else self.input_key,
+            padding_value=pad_id,
+            **padding,
+        )
         attention = td.get(
             (self.masks_key, "all_attention_mask"), None, padding_value=False, **padding
         )
+        assistant = self._input_assistant_mask(td)
+        if has_full:
+            # A retry removes the last reply. IncrementalTokenizer can instead
+            # append the opening of the next turn, or re-encode the whole prompt.
+            full = td.get((self.tokens_key, "full"))
+            shared = min(ids.numel(), full.numel())
+            if torch.equal(ids[:shared], full[:shared]):
+                attention = self._prompt_mask(attention, full, ids.size(-1), fill=True)
+                assistant = self._prompt_mask(assistant, full, ids.size(-1), fill=False)
+            else:
+                attention = assistant = None
         if attention is None:
             attention = td.get(
                 self.attention_mask_key, None, padding_value=False, **padding
@@ -1574,8 +1604,18 @@ class LLMWrapperBase(TensorDictModuleBase):
                 if pad_id is not None
                 else torch.ones_like(ids, dtype=torch.bool)
             )
-        assistant = self._input_assistant_mask(td)
         return self._token_batch(ids, attention, assistant)
+
+    @staticmethod
+    def _prompt_mask(
+        mask: torch.Tensor | None, full: torch.Tensor, width: int, *, fill: bool
+    ) -> torch.Tensor | None:
+        """Keep only labels belonging to the verified prefix of a cached rollout."""
+        if mask is None or mask.shape != full.shape:
+            return None
+        if width <= full.size(-1):
+            return mask[:width]
+        return torch.nn.functional.pad(mask, (0, width - full.size(-1)), value=fill)
 
     def _input_assistant_mask(self, td: TensorDictBase) -> torch.Tensor | None:
         return td.get(
@@ -1627,8 +1667,8 @@ class LLMWrapperBase(TensorDictModuleBase):
         )
         return self._token_batch(ids, attention)
 
-    @staticmethod
     def _token_batch(
+        self,
         ids: torch.Tensor,
         attention: torch.Tensor,
         assistant: torch.Tensor | None = None,
@@ -1639,7 +1679,72 @@ class LLMWrapperBase(TensorDictModuleBase):
         )
         if assistant is not None:
             batch["assistant_mask"] = assistant.bool()
+        elif self.generate:
+            # Only the new reply is known to be assistant text in an unlabeled prompt.
+            batch["assistant_mask"] = ids.new_zeros((), dtype=torch.bool).expand_as(ids)
         return batch
+
+    def _history_prompt(
+        self, td: TensorDictBase, history: History
+    ) -> tuple[TensorDictBase, list[str]]:
+        """Read cached prompt tokens or tokenize history with its own assistant labels."""
+        token_key = None
+        if self.prefer_tokens:
+            for field in ("prompt", "full"):
+                if (self.tokens_key, field) in td.keys(True, True):
+                    token_key = (self.tokens_key, field)
+                    break
+
+        if token_key is not None:
+            # Remove padding from the IDs and both masks together before re-padding.
+            rows = []
+            for item in td.unbind(0):
+                row = self._token_inputs(item, self.padding_value, token_key=token_key)
+                rows.append(self._unpad_tokens(row))
+            text = self.tokenizer.batch_decode(
+                [row["input_ids"] for row in rows], skip_special_tokens=False
+            )
+        else:
+            template = {
+                "tokenizer": self.tokenizer,
+                "chat_template_name": self.chat_template_name,
+                "chat_template": self.chat_template,
+                "add_generation_prompt": True,
+            }
+            text = history.apply_chat_template(**template)
+            encoded = history.apply_chat_template(
+                **template,
+                tokenize=True,
+                padding=False,
+                return_dict=True,
+                return_assistant_tokens_mask=getattr(self.tokenizer, "is_fast", True),
+            )
+            # Tokenization can change positions. Only use labels from this encoding.
+            rows = []
+            for item in encoded.unbind(0):
+                ids = item["input_ids"]
+                attention = item.get("attention_mask", None)
+                if attention is None:
+                    attention = torch.ones_like(ids, dtype=torch.bool)
+                rows.append(
+                    self._token_batch(
+                        ids=ids,
+                        attention=attention,
+                        assistant=item.get("assistant_masks", None),
+                    )
+                )
+
+        return self._pad_token_rows(rows), text
+
+    def _pad_token_rows(self, rows: list[TensorDictBase]) -> TensorDictBase:
+        """Left-pad IDs and annotations only when a dense layout is required."""
+        batch = lazy_stack(rows)
+        padding = {"as_padded_tensor": True, "padding_side": "left"}
+        return self._token_batch(
+            batch.get("input_ids", padding_value=self.padding_value, **padding),
+            batch.get("attention_mask", padding_value=False, **padding),
+            batch.get("assistant_mask", None, padding_value=False, **padding),
+        )
 
     @staticmethod
     def _unpad_tokens(batch: TensorDictBase) -> TensorDictBase:
@@ -1812,15 +1917,22 @@ def _extract_responses_from_full_histories(
     for h_prompt, h_full in zip(
         prompt_histories.unbind(0), full_histories.unbind(0), strict=True
     ):
-        if h_full.shape[0] <= h_prompt.shape[0]:
+        prompt_len = h_prompt.shape[0]
+        # Templates such as Qwen insert a system message before the user's prompt.
+        if (
+            0 < prompt_len < h_full.shape[0]
+            and h_prompt[0].role != "system"
+            and h_full[0].role == "system"
+        ):
+            prompt_len += 1
+        if h_full.shape[0] <= prompt_len:
             # Empty response: model generated 0 tokens. Create a minimal
             # response history with an empty assistant message.
             response_histories.append(
                 History(role="assistant", content="", batch_size=(1,))
             )
             continue
-        # Note: there can be more than one response, so the response has the same number of dims as prompt
-        response_histories.append(h_full[h_prompt.shape[0] :])
+        response_histories.append(h_full[prompt_len:])
 
     # Check if all responses have the same shape
     shapes = [r.shape for r in response_histories]
