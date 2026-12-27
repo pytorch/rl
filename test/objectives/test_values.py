@@ -31,6 +31,7 @@ from torchrl.modules.tensordict_module.actors import ProbabilisticActor
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.value.advantages import (
     GAE,
+    MultiAgentGAE,
     TD0Estimator,
     TD1Estimator,
     TDLambdaEstimator,
@@ -3187,6 +3188,56 @@ class TestAdv:
         advantage, value_target = module(**kwargs)
         assert advantage.shape == torch.Size([1, 10, 1])
         assert value_target.shape == torch.Size([1, 10, 1])
+
+    @pytest.mark.parametrize(
+        "estimator,kwargs",
+        [
+            (TD0Estimator, {"average_rewards": True}),
+            (TD1Estimator, {"average_rewards": True}),
+            (TDLambdaEstimator, {"lmbda": 0.95, "average_rewards": True}),
+            (GAE, {"lmbda": 0.95, "average_gae": True}),
+            (MultiAgentGAE, {"lmbda": 0.95, "average_gae": True}),
+            (VTrace, {"average_adv": True}),
+        ],
+    )
+    @pytest.mark.parametrize("steps", [1, 2])
+    def test_standardize_short_rollout(self, estimator, kwargs, steps):
+        reward = torch.arange(1, steps + 1, dtype=torch.float).view(1, steps, 1)
+        if estimator is MultiAgentGAE:
+            reward = torch.stack([reward, reward + 10], dim=-2)
+        td = TensorDict(
+            {
+                "state_value": torch.zeros_like(reward),
+                "next": {
+                    "state_value": torch.zeros_like(reward),
+                    "reward": reward,
+                    "done": torch.ones_like(reward, dtype=torch.bool),
+                },
+            },
+            [1, steps],
+        )
+        if estimator is VTrace:
+            actor = ProbabilisticActor(
+                module=TensorDictModule(nn.Identity(), ["obs"], ["logits"]),
+                in_keys=["logits"],
+                out_keys=["action"],
+                distribution_class=OneHotCategorical,
+                return_log_prob=True,
+            )
+            td["obs"] = torch.zeros(1, steps, 2)
+            td["action_log_prob"] = torch.zeros(1, steps, 1)
+            kwargs = {**kwargs, "actor_network": actor}
+
+        module = estimator(gamma=0.9, value_network=None, **kwargs)
+        out = module(td.clone())
+        expected = torch.zeros_like(reward)
+        if steps == 2:
+            expected = (reward - reward.mean(1, True)) / reward.std(1, keepdim=True)
+        torch.testing.assert_close(out["advantage"], expected)
+        if estimator in (GAE, MultiAgentGAE):
+            td["valid"] = torch.ones(1, steps, dtype=torch.bool)
+            module.set_keys(valid="valid")
+            torch.testing.assert_close(module(td)["advantage"], expected)
 
     def test_vtrace_group_key_standardizes_within_groups(self):
         torch.manual_seed(0)
