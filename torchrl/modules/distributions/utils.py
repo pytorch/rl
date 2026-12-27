@@ -257,6 +257,18 @@ def _warn_mc_kl(p: d.Distribution, q: d.Distribution) -> None:
     )
 
 
+def _mc_entropy(
+    log_prob: torch.Tensor | TensorDictBase, *, reparameterized: bool
+) -> torch.Tensor | TensorDictBase:
+    if not reparameterized:
+        # Keep the sampled entropy value and use the score function gradient
+        # -log p(a) * grad log p(a) for actions drawn without a gradient path
+        weight = log_prob.detach()
+        score = log_prob - weight
+        log_prob = weight * (1 + score)
+    return -log_prob.mean(0)
+
+
 def composite_entropy(
     distribution: CompositeDistribution,
     samples_mc: int = 1,
@@ -301,7 +313,9 @@ def composite_entropy(
                 )
             else:
                 _, log_prob = rsample_and_log_prob(component, (samples_mc,))
-            sampled_entropy = -log_prob.mean(0)
+            sampled_entropy = _mc_entropy(
+                log_prob, reparameterized=component.has_rsample
+            )
             if analytic_entropy and compiling:
                 entropy = torch.where(entropy.isfinite(), entropy, sampled_entropy)
             else:
