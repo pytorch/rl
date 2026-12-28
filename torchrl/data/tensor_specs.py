@@ -34,6 +34,7 @@ from tensordict import (
     TensorDictBase,
     unravel_key,
 )
+from tensordict._indexing import _num_indexed_dims, convert_ellipsis_to_idx
 from tensordict.base import NO_DEFAULT
 from tensordict.utils import (
     _getitem_batch_size,
@@ -341,6 +342,60 @@ def _shape_indexing(
         for item in idx.reshape(-1):
             _validate_idx(shape, item)
         return list(_getitem_batch_size(shape, idx))
+
+
+def _index_shape_and_mask(
+    shape: torch.Size, mask: torch.Tensor | None, idx: SHAPE_INDEX_TYPING
+) -> tuple[torch.Size, torch.Tensor | None]:
+    """Index batch dimensions while keeping the trailing outcome axis intact."""
+    indexed_shape = _size(_shape_indexing(shape, idx))
+    # Slicing a scalar spec is a no-op, even though its mask has one axis.
+    if mask is None or (not shape and isinstance(idx, slice)):
+        return indexed_shape, mask
+
+    idx = idx if isinstance(idx, tuple) else (idx,)
+    index = list(convert_ellipsis_to_idx(idx, shape))
+    dim = 0
+    for i, item in enumerate(index):
+        consumed = _num_indexed_dims(item)
+        if isinstance(item, slice):
+            if item.step is not None and item.step < 0:
+                # Tensor slices require a positive step. Keep this a basic
+                # slice so it doesn't broadcast with other advanced indices.
+                bounds = item.indices(shape[dim])
+                count = len(range(*bounds))
+                index[i] = slice(count)
+                # Reversing identical broadcast rows needs no allocation.
+                if count and mask.stride(dim):
+                    mask = mask.index_select(
+                        dim, torch.arange(*bounds, device=mask.device)
+                    )
+        elif consumed == 1 and shape[dim] == -1:
+            # All logical positions share the single stored mask row.
+            if isinstance(item, int):
+                index[i] = 0
+            else:
+                if isinstance(item, torch.Tensor):
+                    integer = item.dtype in (
+                        torch.int8,
+                        torch.int16,
+                        torch.int32,
+                        torch.int64,
+                    )
+                else:
+                    item = np.asarray(item)
+                    integer = np.issubdtype(item.dtype, np.integer)
+                if integer:
+                    index[i] = torch.zeros(
+                        item.shape, dtype=torch.long, device=mask.device
+                    )
+        dim += consumed
+
+    mask = mask[(*index, slice(None))]
+    # A mismatched mask could otherwise broadcast to unrelated batch entries.
+    if mask.shape[:-1] != _remove_neg_shapes(indexed_shape):
+        raise IndexError("Outcome mask is inconsistent with the indexed spec shape.")
+    return indexed_shape, mask
 
 
 class invertible_dict(dict):
@@ -2126,14 +2181,14 @@ class OneHot(TensorSpec):
 
         The last dimension of the spec corresponding to the variable domain cannot be indexed.
         """
-        indexed_shape = _shape_indexing(self.shape[:-1], idx)
+        indexed_shape, mask = _index_shape_and_mask(self.shape[:-1], self.mask, idx)
         return self.__class__(
             n=self.space.n,
-            shape=_size(indexed_shape + [self.shape[-1]]),
+            shape=indexed_shape + self.shape[-1:],
             device=self.device,
             dtype=self.dtype,
             use_register=self.use_register,
-            mask=self.mask[idx] if self.mask is not None else None,
+            mask=mask,
         )
 
     def _project(self, val: torch.Tensor) -> torch.Tensor:
@@ -3829,12 +3884,13 @@ class MultiOneHot(OneHot):
 
         The last dimension of the spec corresponding to the domain of the tensor elements is non-indexable.
         """
-        indexed_shape = _shape_indexing(self.shape[:-1], idx)
+        indexed_shape, mask = _index_shape_and_mask(self.shape[:-1], self.mask, idx)
         return self.__class__(
             nvec=self.nvec,
-            shape=_size(indexed_shape + [self.shape[-1]]),
+            shape=indexed_shape + self.shape[-1:],
             device=self.device,
             dtype=self.dtype,
+            mask=mask,
         )
 
 
@@ -4082,12 +4138,13 @@ class Categorical(TensorSpec):
 
     def __getitem__(self, idx: SHAPE_INDEX_TYPING):
         """Indexes the current TensorSpec based on the provided index."""
-        indexed_shape = _size(_shape_indexing(self.shape, idx))
+        indexed_shape, mask = _index_shape_and_mask(self.shape, self.mask, idx)
         return self.__class__(
             n=self.space.n,
             shape=indexed_shape,
             device=self.device,
             dtype=self.dtype,
+            mask=mask,
         )
 
     def __eq__(self, other):

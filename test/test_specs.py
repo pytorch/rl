@@ -3898,6 +3898,92 @@ def test_dynamic_dim_indexing():
     assert indexed["action"].shape == torch.Size([-1, 2])
 
 
+@pytest.mark.parametrize("device", get_available_devices())
+@pytest.mark.parametrize(
+    "idx",
+    [
+        0,
+        (1, 2, 0),
+        (..., 1),
+        (None, ..., 0, None),
+        torch.tensor([1, 0]),
+        ([0, 1], slice(None), [0, 1]),
+        ([1, 0], slice(2, 0, -1), [0, 1]),
+    ],
+)
+def test_indexed_action_masks(device, idx):
+    # One legal action per group. The last batch size equals the number of
+    # outcomes so indexing the wrong axis can silently produce the right shape.
+    batch = torch.arange(12, device=device).reshape(2, 3, 2)
+    actions = (batch // 2) % 2
+    mask = torch.nn.functional.one_hot(actions, 2).bool()
+    other = torch.nn.functional.one_hot(batch % 3, 3).bool()
+    multi_mask = torch.cat([mask, other], -1)
+    spec = Composite(
+        categorical=Categorical(2, shape=batch.shape, device=device, mask=mask),
+        one_hot=OneHot(2, shape=mask.shape, device=device, mask=mask),
+        multi=MultiOneHot(
+            [2, 3], shape=multi_mask.shape, device=device, mask=multi_mask
+        ),
+        shape=batch.shape,
+        device=device,
+    )
+    indexed = spec[idx]
+    # Use NumPy for the batch positions (including negative steps), then
+    # look up whole rows so the outcome axis never participates in indexing.
+    rows = np.arange(batch.numel()).reshape(batch.shape)[idx]
+    selected = torch.tensor(rows.copy(), device=device)
+    expected = actions.flatten()[selected]
+    one_hot = mask.view(-1, 2)[selected]
+    multi = multi_mask.view(-1, 5)[selected]
+    torch.testing.assert_close(indexed["categorical"].mask, one_hot)
+    torch.testing.assert_close(indexed["one_hot"].mask, one_hot)
+    torch.testing.assert_close(indexed["multi"].mask, multi)
+    sample = indexed.rand()
+    torch.testing.assert_close(sample["categorical"], expected)
+    torch.testing.assert_close(sample["one_hot"], one_hot)
+    torch.testing.assert_close(sample["multi"], multi)
+    assert indexed.is_in(sample)
+    sample["categorical"] = 1 - expected
+    assert not indexed.is_in(sample)
+
+
+@pytest.mark.parametrize(
+    "idx",
+    [
+        2,
+        -2,
+        [2, 0],
+        torch.tensor(2),
+        np.array([2, 0], dtype=np.int16),
+        np.array([2, 0], dtype=np.uint16),
+    ],
+)
+def test_indexed_action_mask_dynamic_dim(idx):
+    mask = torch.eye(2, dtype=torch.bool).unsqueeze(1)
+    spec = Categorical(2, shape=(2, -1), mask=mask)
+    indexed = spec[..., idx]
+    torch.testing.assert_close(indexed.mask, mask.expand(2, 3, 2)[:, idx])
+
+
+def test_indexed_action_mask_scalar_and_broadcast():
+    mask = torch.tensor([False, True])
+    spec = Categorical(2, mask=mask)
+    torch.testing.assert_close(spec[:].mask, mask)
+    indexed = spec.expand(10, 4)[8:2:-2, 0]
+    torch.testing.assert_close(indexed.mask, mask.expand(3, 2))
+    assert indexed.mask.stride(0) == 0
+
+
+def test_indexed_action_mask_rejects_implicit_broadcast():
+    # Paired tensor indices select two rows, but spec shape indexing currently
+    # reports a 2 x 2 batch. Expanding the mask would silently repeat rows.
+    spec = Categorical(2, shape=(2, 2), mask=torch.eye(2, dtype=torch.bool))
+    idx = torch.tensor([0, 1])
+    with pytest.raises(IndexError, match="inconsistent"):
+        spec[idx, idx]
+
+
 # Bounded, MultiCategorical: Pending resolution of https://github.com/pytorch/pytorch/issues/100080.
 @pytest.mark.parametrize(
     "spec_class",
