@@ -247,24 +247,20 @@ class MPPIPlanner(MPCPlannerBase):
             _, top_k = advantage.topk(self.top_k, dim=K_DIM)
             # get omega weights for each top-k trajectory
             vals = advantage.gather(K_DIM, top_k.expand(adv_topk_shape))
-            # Subtract the max before exp so large advantages do not overflow
-            # (or underflow) to inf/0; the weights are normalized below, so this
-            # leaves them unchanged.
-            logits = self.temperature * vals
-            Omegas = (logits - logits.amax(dim=K_DIM, keepdim=True)).exp()
+            # Compute weights in at least float32 to avoid overflow during
+            # temperature scaling and weighted reductions.
+            dtype = torch.promote_types(vals.dtype, torch.float32)
+            weights = torch.softmax(self.temperature * vals.to(dtype), dim=K_DIM)
 
             # gather best actions
             best_actions = actions.gather(K_DIM, top_k.expand(action_topk_shape))
 
             # compute weighted average
-            _action_means = (Omegas * best_actions).sum(
-                dim=K_DIM, keepdim=True
-            ) / Omegas.sum(K_DIM, True)
+            _action_means = (weights * best_actions).sum(dim=K_DIM, keepdim=True)
             _action_stds = (
-                (Omegas * (best_actions - _action_means).pow(2)).sum(
+                (weights * (best_actions - _action_means).pow(2)).sum(
                     dim=K_DIM, keepdim=True
                 )
-                / Omegas.sum(K_DIM, True)
             ).sqrt()
             container.set_(("stats", "_action_means"), _action_means)
             container.set_(("stats", "_action_stds"), _action_stds)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import math
 from contextlib import contextmanager
 from typing import Literal
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import pytest
 import torch
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModule
 from torch import nn
 from torchrl.data import Categorical, Composite, Unbounded
 from torchrl.envs import EnvBase, ExplorationType, set_exploration_type
@@ -195,19 +197,6 @@ class _SumRewardAdvantage(nn.Module):
         return tensordict
 
 
-class _OffsetAdvantage(_SumRewardAdvantage):
-    """Trajectory return plus a constant."""
-
-    def __init__(self, offset: float):
-        super().__init__()
-        self.offset = offset
-
-    def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        tensordict = super().forward(tensordict)
-        tensordict.set("advantage", tensordict.get("advantage") + self.offset)
-        return tensordict
-
-
 def _make_planner(
     name,
     env,
@@ -308,55 +297,71 @@ class TestPlanner:
             if key != "action":
                 assert torch.allclose(td[key], td_copy[key])
 
-    @pytest.mark.parametrize("offset", [200.0, -200.0])
-    def test_MPPI_advantage_offset_invariant(self, device, batch_size, offset, seed=1):
-        # MPPI weights are a softmax over the top-k advantages, so adding a constant
-        # to every advantage must not change the plan. Without subtracting the max
-        # before exp, float32 overflows (offset > ~88.7) or underflows (< ~-103.9)
-        # and the weights become inf/inf or 0/0.
-        def plan(advantage_offset):
-            torch.manual_seed(seed)
-            env = MockBatchedUnLockedEnv(device=device)
-            planner = MPPIPlanner(
-                env,
-                _OffsetAdvantage(advantage_offset),
-                temperature=1.0,
-                planning_horizon=5,
-                optim_steps=2,
-                num_candidates=20,
-                top_k=4,
-            )
-            td = env.reset(TensorDict(batch_size=batch_size).to(device))
-            return planner(td).get("action")
 
-        torch.testing.assert_close(plan(offset), plan(0.0))
-
-    def test_MPPI_independent_batch_offsets(self, device, batch_size, seed=1):
-        # Each env in the batch gets its own constant offset. The max subtracted
-        # before exp must be taken per env: a max over the whole batch would
-        # leave the low-offset envs far below zero, their weights would
-        # underflow to 0/0, and the plan would change. A single shared offset
-        # cannot tell the two apart.
-        offsets = torch.linspace(-200, 200, batch_size, device=device).reshape(
-            batch_size, 1, 1, 1
+@pytest.mark.parametrize("device", get_default_devices())
+class TestMPPIWeights:
+    def test_independent_batch_offsets(self, device):
+        env = _TwoSequenceEnv(device=device)
+        offsets = torch.tensor([-200.0, 0.0, 200.0], device=device).view(3, 1, 1, 1)
+        advantage = TensorDictModule(
+            lambda reward: reward + offsets,
+            in_keys=[("next", "reward")],
+            out_keys=["advantage"],
         )
+        planner = MPPIPlanner(
+            env,
+            advantage,
+            temperature=2.0,
+            planning_horizon=1,
+            optim_steps=1,
+            num_candidates=2,
+            top_k=2,
+        )
+        td = env.reset(TensorDict(batch_size=[3], device=device))
+        low = torch.tensor([[1.0]], device=device)
+        high = torch.tensor([[2.0]], device=device)
+        with _fixed_planner_candidates("mppi", low, high):
+            action = planner(td)["action"]
 
-        def plan(advantage_offset):
-            torch.manual_seed(seed)
-            env = MockBatchedUnLockedEnv(device=device)
-            planner = MPPIPlanner(
-                env,
-                _OffsetAdvantage(advantage_offset),
-                temperature=1.0,
-                planning_horizon=5,
-                optim_steps=2,
-                num_candidates=20,
-                top_k=4,
-            )
-            td = env.reset(TensorDict(batch_size=batch_size).to(device))
-            return planner(td).get("action")
+        # Rewards equal actions. The higher action has e**2 times the weight.
+        expected = 1.0 + 1.0 / (1.0 + math.exp(-2.0))
+        torch.testing.assert_close(action, torch.full((3, 1), expected, device=device))
 
-        torch.testing.assert_close(plan(offsets), plan(torch.zeros_like(offsets)))
+    @pytest.mark.parametrize(
+        "score, low, high, midpoint",
+        [
+            # The unnormalized weighted sum overflows after the max shift.
+            (-2.0, 32000.0, 48000.0, 40000.0),
+            # Scaling the score by the temperature overflows before softmax.
+            (40000.0, 1.0, 2.0, 1.5),
+        ],
+    )
+    def test_fp16_weights(self, device, score, low, high, midpoint):
+        env = _TwoSequenceEnv(device=device)
+        env.action_spec = Unbounded((1,), dtype=torch.float16, device=device)
+        env.reward_spec = Unbounded((1,), dtype=torch.float16, device=device)
+        advantage = TensorDictModule(
+            lambda reward: torch.full_like(reward, score),
+            in_keys=[("next", "reward")],
+            out_keys=["advantage"],
+        )
+        planner = MPPIPlanner(
+            env,
+            advantage,
+            temperature=2.0,
+            planning_horizon=1,
+            optim_steps=1,
+            num_candidates=2,
+            top_k=2,
+        )
+        candidates = torch.tensor([low, high], dtype=torch.float16, device=device)
+        td = env.reset()
+        with _fixed_planner_candidates("mppi", *candidates.view(2, 1, 1)):
+            action = planner(td)["action"]
+
+        # Equal scores give each candidate half of the weight.
+        expected = torch.tensor([midpoint], dtype=torch.float16, device=device)
+        torch.testing.assert_close(action, expected)
 
 
 @pytest.mark.parametrize("device", get_default_devices())
