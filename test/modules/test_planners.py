@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import math
 from contextlib import contextmanager
 from typing import Literal
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import pytest
 import torch
 from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModule
 from torch import nn
 from torchrl.data import Categorical, Composite, Unbounded
 from torchrl.envs import EnvBase, ExplorationType, set_exploration_type
@@ -294,6 +296,68 @@ class TestPlanner:
         for key in td.keys():
             if key != "action":
                 assert torch.allclose(td[key], td_copy[key])
+
+
+@pytest.mark.parametrize("device", get_default_devices())
+class TestMPPIWeights:
+    def test_independent_batch_offsets(self, device):
+        env = _TwoSequenceEnv(device=device)
+        offsets = torch.tensor([-200.0, 0.0, 200.0], device=device).view(3, 1, 1, 1)
+        advantage = TensorDictModule(
+            lambda reward: reward + offsets,
+            in_keys=[("next", "reward")],
+            out_keys=["advantage"],
+        )
+        planner = MPPIPlanner(
+            env,
+            advantage,
+            temperature=2.0,
+            planning_horizon=1,
+            optim_steps=1,
+            num_candidates=2,
+            top_k=2,
+        )
+        td = env.reset(TensorDict(batch_size=[3], device=device))
+        low = torch.tensor([[1.0]], device=device)
+        high = torch.tensor([[2.0]], device=device)
+        with _fixed_planner_candidates("mppi", low, high):
+            action = planner(td)["action"]
+
+        expected = 1.0 + 1.0 / (1.0 + math.exp(-2.0))
+        torch.testing.assert_close(action, torch.full((3, 1), expected, device=device))
+
+    @pytest.mark.parametrize(
+        "score, low, high, midpoint",
+        [
+            (-2.0, 32000.0, 48000.0, 40000.0),
+            (40000.0, 1.0, 2.0, 1.5),
+        ],
+    )
+    def test_fp16_weights(self, device, score, low, high, midpoint):
+        env = _TwoSequenceEnv(device=device)
+        env.action_spec = Unbounded((1,), dtype=torch.float16, device=device)
+        env.reward_spec = Unbounded((1,), dtype=torch.float16, device=device)
+        advantage = TensorDictModule(
+            lambda reward: torch.full_like(reward, score),
+            in_keys=[("next", "reward")],
+            out_keys=["advantage"],
+        )
+        planner = MPPIPlanner(
+            env,
+            advantage,
+            temperature=2.0,
+            planning_horizon=1,
+            optim_steps=1,
+            num_candidates=2,
+            top_k=2,
+        )
+        candidates = torch.tensor([low, high], dtype=torch.float16, device=device)
+        td = env.reset()
+        with _fixed_planner_candidates("mppi", *candidates.view(2, 1, 1)):
+            action = planner(td)["action"]
+
+        expected = torch.tensor([midpoint], dtype=torch.float16, device=device)
+        torch.testing.assert_close(action, expected)
 
 
 @pytest.mark.parametrize("device", get_default_devices())
