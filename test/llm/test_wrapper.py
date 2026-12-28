@@ -402,6 +402,7 @@ def test_async_vllm_trainer_error_before_worker_timeout(monkeypatch):
         monkeypatch, enable_prefix_caching=False, events=[]
     )
     service.engine_args.tensor_parallel_size = 1
+    monkeypatch.setattr(vllm_async, "_uses_nccl_trainer", lambda: False)
     pending = Future()
     ref = types.SimpleNamespace(future=lambda: pending)
     service.actors[0].init_weight_transfer_engine = _FakeActorMethod("init", [], ref)
@@ -415,6 +416,71 @@ def test_async_vllm_trainer_error_before_worker_timeout(monkeypatch):
     with pytest.raises(RuntimeError, match="trainer initialization failed"):
         service.init_weight_update_group()
     assert not pending.done()
+
+
+def test_async_vllm_nccl_trainer_updates(monkeypatch):
+    events = []
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=True, events=events
+    )
+    service.num_replicas = 2
+    service.engine_args.tensor_parallel_size = 2
+    service.actors.append(_FakeVLLMActor(events))
+    ranks = []
+    for actor in service.actors:
+        actor.init_weight_transfer_engine = types.SimpleNamespace(
+            remote=lambda request: ranks.append(request.init_info["rank_offset"])
+        )
+
+    def rpc(method, **kwargs):
+        if method == "update_weights":
+            assert kwargs["kwargs"]["update_info"]["names"] == ["weight"]
+        events.append(method)
+        return []
+
+    class Trainer:
+        @classmethod
+        def trainer_init(cls, info, *, client, source):
+            assert (info.rank, info.world_size) == (0, 5)
+            client.init_weight_transfer_engine({"rank_offset": 1})
+            trainer = cls()
+            trainer.client = client
+            trainer.source = source
+            return trainer
+
+        def send_weights(self):
+            self.client.start_weight_update()
+            self.client.update_weights(
+                {"names": [m.name for m in self.source.metadata()]}
+            )
+            self.client.finish_weight_update()
+
+    monkeypatch.setattr(service, "collective_rpc", rpc)
+    monkeypatch.setattr(vllm_async, "_uses_nccl_trainer", lambda: True)
+    transfer = "vllm.distributed.weight_transfer"
+    monkeypatch.setitem(
+        sys.modules,
+        f"{transfer}.nccl_engine",
+        types.SimpleNamespace(
+            NCCLTrainerInitInfo=types.SimpleNamespace,
+            NCCLTrainerWeightTransferEngine=Trainer,
+        ),
+    )
+    sys.modules[f"{transfer}.base"].ParamMeta = types.SimpleNamespace
+    service.init_weight_update_group()
+    assert ranks == [1, 3]
+    service.update_weights(iter([("weight", torch.ones(2))]))
+    assert events == [
+        "sleep",
+        "sleep",
+        "start_weight_update",
+        "update_weights",
+        "finish_weight_update",
+        "reset_prefix_cache",
+        "reset_prefix_cache",
+        "wake_up",
+        "wake_up",
+    ]
 
 
 def test_async_vllm_update_weights_resets_prefix_cache(monkeypatch):
