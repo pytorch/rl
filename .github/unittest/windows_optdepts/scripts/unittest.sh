@@ -165,9 +165,24 @@ echo "Pytest executable: $(which pytest)"
 # Create test-results directory if it doesn't exist
 mkdir -p test-results
 
+# These paths account for roughly half the Windows runtime. Derive both
+# selections from the same list so new files are covered automatically.
+slow_paths=(test/envs test/test_collectors.py test/collectors)
+selection=()
+case "${WINDOWS_TEST_SHARD:-all}" in
+    envs-and-collectors) selection=("${slow_paths[@]}") ;;
+    remaining)
+        for path in "${slow_paths[@]}"; do
+            selection+=(--ignore "$path")
+        done
+        ;;
+    all) ;;
+    *) echo "Unknown Windows test shard: $WINDOWS_TEST_SHARD" >&2; exit 1 ;;
+esac
+
 # Run pytest with explicit error handling
 set +e  # Don't exit on error for pytest
-pytest --junitxml=test-results/junit.xml -v --durations 200 --ignore test/test_distributed.py --ignore test/test_rlhf.py --ignore test/llm
+pytest --junitxml=test-results/junit.xml -v --durations 200 --ignore test/test_distributed.py --ignore test/test_rlhf.py --ignore test/llm "${selection[@]}"
 PYTEST_EXIT_CODE=$?
 set -e  # Re-enable exit on error
 
