@@ -269,7 +269,9 @@ class MaskedCategorical(D.Categorical):
                     torch.zeros_like(probs), -1, indices, probs.gather(-1, indices)
                 )
             probs = probs / probs.sum(-1, keepdim=True)
-            logits = probs.log()
+            # Keep log(0) out of backward through the shared normalizer.
+            zero = probs == 0
+            logits = probs.masked_fill(zero, 1).log().masked_fill(zero, -torch.inf)
         num_samples = logits.shape[-1]
         self.use_cross_entropy = use_cross_entropy
         logits = self._mask_logits(

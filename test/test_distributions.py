@@ -879,6 +879,30 @@ def test_tanhtrsf_grad(dtype):
 
 
 class TestMaskedCategorical:
+    @pytest.mark.parametrize("sparse", [True, False])
+    @pytest.mark.parametrize("use_cross_entropy", [True, False])
+    @pytest.mark.parametrize("use_probs", [True, False])
+    def test_masked_log_prob_gradient(self, sparse, use_cross_entropy, use_probs):
+        x = torch.tensor([0.2, 0.5, 0.3], dtype=torch.double, requires_grad=True)
+        indices = torch.tensor([0, 2])
+        dist = MaskedCategorical(
+            probs=x if use_probs else None,
+            logits=None if use_probs else x,
+            indices=indices if sparse else None,
+            mask=None if sparse else torch.tensor([True, False, True]),
+            use_cross_entropy=use_cross_entropy,
+        )
+        actual = dist.log_prob(torch.tensor(2))
+        valid = x[indices]
+        expected = (
+            (valid / valid.sum()).log()[-1] if use_probs else valid.log_softmax(0)[-1]
+        )
+        torch.testing.assert_close(actual, expected)
+        (grad,) = torch.autograd.grad(actual, x)
+        (reference,) = torch.autograd.grad(expected, x)
+        torch.testing.assert_close(grad, reference)
+        assert grad[1] == 0
+
     def test_errs(self):
         with pytest.raises(
             ValueError,
