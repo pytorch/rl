@@ -1036,7 +1036,6 @@ class TestAsyncEnvPool:
     @pytest.mark.parametrize(
         ("backend", "stack"), [("threading", "dense"), ("multiprocessing", "lazy")]
     )
-    @set_capture_non_tensor_stack(True)
     def test_dynamic_child_round_trip(self, backend, stack):
         with contextlib.closing(
             AsyncEnvPool(
