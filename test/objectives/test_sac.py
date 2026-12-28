@@ -1767,6 +1767,7 @@ class TestDiscreteSAC(LossModuleTestBase):
             pytest.param([[1, 0]], [[1, 0]], [1, 0], id="reversed"),
             pytest.param([[0, 1]], [[1, 0]], [1, 0], id="next-only"),
             pytest.param([[2, 0, 1]], [[1, 2, 0]], [0, 1, 2], id="cycle"),
+            pytest.param([[0, 1]], [[-1, 2]], [0, 1, 2], id="next-padded"),
             pytest.param([[2], [0]], [[0], [2]], [0, 1, 2], id="singleton"),
             pytest.param(
                 [[2, 0], [1, 3]], [[3, 1], [0, 2]], [0, 1, 2, 3], id="mixed"
@@ -1792,7 +1793,9 @@ class TestDiscreteSAC(LossModuleTestBase):
                 MaskedCategorical if sparse else torch.distributions.Categorical
             ),
             distribution_kwargs=(
-                {"padding_value": -1} if any(-1 in row for row in indices) else {}
+                {"padding_value": -1}
+                if any(-1 in row for row in indices + next_indices)
+                else {}
             ),
         )
         critic = ValueOperator(

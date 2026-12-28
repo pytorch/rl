@@ -314,6 +314,7 @@ class MaskedCategorical(D.Categorical):
         indices = self._mask
         if self._padding_value is None:
             return values.gather(-1, indices)
+        # Padding must have zero probability. A finite neg_inf may not guarantee it.
         # A padding sentinel may be out of range. Never use the placeholder's Q.
         padding = indices == self._padding_value
         indices = indices.masked_fill(padding, 0)
