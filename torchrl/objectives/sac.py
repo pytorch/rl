@@ -26,6 +26,7 @@ from torch import Tensor
 from torchrl.data.tensor_specs import Composite, TensorSpec
 from torchrl.data.utils import _find_action_space
 from torchrl.envs.utils import ExplorationType, set_exploration_type
+from torchrl.modules.distributions.discrete import MaskedCategorical
 from torchrl.modules.distributions.utils import rsample_and_log_prob
 from torchrl.modules.tensordict_module.actors import ActorCriticWrapper
 from torchrl.objectives.common import LossModule
@@ -1463,6 +1464,8 @@ class DiscreteSACLoss(LossModule):
 
                 # like in continuous SAC, we take the minimum of the value ensemble and subtract the entropy term
                 next_state_value = next_action_value.min(0)[0]
+                if isinstance(next_dist, MaskedCategorical):
+                    next_state_value = next_dist._align_action_values(next_state_value)
                 if self.backup_entropy:
                     next_state_value = next_state_value - self._alpha * next_log_prob
                 # unlike in continuous SAC, we can compute the exact expectation over all discrete actions
@@ -1491,6 +1494,8 @@ class DiscreteSACLoss(LossModule):
                 )
                 # like in continuous SAC, we take the minimum of the value ensemble and subtract the entropy term
                 next_state_value = next_action_value.min(0)[0]
+                if isinstance(next_dist, MaskedCategorical):
+                    next_state_value = next_dist._align_action_values(next_state_value)
                 if self.backup_entropy:
                     next_state_value = next_state_value - self._alpha * next_log_prob
                 # unlike in continuous SAC, we can compute the exact expectation over all discrete actions
@@ -1553,6 +1558,8 @@ class DiscreteSACLoss(LossModule):
             td_q, self._cached_detached_qvalue_params  # should we clone?
         )
         min_q = td_q.get(self.tensor_keys.action_value).min(0)[0]
+        if isinstance(dist, MaskedCategorical):
+            min_q = dist._align_action_values(min_q)
 
         if log_prob.shape != min_q.shape:
             raise RuntimeError(

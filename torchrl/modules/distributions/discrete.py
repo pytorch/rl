@@ -305,6 +305,20 @@ class MaskedCategorical(D.Categorical):
             raise ValueError("MaskedCategorical.mask does not support sparse masks")
         return self._mask
 
+    def _align_action_values(self, values: torch.Tensor) -> torch.Tensor:
+        """Align environment-ordered values with the slots of this distribution."""
+        if not self._sparse_mask:
+            return values
+        if values.shape[-1] != self.num_samples:
+            raise ValueError("Expected one Q-value per original action.")
+        indices = self._mask
+        if self._padding_value is None:
+            return values.gather(-1, indices)
+        # A padding sentinel may be out of range. Never use the placeholder's Q.
+        padding = indices == self._padding_value
+        indices = indices.masked_fill(padding, 0)
+        return values.gather(-1, indices).masked_fill(padding, 0)
+
     def entropy(self):
         """Compute the entropy of the distribution.
 

@@ -43,7 +43,11 @@ from torchrl.data import (
     Unbounded,
 )
 from torchrl.data.postprocs.postprocs import MultiStep
-from torchrl.modules import MaskedOneHotCategorical, OneHotCategorical
+from torchrl.modules import (
+    MaskedCategorical,
+    MaskedOneHotCategorical,
+    OneHotCategorical,
+)
 from torchrl.modules.distributions.continuous import TanhDelta, TanhNormal
 from torchrl.modules.models.models import MLP
 from torchrl.modules.tensordict_module.actors import (
@@ -1753,6 +1757,116 @@ class TestDiscreteSAC(LossModuleTestBase):
             assert not torch.allclose(low, high)
         else:
             torch.testing.assert_close(low, high)
+
+    @pytest.mark.parametrize(
+        "indices,next_indices,logits",
+        [
+            pytest.param(None, None, [1, 0], id="ordinary"),
+            pytest.param([[0, 1]], [[0, 1]], [0, 0], id="sorted"),
+            pytest.param([[1, 0]], [[0, 1]], [0, 0], id="uniform"),
+            pytest.param([[1, 0]], [[1, 0]], [1, 0], id="reversed"),
+            pytest.param([[0, 1]], [[1, 0]], [1, 0], id="next-only"),
+            pytest.param([[2, 0, 1]], [[1, 2, 0]], [0, 1, 2], id="cycle"),
+            pytest.param([[2], [0]], [[0], [2]], [0, 1, 2], id="singleton"),
+            pytest.param(
+                [[2, 0], [1, 3]], [[3, 1], [0, 2]], [0, 1, 2, 3], id="mixed"
+            ),
+            pytest.param(
+                [[2, 0], [1, -1]], [[-1, 2], [1, 0]], [0, 1, 2], id="padded"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("skip_done_states", [False, True])
+    def test_sparse_action_ids(self, indices, next_indices, logits, skip_done_states):
+        # The actor's weights are logits in environment order (input is one).
+        n = len(logits)
+        sparse = indices is not None
+        if not sparse:
+            indices = next_indices = [list(range(n))]
+        batch = len(indices)
+        actor = ProbabilisticActor(
+            module=TensorDictModule(nn.Linear(1, n, bias=False), ["obs"], ["logits"]),
+            in_keys=["logits", "indices"] if sparse else ["logits"],
+            out_keys=["action"],
+            distribution_class=(
+                MaskedCategorical if sparse else torch.distributions.Categorical
+            ),
+            distribution_kwargs=(
+                {"padding_value": -1} if any(-1 in row for row in indices) else {}
+            ),
+        )
+        critic = ValueOperator(
+            nn.Linear(1, n, bias=False), in_keys=["obs"], out_keys=["action_value"]
+        )
+        loss = DiscreteSACLoss(
+            actor,
+            critic,
+            num_actions=n,
+            action_space="categorical",
+            skip_done_states=skip_done_states,
+            delay_qvalue=False,
+            loss_function="l2",
+        )
+        loss.make_value_estimator(gamma=0.5)
+        z = torch.tensor(logits, dtype=torch.float32)
+        q = 2 * torch.arange(n, dtype=z.dtype)
+        weight = next(loss.actor_network_params.parameters())
+        heads = loss.qvalue_network_params["module", "weight"]
+        with torch.no_grad():
+            weight[:, 0].copy_(z)
+            heads[:, :, 0].copy_(torch.stack([q + 1, q]))
+
+        obs = torch.ones(batch, 1)
+        done = torch.zeros_like(obs, dtype=torch.bool)
+        action = torch.tensor(indices)[:, 0]
+        td = TensorDict(
+            {
+                "obs": obs,
+                "indices": torch.tensor(indices),
+                "action": action,
+                "next": {
+                    "obs": obs,
+                    "indices": torch.tensor(next_indices),
+                    "reward": torch.zeros_like(obs),
+                    "done": done,
+                    "terminated": done,
+                },
+            },
+            [batch],
+        )
+
+        if batch > 1:
+            td = td.unsqueeze(0)  # Also exercise multiple batch dimensions.
+
+        # Reference in original action coordinates, independent of slot order.
+        def reference(rows):
+            valid = torch.tensor([[i in row for i in range(n)] for row in rows])
+            logp = z.expand_as(valid).masked_fill(~valid, -torch.inf).log_softmax(-1)
+            p = logp.exp()
+            cost = logp.masked_fill(~valid, 0) - q
+            objective = (p * cost).sum(-1, keepdim=True)
+            return objective.squeeze(-1), (p * (cost - objective)).mean(0)
+
+        expected, gradient = reference(indices)
+        actor_loss, _ = loss.actor_loss(td)
+        grad, leak = torch.autograd.grad(actor_loss, (weight, heads), allow_unused=True)
+        assert leak is None
+        torch.testing.assert_close(actor_loss, expected.mean())
+        torch.testing.assert_close(grad[:, 0], gradient)
+
+        target = -0.5 * reference(next_indices)[0]
+        error = q[action] - target
+        critic_loss, _ = loss.qvalue_loss(td)
+        torch.testing.assert_close(
+            critic_loss, (error.square() + (error + 1).square()).mean()
+        )
+        grad, leak = torch.autograd.grad(
+            critic_loss, (heads, weight), allow_unused=True
+        )
+        assert leak is None
+        expected_grad = torch.zeros_like(heads[:, :, 0])
+        expected_grad.index_add_(1, action, 2 * torch.stack([error + 1, error]) / batch)
+        torch.testing.assert_close(grad[:, :, 0], expected_grad)
 
     @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
     @pytest.mark.parametrize("skip_done_states", [False, True])
