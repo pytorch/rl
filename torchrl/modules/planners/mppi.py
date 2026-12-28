@@ -247,8 +247,6 @@ class MPPIPlanner(MPCPlannerBase):
             _, top_k = advantage.topk(self.top_k, dim=K_DIM)
             # get omega weights for each top-k trajectory
             vals = advantage.gather(K_DIM, top_k.expand(adv_topk_shape))
-            # Compute weights in at least float32 to avoid overflow during
-            # temperature scaling and weighted reductions.
             dtype = torch.promote_types(vals.dtype, torch.float32)
             weights = torch.softmax(self.temperature * vals.to(dtype), dim=K_DIM)
 

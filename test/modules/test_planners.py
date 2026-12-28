@@ -323,16 +323,13 @@ class TestMPPIWeights:
         with _fixed_planner_candidates("mppi", low, high):
             action = planner(td)["action"]
 
-        # Rewards equal actions. The higher action has e**2 times the weight.
         expected = 1.0 + 1.0 / (1.0 + math.exp(-2.0))
         torch.testing.assert_close(action, torch.full((3, 1), expected, device=device))
 
     @pytest.mark.parametrize(
         "score, low, high, midpoint",
         [
-            # The unnormalized weighted sum overflows after the max shift.
             (-2.0, 32000.0, 48000.0, 40000.0),
-            # Scaling the score by the temperature overflows before softmax.
             (40000.0, 1.0, 2.0, 1.5),
         ],
     )
@@ -359,7 +356,6 @@ class TestMPPIWeights:
         with _fixed_planner_candidates("mppi", *candidates.view(2, 1, 1)):
             action = planner(td)["action"]
 
-        # Equal scores give each candidate half of the weight.
         expected = torch.tensor([midpoint], dtype=torch.float16, device=device)
         torch.testing.assert_close(action, expected)
 
