@@ -33,9 +33,8 @@ json_report_args="--json-report --json-report-file=${json_report_dir}/test-resul
 # - --ignore: Exclude SGLang tests (run in separate workflow due to Triton conflicts)
 # - --timeout: 5 minute timeout per test to prevent hangs
 # Note: Removed --isolate (too slow - each test in subprocess adds huge overhead)
-# Note: Removed --error-for-skips as many LLM tests use pytest.skip for optional dependencies
 # Note: Removed --exitfirst to run all tests and collect all failures
-pytest test/llm ${json_report_args} -vvv --instafail --durations 600 --capture no --timeout=300 \
+pytest "${@:-test/llm}" ${json_report_args} -vvv --instafail --durations 600 --capture no --timeout=300 \
     --runslow \
     --ignore=test/llm/libs/test_mlgym.py \
     --ignore=test/llm/test_sglang.py \

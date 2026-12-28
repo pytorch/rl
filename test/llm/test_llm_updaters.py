@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import gc
 import importlib.util
+import math
 import random
 import socket
 import time
@@ -45,11 +46,7 @@ else:
 
 if _has_transformers:
     from torchrl.modules.llm.policies import TransformersWrapper
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-else:
-    AutoModelForCausalLM = None
-    AutoTokenizer = None
-    TransformersWrapper = None
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 if _has_ray:
     import ray
@@ -95,50 +92,6 @@ class BaseVLLMUpdaterTest(ABC):
         if SamplingParams is not None:
             return SamplingParams(temperature=0.8, max_tokens=50)
         return None
-
-    @pytest.fixture(scope="class")
-    def source_policy(self, model_name):
-        """Create source TransformersWrapper policy."""
-        if (
-            AutoModelForCausalLM is None
-            or AutoTokenizer is None
-            or TransformersWrapper is None
-        ):
-            pytest.skip("transformers dependencies not available")
-
-        # Use low memory settings
-        model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            device_map="cuda:0",
-            torch_dtype=torch.float16,
-            attn_implementation="flash_attention_2"
-            if hasattr(torch.nn, "scaled_dot_product_attention")
-            else "eager",
-        )
-        tokenizer = AutoTokenizer.from_pretrained(model_name)
-
-        wrapper = TransformersWrapper(
-            model,
-            tokenizer=tokenizer,
-            input_mode="text",
-            generate=False,
-            return_log_probs=True,
-        )
-
-        yield wrapper
-
-        # Cleanup
-        try:
-            del wrapper
-            del model
-            logger.info("Source policy cleaned up")
-        except Exception as e:
-            logger.warning(f"Error during source policy cleanup: {e}")
-        finally:
-            # Force garbage collection and CUDA memory cleanup
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
 
     @abstractmethod
     @pytest.fixture
@@ -191,29 +144,43 @@ class BaseVLLMUpdaterTest(ABC):
         )
 
     @pytest.mark.slow
-    def test_weight_update_interface(self, source_policy, target_vllm_engine):
-        """Test weight update using the vLLMUpdaterV2 interface."""
-        logger.info(
-            f"=== Testing weight update for {type(target_vllm_engine).__name__} ==="
-        )
+    def test_weight_update_interface(self, model_name, target_vllm_engine):
+        """Push the source policy to the inference engine through vLLMUpdaterV2."""
 
-        # Create updater
-        updater = vLLMUpdaterV2(target_vllm_engine)
+        def push_weights(engine):
+            config = AutoConfig.from_pretrained(model_name)
+            with torch.device("cuda"):
+                model = AutoModelForCausalLM.from_config(config, dtype=torch.float16)
+            # A zero output projection makes every next token equally likely.
+            with torch.no_grad():
+                model.get_output_embeddings().weight.zero_()
+            policy = TransformersWrapper(
+                model,
+                tokenizer=AutoTokenizer.from_pretrained(model_name),
+                input_mode="text",
+                generate=False,
+                return_log_probs=True,
+            )
+            updater = vLLMUpdaterV2(engine)
+            metadata = updater.get_model_metadata(policy)
+            assert metadata
+            updater.init(metadata)
+            updater.push_weights_from_transformers(policy)
+            return config.vocab_size
 
-        # Get model metadata from source policy
-        model_metadata = vLLMUpdaterV2.get_model_metadata(source_policy)
-        assert len(model_metadata) > 0
-        logger.info(f"Found {len(model_metadata)} parameters in model metadata")
-
-        # Initialize updater
-        updater.init(model_metadata)
-
-        # Test weight update
-        updater.push_weights_from_transformers(source_policy)
-
-        logger.info(
-            f"✓ Weight update test passed for {type(target_vllm_engine).__name__}"
-        )
+        if isinstance(target_vllm_engine, AsyncVLLM):
+            if ray.cluster_resources().get("GPU", 0) < 2:
+                pytest.skip("NCCL requires separate trainer and vLLM GPUs")
+            # Ray already reserves one GPU for the inference actor.
+            trainer = ray.remote(num_gpus=1)(push_weights)
+            vocab_size = ray.get(trainer.remote(target_vllm_engine))
+            params = SamplingParams(temperature=0, max_tokens=1, logprobs=1)
+            result = target_vllm_engine.generate("Hello", params)
+            assert result.outputs[0].cumulative_logprob == pytest.approx(
+                -math.log(vocab_size), abs=1e-4
+            )
+        else:
+            push_weights(target_vllm_engine)
 
     def test_error_handling(self):
         """Test error handling for invalid inputs."""
