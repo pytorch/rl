@@ -13,6 +13,7 @@ import tempfile
 import warnings
 from pathlib import Path
 
+import numpy as np
 import torch
 from tensordict import (
     is_tensor_collection,
@@ -572,7 +573,7 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
             ted2_kwargs["done_keys"] = done_keys
         if reward_keys is not None:
             ted2_kwargs["reward_keys"] = reward_keys
-        self._save_hooks = [TED2Nested(**ted2_kwargs), H5Split()]
+        self._save_hooks = [TED2Nested(**ted2_kwargs), H5Split(**ted2_kwargs)]
         self._load_hooks = [H5Combine(), Nested2TED(**ted2_kwargs)]
         self.kwargs = {} if h5_kwargs is None else dict(h5_kwargs)
         self.checkpoint_file = checkpoint_file
@@ -592,9 +593,8 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
         else:
             _storage = TensorDict()
         if is_tensor_collection(_storage):
-            # try to load the path and overwrite.
             data = PersistentTensorDict.from_dict(_storage, path, **self.kwargs)
-            data["_len"] = NonTensorData(data=length)
+            data["_len"] = NonTensorData(data=np.int64(length))
         else:
             raise ValueError("Only tensor collections are supported.")
 

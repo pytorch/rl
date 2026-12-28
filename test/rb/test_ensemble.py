@@ -1757,7 +1757,12 @@ class TestCheckpointers:
         NestedStorageCheckpointer,
         pytest.param(
             H5StorageCheckpointer,
-            marks=pytest.mark.skipif(not _has_h5py, reason="h5py required"),
+            marks=[
+                pytest.mark.skipif(not _has_h5py, reason="h5py required"),
+                pytest.mark.filterwarnings(
+                    "error:The h5 backend of PersistentTensorDict reads:FutureWarning"
+                ),
+            ],
         ),
     ],
 )

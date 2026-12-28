@@ -1208,6 +1208,11 @@ class H5Split(TED2Flat):
             }
         ).update(dict(data.non_tensor_items()))
 
+        # TensorDict is changing how HDF5 reads Python numbers. Keep NumPy scalars.
+        if self.shift_key in result:
+            result.set_non_tensor(self.shift_key, np.int64(result[self.shift_key]))
+        if self.is_full_key in result:
+            result.set_non_tensor(self.is_full_key, np.bool_(result[self.is_full_key]))
         return result
 
 
