@@ -559,6 +559,20 @@ class TestMATHRewardParser:
         expected = verifier.verify(verifier.parse(reference), verifier.parse(predicted))
         assert MATHRewardParser.answers_match(predicted, reference) == expected
 
+    @pytest.mark.parametrize(
+        "reference, predicted, expected",
+        [
+            (r"\pi", r"\pi", True),
+            (r"\frac{1}{2}", r"\frac12", True),
+            (r"\text{Evelyn}", "Evelyn", True),
+            (r"2\sqrt{3}", "2", False),
+        ],
+    )
+    def test_math_verify_reads_bare_latex(self, reference, predicted, expected):
+        # The reference comes from extract_boxed, which drops the delimiters.
+        pytest.importorskip("math_verify")
+        assert MATHRewardParser.answers_match(predicted, reference) == expected
+
     def test_extract_boxed_simple(self):
         assert MATHRewardParser.extract_boxed(r"The answer is $\boxed{42}$.") == "42"
 
