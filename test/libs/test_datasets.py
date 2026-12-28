@@ -672,7 +672,7 @@ class TestHuggingFaceDatasetAdapter:
                 lambda batch: {"value": [v + 0.5 for v in batch["value"]]}
             )
         elif format_type == "columns":
-            external.set_format("torch", columns=["value"])
+            external.set_format("numpy", columns=["value"])
         else:
             external.set_format(format_type)
         original_format = external.format
