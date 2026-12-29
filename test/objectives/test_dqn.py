@@ -1160,7 +1160,7 @@ class TestQMixer(LossModuleTestBase):
                 ),
                 "state": state,
                 "collector": {
-                    "mask": torch.zeros(*batch, dtype=torch.bool, device=device)
+                    "mask": torch.ones(*batch, dtype=torch.bool, device=device)
                 },
                 "next": TensorDict(
                     {
@@ -1732,6 +1732,21 @@ class TestQMixer(LossModuleTestBase):
             f"and action=1 (Q=0.0, loss={loss_action1.item():.6f}); "
             "this indicates gather is not indexing by the action argument."
         )
+
+    def test_qmixer_ignores_masked_steps(self):
+        # A padded batch must give the same loss as its valid steps alone.
+        torch.manual_seed(self.seed)
+        loss_fn = QMixerLoss(
+            self._create_mock_actor(action_spec_type="one_hot"),
+            self._create_mock_mixer(),
+            delay_value=False,
+        )
+        td = self._create_mock_data_dqn(action_spec_type="one_hot", T=4)
+        valid = torch.tensor([[True, True, True, True], [True, True, False, False]])
+        expected = loss_fn(td[valid])["loss"]
+        td["next", "reward"][~valid] = 100.0
+        td["collector", "mask"] = valid
+        torch.testing.assert_close(loss_fn(td)["loss"], expected)
 
     @pytest.mark.parametrize(
         "priority_weight_key", ["priority_weight", ("sampler", "weight")]
