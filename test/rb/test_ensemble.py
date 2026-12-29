@@ -1752,8 +1752,6 @@ class TestCheckpointers:
             assert rb.writer._cursor == rb_test._writer._cursor
 
 
-# The FutureWarning that TensorDict 0.17 raises when it reads back a Python
-# number that it marked in an h5 file (pytorch/tensordict#4259).
 _H5_NUMBER_WARNING = "The h5 backend of PersistentTensorDict reads:FutureWarning"
 
 
@@ -1891,7 +1889,6 @@ def test_h5_checkpoint_numpy_length_resaves_as_json(tmpdir):
     rb.extend(TestCheckpointRoundTrip._ted_batch(kStoredSteps, done=False)[0])
     h5_path = str(tmpdir / "buffer.h5")
     rb.storage.dumps(h5_path)
-    # Drop tensordict's mark, as in a checkpoint written with tensordict <= 0.16.
     data = PersistentTensorDict.from_h5(h5_path, mode="r+")
     data["_len"] = NonTensorData(np.int64(kStoredSteps))
     data.close()
