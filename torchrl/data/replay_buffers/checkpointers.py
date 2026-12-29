@@ -600,13 +600,9 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
 
     def loads(self, storage, path):
         path = self._get_path(path)
-        # Since https://github.com/pytorch/tensordict/pull/4259, tensordict marks
-        # the Python numbers it writes to h5, and TensorDict 0.17 warns when it
-        # reads one back as a NumPy scalar, which 0.18 will stop doing. The
-        # numbers in this file are the checkpoint's own (the length, shift and
-        # is_full), and loading works with them as NumPy scalars or as Python
-        # numbers alike, so the warning has nothing to tell the user. Remove
-        # this filter once we require tensordict >= 0.18.
+        # TensorDict 0.17 warns that h5 numbers will load as Python numbers in 0.18
+        # (pytorch/tensordict#4259). We handle both, so silence it. Remove once we
+        # require tensordict >= 0.18.
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore",
@@ -614,11 +610,7 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
                 category=FutureWarning,
             )
             data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
-            # h5 gives the length back as a NumPy scalar before TensorDict 0.18,
-            # and on every version from a checkpoint written before 0.17. The
-            # storage gets a plain int: a compilable storage keeps the value it
-            # is given, and a NumPy int would fail when the storage is later
-            # saved to JSON.
+            # A NumPy int would break saving a compilable storage to JSON later.
             _len = int(data["_len"])
             if not _len:
                 storage._len = 0
