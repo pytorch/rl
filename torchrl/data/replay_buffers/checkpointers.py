@@ -13,7 +13,6 @@ import tempfile
 import warnings
 from pathlib import Path
 
-import numpy as np
 import torch
 from tensordict import (
     is_tensor_collection,
@@ -26,7 +25,9 @@ from tensordict.memmap import MemoryMappedTensor
 from torchrl._utils import _STRDTYPE2DTYPE
 
 from torchrl.data.replay_buffers.utils import (
+    _from_h5_number,
     _save_pytree,
+    _to_h5_number,
     Flat2TED,
     H5Combine,
     H5Split,
@@ -594,14 +595,16 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
             _storage = TensorDict()
         if is_tensor_collection(_storage):
             data = PersistentTensorDict.from_dict(_storage, path, **self.kwargs)
-            data["_len"] = NonTensorData(data=np.int64(length))
+            # Written as a NumPy scalar and read back as a Python int: see the
+            # note above _to_h5_number in replay_buffers/utils.py.
+            data["_len"] = NonTensorData(data=_to_h5_number(length))
         else:
             raise ValueError("Only tensor collections are supported.")
 
     def loads(self, storage, path):
         path = self._get_path(path)
         data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
-        _len = data["_len"]
+        _len = _from_h5_number(data["_len"])
         if not _len:
             storage._len = 0
             return

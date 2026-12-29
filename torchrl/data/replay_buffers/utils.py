@@ -1192,6 +1192,41 @@ class Nested2TED(Flat2TED):
         return super().__call__(data, out=out)
 
 
+# An H5 checkpoint stores a few numbers next to the trajectories: the length of
+# the storage, the cursor shift and whether the storage is full. We write them
+# as NumPy scalars and turn them back into Python numbers when we load them.
+#
+# Why NumPy on write: h5 stores 5 and np.int64(5) the same way, as one int64
+# value. Since https://github.com/pytorch/tensordict/pull/4259, tensordict also
+# marks the values that started out as Python numbers, so that TensorDict 0.18
+# can read them back as Python numbers. Until then, reading a marked value
+# still gives a NumPy scalar and raises a FutureWarning, so loading a
+# checkpoint would warn, and CI jobs that turn warnings into errors would fail.
+# NumPy scalars are never marked. They load without a warning on every
+# tensordict version, and they are stored exactly as older versions stored
+# these values.
+#
+# Why convert on load: h5 hands these values back as NumPy scalars, except a
+# marked value read by TensorDict 0.18 or later. Older checkpoints and the ones
+# we write here carry no mark, so they come back as NumPy on every tensordict
+# version. Converting them here means the restored storage holds plain ints
+# and bools, whichever checkpoint and tensordict version they came from. The
+# JSON metadata that TensorStorageCheckpointer writes, for instance, cannot
+# hold a NumPy scalar.
+def _to_h5_number(value: Any) -> Any:
+    """Returns a Python int or bool as the NumPy scalar we write to h5, and any other value as is."""
+    if type(value) is bool:
+        return np.bool_(value)
+    if type(value) is int:
+        return np.int64(value)
+    return value
+
+
+def _from_h5_number(value: Any) -> Any:
+    """Returns a NumPy scalar read from h5 as a Python number, and any other value as is."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 class H5Split(TED2Flat):
     """Splits a dataset prepared with TED2Nested into a TensorDict where each trajectory is stored as views on their parent nested tensors."""
 
@@ -1208,11 +1243,10 @@ class H5Split(TED2Flat):
             }
         ).update(dict(data.non_tensor_items()))
 
-        # TensorDict is changing how HDF5 reads Python numbers. Keep NumPy scalars.
-        if self.shift_key in result:
-            result.set_non_tensor(self.shift_key, np.int64(result[self.shift_key]))
-        if self.is_full_key in result:
-            result.set_non_tensor(self.is_full_key, np.bool_(result[self.is_full_key]))
+        # Written as NumPy scalars: see the note above _to_h5_number.
+        for key in (self.shift_key, self.is_full_key):
+            if key in result:
+                result.set_non_tensor(key, _to_h5_number(result[key]))
         return result
 
 
@@ -1225,7 +1259,10 @@ class H5Combine:
         # We currently ignore out in this call but we should leverage that
         values = [val for key, val in data.items() if key.startswith("traj")]
         metadata_keys = [key for key in data.keys() if not key.startswith("traj")]
-        result = TensorDict({key: NonTensorData(data[key]) for key in metadata_keys})
+        # Read back as Python numbers: see the note above _to_h5_number.
+        result = TensorDict(
+            {key: NonTensorData(_from_h5_number(data[key])) for key in metadata_keys}
+        )
 
         # Create a memmap in file system (no files associated)
         result.memmap_()
