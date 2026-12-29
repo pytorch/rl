@@ -270,7 +270,7 @@ class Tokenizer(UnaryTransform):
         for in_key, out_key in zip(self.in_keys_inv, self.out_keys_inv, strict=True):
             if in_key in input_spec["full_state_spec"].keys(True, True):
                 spec = input_spec["full_state_spec"]
-            elif in_key in input_spec["full_action_spec"].keys(False, True):
+            elif in_key in input_spec["full_action_spec"].keys(True, True):
                 spec = input_spec["full_action_spec"]
             else:
                 raise KeyError(
