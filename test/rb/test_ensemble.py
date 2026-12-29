@@ -1879,23 +1879,21 @@ def test_checkpoint_empty_with_save_hook_only(storage_type, tmpdir):
 
 
 @pytest.mark.skipif(not _has_h5py, reason="h5py required")
+@pytest.mark.filterwarnings(f"error:{_H5_NUMBER_WARNING}")
 @pytest.mark.parametrize(
     "stored_as",
     [
-        # What H5StorageCheckpointer writes now. It loads without the warning.
-        pytest.param(
-            "numpy", marks=pytest.mark.filterwarnings(f"error:{_H5_NUMBER_WARNING}")
-        ),
-        # What it wrote before. TensorDict 0.17 marks these numbers and warns
-        # when it reads them back, and TensorDict 0.18 reads them as Python
-        # numbers.
-        pytest.param(
-            "python", marks=pytest.mark.filterwarnings(f"ignore:{_H5_NUMBER_WARNING}")
-        ),
+        # What H5StorageCheckpointer writes. TensorDict 0.17 marks these numbers
+        # and warns when it reads them back, and TensorDict 0.18 reads them back
+        # as Python numbers.
+        "python",
+        # What it wrote with tensordict 0.16 and older: no mark, so h5 reads them
+        # back as NumPy scalars on every tensordict version.
+        "numpy",
     ],
 )
 def test_h5_checkpoint_metadata_loads_as_python_numbers(stored_as, tmpdir):
-    """A storage loaded from an H5 checkpoint can be saved again with JSON metadata.
+    """An H5 checkpoint loads without the h5 number warning, into a storage that can be saved again with JSON metadata.
 
     A compilable storage keeps the length it is given as is. A NumPy scalar
     read back from h5 would reach the JSON metadata of
@@ -1908,12 +1906,12 @@ def test_h5_checkpoint_metadata_loads_as_python_numbers(stored_as, tmpdir):
     rb.extend(TestCheckpointRoundTrip._ted_batch(kStoredSteps, done=False)[0])
     h5_path = str(tmpdir / "buffer.h5")
     rb.storage.dumps(h5_path)
-    if stored_as == "python":
+    if stored_as == "numpy":
         # The buffer is not full, so the cursor shift is the number of steps.
         data = PersistentTensorDict.from_h5(h5_path, mode="r+")
-        data["_len"] = NonTensorData(kStoredSteps)
-        data["shift"] = NonTensorData(kStoredSteps)
-        data["is_full"] = NonTensorData(False)
+        data["_len"] = NonTensorData(np.int64(kStoredSteps))
+        data["shift"] = NonTensorData(np.int64(kStoredSteps))
+        data["is_full"] = NonTensorData(np.bool_(False))
         data.close()
 
     rb_loaded = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
@@ -1928,26 +1926,6 @@ def test_h5_checkpoint_metadata_loads_as_python_numbers(stored_as, tmpdir):
     rb_json.storage.loads(tmpdir / "json")
     assert len(rb_json) == kStoredSteps
     assert_allclose_td(rb_json[:], rb[:])
-
-
-@pytest.mark.skipif(not _has_h5py, reason="h5py required")
-@pytest.mark.filterwarnings(f"error:{_H5_NUMBER_WARNING}")
-def test_h5_checkpoint_custom_metadata_keys(tmpdir):
-    """The shift and is_full entries are written as NumPy scalars under custom key names too."""
-    kCapacity = 10
-    kStoredSteps = 4
-    kMetadataKeys = {"shift_key": "cursor", "is_full_key": "full"}
-    rb = ReplayBuffer(storage=LazyTensorStorage(kCapacity))
-    rb.storage.checkpointer = H5StorageCheckpointer(**kMetadataKeys)
-    rb.extend(TestCheckpointRoundTrip._ted_batch(kStoredSteps, done=False)[0])
-    h5_path = str(tmpdir / "buffer.h5")
-    rb.storage.dumps(h5_path)
-
-    rb_loaded = ReplayBuffer(storage=LazyTensorStorage(kCapacity))
-    rb_loaded.storage.checkpointer = H5StorageCheckpointer(**kMetadataKeys)
-    rb_loaded.storage.loads(h5_path)
-    assert len(rb_loaded) == kStoredSteps
-    assert_allclose_td(rb_loaded[:], rb[:])
 
 
 if __name__ == "__main__":

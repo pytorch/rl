@@ -13,7 +13,6 @@ import tempfile
 import warnings
 from pathlib import Path
 
-import numpy as np
 import torch
 from tensordict import (
     is_tensor_collection,
@@ -573,7 +572,7 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
             ted2_kwargs["done_keys"] = done_keys
         if reward_keys is not None:
             ted2_kwargs["reward_keys"] = reward_keys
-        self._save_hooks = [TED2Nested(**ted2_kwargs), H5Split(**ted2_kwargs)]
+        self._save_hooks = [TED2Nested(**ted2_kwargs), H5Split()]
         self._load_hooks = [H5Combine(), Nested2TED(**ted2_kwargs)]
         self.kwargs = {} if h5_kwargs is None else dict(h5_kwargs)
         self.checkpoint_file = checkpoint_file
@@ -595,36 +594,42 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
         if is_tensor_collection(_storage):
             # try to load the path and overwrite.
             data = PersistentTensorDict.from_dict(_storage, path, **self.kwargs)
-            # h5 has no Python numbers: it stores 5 and np.int64(5) as the same
-            # int64. Since https://github.com/pytorch/tensordict/pull/4259,
-            # tensordict also marks the Python numbers it writes, so that
-            # TensorDict 0.18 can read them back as Python numbers, and until
-            # then TensorDict 0.17 warns whenever it reads a marked number. We
-            # write the checkpoint's own numbers (this length, and the shift and
-            # is_full that H5Split writes) as NumPy scalars, which are never
-            # marked: the checkpoint loads without a warning on every tensordict
-            # version, and the file is the same as the ones written before.
-            data["_len"] = NonTensorData(data=np.int64(length))
+            data["_len"] = NonTensorData(data=length)
         else:
             raise ValueError("Only tensor collections are supported.")
 
     def loads(self, storage, path):
         path = self._get_path(path)
-        data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
-        # h5 gives the length back as a NumPy scalar. The storage gets a plain
-        # int: a compilable storage keeps the value it is given, and a NumPy int
-        # would fail when the storage is later saved to JSON.
-        _len = int(data["_len"])
-        if not _len:
-            storage._len = 0
-            return
-        if storage.initialized:
-            dest = storage._storage
-        else:
-            # TODO: This could load the RAM a lot, maybe try to catch this within the hook and use memmap instead
-            dest = None
-        for hook in self._load_hooks:
-            data = hook(data, out=dest)
+        # Since https://github.com/pytorch/tensordict/pull/4259, tensordict marks
+        # the Python numbers it writes to h5, and TensorDict 0.17 warns when it
+        # reads one back as a NumPy scalar, which 0.18 will stop doing. The
+        # numbers in this file are the checkpoint's own (the length, shift and
+        # is_full), and loading works with them as NumPy scalars or as Python
+        # numbers alike, so the warning has nothing to tell the user. Remove
+        # this filter once we require tensordict >= 0.18.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="The h5 backend of PersistentTensorDict reads",
+                category=FutureWarning,
+            )
+            data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
+            # h5 gives the length back as a NumPy scalar before TensorDict 0.18,
+            # and on every version from a checkpoint written before 0.17. The
+            # storage gets a plain int: a compilable storage keeps the value it
+            # is given, and a NumPy int would fail when the storage is later
+            # saved to JSON.
+            _len = int(data["_len"])
+            if not _len:
+                storage._len = 0
+                return
+            if storage.initialized:
+                dest = storage._storage
+            else:
+                # TODO: This could load the RAM a lot, maybe try to catch this within the hook and use memmap instead
+                dest = None
+            for hook in self._load_hooks:
+                data = hook(data, out=dest)
         if not storage.initialized:
             # this should not be reached if is_pytree=True
             storage._init(data[0])

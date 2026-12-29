@@ -1207,14 +1207,7 @@ class H5Split(TED2Flat):
                 for i, _data in enumerate(data.filter_non_tensor_data().unbind(0))
             }
         ).update(dict(data.non_tensor_items()))
-        # Written as NumPy scalars so that loading the checkpoint does not warn:
-        # see H5StorageCheckpointer.dumps.
-        for key, numpy_type in (
-            (self.shift_key, np.int64),
-            (self.is_full_key, np.bool_),
-        ):
-            if key in result:
-                result.set_non_tensor(key, numpy_type(result[key]))
+
         return result
 
 
