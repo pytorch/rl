@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import torch
 import torch.nn.functional as F
 from tensordict import TensorDict, TensorDictBase, TensorDictParams
 from tensordict.nn import TensorDictModule
@@ -80,6 +81,16 @@ class ACTLoss(LossModule):
         ... )
         >>> loss_td = loss_fn(td)
         >>> loss_td["loss_act"].backward()
+
+    Chunks that run past the end of a trajectory are padded by
+    :class:`~torchrl.envs.transforms.ActionChunkTransform`, which flags the
+    padded steps in ``"action_is_pad"``. Set the ``pad_mask`` key to exclude
+    them from the reconstruction term:
+
+        >>> loss_fn.set_keys(pad_mask="action_is_pad")
+        >>> td["action_is_pad"] = torch.zeros(4, 10, dtype=torch.bool)
+        >>> td["action_is_pad"][:, 8:] = True
+        >>> loss_fn(td)["loss_act"].backward()
     """
 
     @dataclass
@@ -96,6 +107,16 @@ class ACTLoss(LossModule):
             mu (NestedKey): CVAE encoder mean. Default ``"mu"``.
             log_var (NestedKey): CVAE encoder log-variance. Default
                 ``"log_var"``.
+            pad_mask (NestedKey, optional): a boolean entry of shape
+                ``(..., T)`` marking padded steps of the action chunk
+                (``True`` = padded), e.g. the ``"action_is_pad"`` mask written
+                by :class:`~torchrl.envs.transforms.ActionChunkTransform`.
+                Padded steps are excluded from the reconstruction term, which
+                is averaged over the remaining steps of each chunk (a wholly
+                padded chunk contributes ``0``). The KL term is unaffected and
+                the mask is not passed to the ``actor_network``. If the entry
+                is missing from the input, no masking is applied. Defaults to
+                ``None`` (no masking).
         """
 
         observation: NestedKey = "observation"
@@ -103,8 +124,9 @@ class ACTLoss(LossModule):
         action_pred: NestedKey = "action_pred"
         mu: NestedKey = "mu"
         log_var: NestedKey = "log_var"
+        pad_mask: NestedKey | None = None
 
-    default_keys = _AcceptedKeys()
+    default_keys = _AcceptedKeys
 
     actor_network: TensorDictModule
     actor_network_params: TensorDictParams | None
@@ -134,11 +156,17 @@ class ACTLoss(LossModule):
                 self.tensor_keys.observation,
                 self.tensor_keys.action_chunk,
             ]
+            if self.tensor_keys.pad_mask is not None:
+                self._in_keys.append(self.tensor_keys.pad_mask)
         return self._in_keys
 
     @in_keys.setter
     def in_keys(self, value):
         self._in_keys = value
+
+    def set_keys(self, **kwargs) -> None:
+        super().set_keys(**kwargs)
+        self._in_keys = None  # invalidate the cached in_keys
 
     @property
     def out_keys(self):
@@ -184,7 +212,15 @@ class ACTLoss(LossModule):
         # keeps multi-dim batch shapes intact so the per-element loss matches
         # ``tensordict.batch_size`` under ``reduction="none"``.
         loss_recon = F.l1_loss(action_pred, action_chunk, reduction="none")
-        loss_recon = loss_recon.mean(dim=(-2, -1))
+        pad_mask = None
+        if self.tensor_keys.pad_mask is not None:
+            pad_mask = tensordict.get(self.tensor_keys.pad_mask, default=None)
+        if pad_mask is None:
+            loss_recon = loss_recon.mean(dim=(-2, -1))
+        else:
+            valid = self._expand_loss_mask(~pad_mask, loss_recon)
+            loss_recon = torch.where(valid, loss_recon, 0.0).sum(dim=(-2, -1))
+            loss_recon = loss_recon / valid.sum(dim=(-2, -1)).clamp_min(1)
         if self.reduction == "mean":
             loss_recon = loss_recon.mean()
         elif self.reduction == "sum":
