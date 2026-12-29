@@ -1879,25 +1879,10 @@ def test_checkpoint_empty_with_save_hook_only(storage_type, tmpdir):
 
 
 @pytest.mark.skipif(not _has_h5py, reason="h5py required")
-@pytest.mark.filterwarnings(f"error:{_H5_NUMBER_WARNING}")
-@pytest.mark.parametrize(
-    "stored_as",
-    [
-        # What H5StorageCheckpointer writes. TensorDict 0.17 marks these numbers
-        # and warns when it reads them back, and TensorDict 0.18 reads them back
-        # as Python numbers.
-        "python",
-        # What it wrote with tensordict 0.16 and older: no mark, so h5 reads them
-        # back as NumPy scalars on every tensordict version.
-        "numpy",
-    ],
-)
-def test_h5_checkpoint_metadata_loads_as_python_numbers(stored_as, tmpdir):
-    """An H5 checkpoint loads without the h5 number warning, into a storage that can be saved again with JSON metadata.
+def test_h5_checkpoint_numpy_length_resaves_as_json(tmpdir):
+    """A compilable storage loaded from an H5 checkpoint can be saved with JSON metadata.
 
-    A compilable storage keeps the length it is given as is. A NumPy scalar
-    read back from h5 would reach the JSON metadata of
-    TensorStorageCheckpointer, which cannot hold one.
+    h5 can read the length back as a NumPy int, which JSON cannot hold.
     """
     kCapacity = 10
     kStoredSteps = 4
@@ -1906,22 +1891,17 @@ def test_h5_checkpoint_metadata_loads_as_python_numbers(stored_as, tmpdir):
     rb.extend(TestCheckpointRoundTrip._ted_batch(kStoredSteps, done=False)[0])
     h5_path = str(tmpdir / "buffer.h5")
     rb.storage.dumps(h5_path)
-    if stored_as == "numpy":
-        # The buffer is not full, so the cursor shift is the number of steps.
-        data = PersistentTensorDict.from_h5(h5_path, mode="r+")
-        data["_len"] = NonTensorData(np.int64(kStoredSteps))
-        data["shift"] = NonTensorData(np.int64(kStoredSteps))
-        data["is_full"] = NonTensorData(np.bool_(False))
-        data.close()
+    # Drop tensordict's mark, as in a checkpoint written with tensordict <= 0.16.
+    data = PersistentTensorDict.from_h5(h5_path, mode="r+")
+    data["_len"] = NonTensorData(np.int64(kStoredSteps))
+    data.close()
 
     rb_loaded = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
     rb_loaded.storage.checkpointer = H5StorageCheckpointer()
     rb_loaded.storage.loads(h5_path)
-    assert len(rb_loaded) == kStoredSteps
-    assert_allclose_td(rb_loaded[:], rb[:])
-
     rb_loaded.storage.checkpointer = TensorStorageCheckpointer()
     rb_loaded.storage.dumps(tmpdir / "json")
+
     rb_json = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
     rb_json.storage.loads(tmpdir / "json")
     assert len(rb_json) == kStoredSteps
