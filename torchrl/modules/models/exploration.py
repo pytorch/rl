@@ -366,9 +366,11 @@ class gSDEModule(nn.Module):
             outputs a distribution average.
         action_dim (int): the dimension of the action.
         state_dim (int): the state dimension.
-        sigma_init (:obj:`float`, optional): the initial value of the standard deviation. The
-            softplus non-linearity is used to map the log_sigma parameter to a
-            positive value. Defaults to ``1.0``.
+        sigma_init (:obj:`float`, optional): the initial value of each entry of
+            ``sigma``. If ``learn_sigma`` is ``True``, the softplus non-linearity
+            is used to map the log_sigma parameter to a positive value, and
+            log_sigma starts at the inverse softplus of ``sigma_init``.
+            Defaults to ``sqrt((1 - scale_min) / state_dim)``.
         scale_min (:obj:`float`, optional): min value of the scale. Defaults to ``0.01``.
         scale_max (:obj:`float`, optional): max value of the scale. Defaults to ``10.0``.
         learn_sigma (bool, optional): if ``True``, the value of the ``sigma``
@@ -437,20 +439,24 @@ class gSDEModule(nn.Module):
         self.scale_max = scale_max
         self.transform = transform
         self.learn_sigma = learn_sigma
+        if sigma_init is None:
+            sigma_init = math.sqrt((1.0 - scale_min) / state_dim)
         if learn_sigma:
-            if sigma_init is None:
-                sigma_init = inv_softplus(math.sqrt((1.0 - scale_min) / state_dim))
+            # sigma is softplus(log_sigma), so log_sigma starts at the inverse softplus
+            init_value = inv_softplus(sigma_init)
             self.register_parameter(
                 "log_sigma",
                 nn.Parameter(
-                    torch.zeros(
-                        (action_dim, state_dim), requires_grad=True, device=device
+                    torch.full(
+                        (action_dim, state_dim),
+                        init_value,
+                        requires_grad=True,
+                        device=device,
                     )
                 ),
             )
         else:
-            if sigma_init is None:
-                sigma_init = math.sqrt((1.0 - scale_min) / state_dim)
+            init_value = sigma_init
             self.register_buffer(
                 "_sigma",
                 torch.full((action_dim, state_dim), sigma_init, device=device),
@@ -458,7 +464,7 @@ class gSDEModule(nn.Module):
 
         if sigma_init != 0.0:
             self.register_buffer(
-                "sigma_init", torch.as_tensor(sigma_init, device=device)
+                "sigma_init", torch.as_tensor(init_value, device=device)
             )
 
     @property

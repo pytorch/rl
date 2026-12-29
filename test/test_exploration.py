@@ -38,6 +38,7 @@ from torchrl.modules.distributions import (
 )
 from torchrl.modules.models.exploration import (
     ConsistentDropoutModule,
+    gSDEModule,
     LazygSDEModule,
     NoisyLinear,
     reset_noise,
@@ -1083,6 +1084,32 @@ def test_gsde_init(sigma_init, state_dim, action_dim, mean, std, device, learn_s
     assert (
         abs(sigma_init - sigma.mean()) < 0.3
     ), f"failed: mean={mean}, std={std}, sigma_init={sigma_init}, actual: {sigma.mean()}"
+
+
+@pytest.mark.parametrize("sigma_init", [None, 0.2, 2.0])
+@pytest.mark.parametrize("learn_sigma", [False, True])
+@pytest.mark.parametrize("device", get_default_devices())
+def test_gsde_sigma_init(sigma_init, learn_sigma, device):
+    state_dim, action_dim, scale_min = 100, 3, 0.01
+    gsde = gSDEModule(
+        action_dim,
+        state_dim,
+        sigma_init=sigma_init,
+        scale_min=scale_min,
+        learn_sigma=learn_sigma,
+        device=device,
+    )
+    if sigma_init is None:
+        sigma_init = math.sqrt((1 - scale_min) / state_dim)
+    torch.testing.assert_close(
+        gsde.sigma, torch.full((action_dim, state_dim), sigma_init, device=device)
+    )
+    # the scale of each action is the norm of sigma times the state
+    state = torch.randn(10, state_dim, device=device)
+    with set_exploration_type(InteractionType.RANDOM):
+        _, scale, _, _ = gsde(torch.zeros(10, action_dim, device=device), state, None)
+    expected_scale = sigma_init * state.norm(dim=-1, keepdim=True)
+    torch.testing.assert_close(scale, expected_scale.expand(10, action_dim))
 
 
 class TestConsistentDropout:
