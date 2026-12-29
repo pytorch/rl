@@ -13,6 +13,7 @@ import tempfile
 import warnings
 from pathlib import Path
 
+import numpy as np
 import torch
 from tensordict import (
     is_tensor_collection,
@@ -25,9 +26,7 @@ from tensordict.memmap import MemoryMappedTensor
 from torchrl._utils import _STRDTYPE2DTYPE
 
 from torchrl.data.replay_buffers.utils import (
-    _from_h5_number,
     _save_pytree,
-    _to_h5_number,
     Flat2TED,
     H5Combine,
     H5Split,
@@ -594,17 +593,28 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
         else:
             _storage = TensorDict()
         if is_tensor_collection(_storage):
+            # try to load the path and overwrite.
             data = PersistentTensorDict.from_dict(_storage, path, **self.kwargs)
-            # Written as a NumPy scalar and read back as a Python int: see the
-            # note above _to_h5_number in replay_buffers/utils.py.
-            data["_len"] = NonTensorData(data=_to_h5_number(length))
+            # h5 has no Python numbers: it stores 5 and np.int64(5) as the same
+            # int64. Since https://github.com/pytorch/tensordict/pull/4259,
+            # tensordict also marks the Python numbers it writes, so that
+            # TensorDict 0.18 can read them back as Python numbers, and until
+            # then TensorDict 0.17 warns whenever it reads a marked number. We
+            # write the checkpoint's own numbers (this length, and the shift and
+            # is_full that H5Split writes) as NumPy scalars, which are never
+            # marked: the checkpoint loads without a warning on every tensordict
+            # version, and the file is the same as the ones written before.
+            data["_len"] = NonTensorData(data=np.int64(length))
         else:
             raise ValueError("Only tensor collections are supported.")
 
     def loads(self, storage, path):
         path = self._get_path(path)
         data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
-        _len = _from_h5_number(data["_len"])
+        # h5 gives the length back as a NumPy scalar. The storage gets a plain
+        # int: a compilable storage keeps the value it is given, and a NumPy int
+        # would fail when the storage is later saved to JSON.
+        _len = int(data["_len"])
         if not _len:
             storage._len = 0
             return
