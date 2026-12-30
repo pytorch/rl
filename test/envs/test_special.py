@@ -34,7 +34,6 @@ from torchrl.envs import (
     ConditionalSkip,
     EnvBase,
     ParallelEnv,
-    ProcessorAsyncEnvPool,
     SerialEnv,
 )
 from torchrl.envs.batched_envs import (
@@ -1179,37 +1178,33 @@ class TestAsyncEnvPool:
                 worker_affinity=[(unavailable_cpu,)] * len(make_envs),
             )
 
-    @pytest.mark.skipif(
-        not hasattr(os, "sched_setaffinity"),
-        reason="CPU affinity requires Linux",
-    )
     @pytest.mark.parametrize("envs_per_worker", [1, 3])
     def test_worker_affinity_error_shuts_down_workers(
         self, make_envs, monkeypatch, envs_per_worker
     ):
-        available_cpu = next(iter(os.sched_getaffinity(0)))
-        unavailable_cpu = max(os.sched_getaffinity(0)) + 1
-        processes = []
-        setup = ProcessorAsyncEnvPool._setup
-
-        def setup_with_invalid_affinity(env):
-            env._worker_affinity = [(unavailable_cpu,)] * env.num_envs
-            try:
-                setup(env)
-            finally:
-                processes.extend(env.threads)
-
+        # Bypass parent validation to force the OS call to fail in the workers.
         monkeypatch.setattr(
-            ProcessorAsyncEnvPool, "_setup", setup_with_invalid_affinity
+            "torchrl.envs.async_envs._validate_cpu_affinity",
+            lambda mask, **kwargs: mask,
         )
+        processes = []
+        start = multiprocessing.Process.start
+        num_workers = (len(make_envs) + envs_per_worker - 1) // envs_per_worker
 
+        def start_worker(process):
+            start(process)
+            processes.append(process)
+            if len(processes) == num_workers:
+                # The parent must see the reported error even after the worker exits.
+                process.join(timeout=30)
+
+        monkeypatch.setattr(multiprocessing.Process, "start", start_worker)
         with pytest.raises(RuntimeError, match="failed to set its CPU affinity"):
             AsyncEnvPool(
                 make_envs,
                 backend="multiprocessing",
                 exchange="queue",
-                worker_affinity=[(available_cpu,)]
-                * ((len(make_envs) + envs_per_worker - 1) // envs_per_worker),
+                worker_affinity=[()] * num_workers,
                 envs_per_worker=envs_per_worker,
             )
 

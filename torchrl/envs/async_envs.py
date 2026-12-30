@@ -1018,27 +1018,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 self.threads.append(thread)
                 thread.start()
             if self._worker_affinity is not None:
-                try:
-                    for i in range(self.num_workers):
-                        status, payload = _receive_batch(
-                            self.output_queue[i],
-                            1,
-                            1,
-                            None,
-                            check_worker_errors=self._check_worker_errors,
-                        )[0]
-                        if status != "affinity_ready":
-                            raise RuntimeError(
-                                f"AsyncEnvPool worker {i} failed to set its CPU "
-                                f"affinity: {payload}"
-                            )
-                except Exception:
-                    for thread in self.threads:
-                        if thread.is_alive():
-                            thread.terminate()
-                    for thread in self.threads:
-                        thread.join()
-                    raise
+                self._wait_for_worker_affinity()
             # Get specs from each worker and cache them for _get_child_specs()
             for worker_index, env_indices in enumerate(self._worker_env_indices):
                 self.input_queue[worker_index].put(
@@ -1132,6 +1112,30 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             for process in self.threads:
                 process.join()
             raise
+
+    def _wait_for_worker_affinity(self) -> None:
+        # A worker reports affinity errors on its own output queue and exits.
+        # A pool-wide liveness check can hide that report behind a generic exit.
+        pending = set(range(self.num_workers))
+        while pending:
+            for i in tuple(pending):
+                # Normal process exit flushes the queue. Check for exit *before*
+                # reading so we never miss a final message racing with the read.
+                exited = self.threads[i].exitcode is not None
+                try:
+                    status, payload = self.output_queue[i].get(timeout=0.1)
+                except queue.Empty:
+                    if exited:
+                        raise RuntimeError(
+                            "AsyncEnvPool worker process exited unexpectedly."
+                        ) from None
+                    continue
+                if status != "affinity_ready":
+                    raise RuntimeError(
+                        f"AsyncEnvPool worker {i} failed to set its CPU "
+                        f"affinity: {payload}"
+                    )
+                pending.remove(i)
 
     def _get_child_specs(self) -> list:
         """Returns the cached specs from each child environment process."""
