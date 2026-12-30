@@ -1431,10 +1431,14 @@ def _roll_inplace(tensor, shift, out, index_dest=None, index_source=None):
         source0 = source0[index_source[shift:]]
 
     slice0_shift = source0.shape[0]
+    # Split on an explicit bound: slice 0 is empty when the roll is a full turn,
+    # and a bound of -0 would select every row instead of none.
+    dest_len = out.shape[0] if index_dest is None else index_dest.shape[0]
+    split = dest_len - slice0_shift
     if index_dest is not None:
-        out[index_dest[-slice0_shift:]] = source0
+        out[index_dest[split:]] = source0
     else:
-        slice0 = out[-slice0_shift:]
+        slice0 = out[split:]
         slice0.copy_(source0)
 
     # slice 1
@@ -1442,9 +1446,9 @@ def _roll_inplace(tensor, shift, out, index_dest=None, index_source=None):
     if index_source is not None:
         source1 = source1[index_source[:shift]]
     if index_dest is not None:
-        out[index_dest[:-slice0_shift]] = source1
+        out[index_dest[:split]] = source1
     else:
-        slice1 = out[:-slice0_shift]
+        slice1 = out[:split]
         slice1.copy_(source1)
     return out
 

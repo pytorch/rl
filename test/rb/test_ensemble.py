@@ -1859,6 +1859,35 @@ class TestCheckpointRoundTrip:
         rb_test.loads(tmpdir)
         assert_allclose_td(rb_test[:], rb[:])
 
+    @pytest.mark.parametrize("ndim", [1, 2])
+    def test_full_storage_cursor_at_capacity(
+        self, storage_type, checkpointer, ndim, tmpdir
+    ):
+        """A buffer whose last write ended exactly at capacity round-trips its transitions."""
+        nsteps = 10
+
+        def make_rb():
+            if ndim == 1:
+                rb = ReplayBuffer(storage=storage_type(nsteps))
+            else:
+                rb = ReplayBuffer(storage=storage_type(3 * nsteps, ndim=2))
+            rb.storage.checkpointer = checkpointer()
+            return rb
+
+        def batch(offset):
+            data = self._ted_batch(nsteps, done=False, offset=offset)
+            return data if ndim == 2 else data[0]
+
+        rb = make_rb()
+        rb.extend(batch(0))
+        rb.dumps(tmpdir)
+        # The destination already holds data, as when a checkpoint is restored
+        # during training.
+        rb_test = make_rb()
+        rb_test.extend(batch(100))
+        rb_test.loads(tmpdir)
+        assert_allclose_td(rb_test[:], rb[:])
+
 
 @pytest.mark.parametrize("storage_type", [LazyMemmapStorage, LazyTensorStorage])
 def test_checkpoint_empty_with_save_hook_only(storage_type, tmpdir):
