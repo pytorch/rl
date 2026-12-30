@@ -50,6 +50,7 @@ from torchrl.modules.tensordict_module.actors import (
 from torchrl.modules.tensordict_module.exploration import (
     _OrnsteinUhlenbeckProcess,
     AdditiveGaussianModule,
+    DAggerIntervener,
     EGreedyModule,
     EGreedyWrapper,
     InterventionModule,
@@ -474,6 +475,172 @@ class TestInterventionModule:
         assert intervened.tolist() == (step % 2 == 0).tolist()
         assert moved.squeeze(-1).tolist() == intervened.long().tolist()
         assert (batch["policy_action"] == 0).all()
+
+
+class TestDAggerIntervener:
+    @staticmethod
+    def _expert(in_key="observation", out_key="action"):
+        # the expert's action is the negated observation
+        return TensorDictModule(torch.neg, in_keys=[in_key], out_keys=[out_key])
+
+    @staticmethod
+    def _data(n=4):
+        return TensorDict(
+            {"observation": torch.ones(n, 1), "action": torch.full((n, 1), 7.0)}, [n]
+        )
+
+    @staticmethod
+    def _learner():
+        # the learner's action is twice the observation
+        return TensorDictModule(
+            lambda obs: 2 * obs, in_keys=["observation"], out_keys=["action"]
+        )
+
+    def test_beta_zero_executes_the_learner_and_labels_with_the_expert(self):
+        intervener = DAggerIntervener(
+            self._expert(), beta_init=0.0, beta_end=0.0, annealing_rounds=1
+        )
+        policy = TensorDictSequential(self._learner(), InterventionModule(intervener))
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = policy(TensorDict({"observation": torch.ones(4, 1)}, [4]))
+
+        assert not out["intervention"].any()
+        assert (out["action"] == 2).all()
+        assert (out["intervener", "action"] == -1).all()
+
+    def test_beta_one_executes_the_expert_and_keeps_the_learner_action(self):
+        intervener = DAggerIntervener(self._expert(), beta_end=1.0, annealing_rounds=1)
+        policy = TensorDictSequential(self._learner(), InterventionModule(intervener))
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = policy(TensorDict({"observation": torch.ones(4, 1)}, [4]))
+
+        assert out["intervention"].all()
+        assert (out["action"] == -1).all()
+        assert (out["policy_action"] == 2).all()
+
+    def test_takes_over_with_probability_beta(self):
+        torch.manual_seed(0)
+        intervener = DAggerIntervener(
+            self._expert(), beta_init=0.3, beta_end=0.3, annealing_rounds=1
+        )
+
+        out = intervener(self._data(10_000))
+
+        fraction = out["intervener", "active"].float().mean()
+        assert abs(fraction - 0.3) < 0.02
+
+    def test_step_anneals_beta_linearly(self):
+        intervener = DAggerIntervener(
+            self._expert(), beta_init=1.0, beta_end=0.2, annealing_rounds=4
+        )
+
+        betas = []
+        for _ in range(5):
+            intervener.step()
+            betas.append(intervener.beta.item())
+
+        torch.testing.assert_close(
+            torch.tensor(betas), torch.tensor([0.8, 0.6, 0.4, 0.2, 0.2])
+        )
+
+    def test_step_leaves_a_tensor_beta_init_untouched(self):
+        beta_init = torch.tensor(1.0)
+        intervener = DAggerIntervener(
+            self._expert(), beta_init=beta_init, annealing_rounds=2
+        )
+
+        intervener.step(2)
+
+        assert beta_init == 1.0
+        assert intervener.beta == 0.0
+
+    @pytest.mark.parametrize("beta_init,beta_end", [(0.2, 0.5), (1.5, 0.0)])
+    def test_rejects_invalid_beta(self, beta_init, beta_end):
+        with pytest.raises(ValueError, match="beta"):
+            DAggerIntervener(
+                self._expert(),
+                beta_init=beta_init,
+                beta_end=beta_end,
+                annealing_rounds=1,
+            )
+
+    def test_rejects_expert_without_action_key(self):
+        with pytest.raises(ValueError, match="expert must write"):
+            DAggerIntervener(self._expert(out_key="expert_action"), annealing_rounds=1)
+
+    def test_rejects_zero_annealing_rounds(self):
+        with pytest.raises(ValueError, match="annealing_rounds"):
+            DAggerIntervener(self._expert(), annealing_rounds=0)
+
+    def test_stochastic_expert_labels_with_its_deterministic_action(self):
+        expert = ProbabilisticActor(
+            TensorDictModule(
+                lambda obs: (obs, torch.ones_like(obs)),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+        )
+        intervener = DAggerIntervener(expert, annealing_rounds=1)
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = intervener(self._data())
+
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            expected = expert(self._data())["action"]
+        torch.testing.assert_close(out["intervener", "action"], expected)
+
+    def test_one_flag_per_agent(self):
+        expert = self._expert(("agents", "observation"), ("agents", "action"))
+        intervener = DAggerIntervener(
+            expert, annealing_rounds=1, action_key=("agents", "action")
+        )
+        module = InterventionModule(
+            intervener,
+            action_key=("agents", "action"),
+            policy_action_key=("agents", "policy_action"),
+            intervention_key=("agents", "intervention"),
+        )
+        agents = TensorDict(
+            {"observation": torch.ones(2, 3, 1), "action": torch.zeros(2, 3, 1)},
+            [2, 3],
+        )
+        td = TensorDict({"agents": agents}, [2])
+
+        with set_exploration_type(ExplorationType.RANDOM):
+            out = module(td)
+
+        assert out["intervener", "active"].shape == (2, 3)
+        assert (out["agents", "action"] == -1).all()
+
+    def test_collector_follows_beta(self):
+        env = CountingEnv(max_steps=100)
+        policy_module = TensorDictModule(
+            torch.zeros_like, in_keys=["observation"], out_keys=["action"]
+        )
+        expert = TensorDictModule(
+            torch.ones_like, in_keys=["observation"], out_keys=["action"]
+        )
+        intervener = DAggerIntervener(expert, annealing_rounds=1)
+        policy = TensorDictSequential(policy_module, InterventionModule(intervener))
+        collector = Collector(env, policy, frames_per_batch=12, total_frames=24)
+
+        batches = []
+        for batch in collector:
+            batches.append(batch)
+            intervener.step()
+        collector.shutdown()
+
+        expert_drove, policy_drove = batches
+        assert expert_drove["intervention"].all()
+        assert (expert_drove["action"] == 1).all()
+        assert not policy_drove["intervention"].any()
+        assert (policy_drove["action"] == 0).all()
+        # the expert still labels the steps it did not drive
+        assert (policy_drove["intervener", "action"] == 1).all()
 
 
 @pytest.mark.parametrize("device", get_default_devices())
