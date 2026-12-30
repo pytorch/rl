@@ -2076,6 +2076,59 @@ class TestPPO(LossModuleTestBase):
         torch.testing.assert_close(norm.low, expected_low.reshape(1))
         torch.testing.assert_close(norm.high, expected_high.reshape(1))
 
+    @pytest.mark.parametrize("loss_class", (PPOLoss, ClipPPOLoss, KLPENPPOLoss))
+    @pytest.mark.parametrize("loss_mask_key", ["auto", ("my_masks", "valid")])
+    def test_ppo_normalize_advantage_excludes_masked_rows(
+        self, loss_class, loss_mask_key
+    ):
+        """A padded batch must give the same loss as its valid steps alone,
+        even if the padding holds non-finite values."""
+        torch.manual_seed(self.seed)
+        batch, n_valid = 16, 10
+        td = self._create_mock_data_ppo(batch=batch)
+        td["advantage"] = 1 + torch.randn(batch, 1)
+        td["value_target"] = torch.randn(batch, 1)
+        valid_steps = td[:n_valid].clone()
+        td["advantage"][n_valid:] = float("nan")
+        mask_key = ("collector", "mask") if loss_mask_key == "auto" else loss_mask_key
+        td[mask_key] = torch.arange(batch).unsqueeze(-1) < n_valid
+
+        actor, value = self._create_mock_actor(), self._create_mock_value()
+        objective = []
+        for data in (td, valid_steps):
+            # a new loss each time, as KLPENPPOLoss updates its beta in forward
+            loss_fn = loss_class(actor, value, normalize_advantage=True)
+            loss_fn.loss_mask_key = loss_mask_key
+            objective.append(loss_fn(data)["loss_objective"])
+        torch.testing.assert_close(*objective)
+
+
+def test_ppo_normalize_advantage_per_token_mask():
+    """With one advantage per decision and one mask entry per action token, a
+    decision counts in the statistics unless all its tokens are masked."""
+    torch.manual_seed(0)
+    batch, n_valid, n_tokens, vocab_size = 6, 4, 3, 5
+    actor = ProbabilisticActor(
+        TensorDictModule(nn.Identity(), in_keys=["scores"], out_keys=["logits"]),
+        in_keys=["logits"],
+        distribution_class=d.Categorical,
+        return_log_prob=True,
+    )
+    td = actor(
+        TensorDict(scores=torch.randn(batch, n_tokens, vocab_size), batch_size=[batch])
+    )
+    td["action_log_prob"] = torch.randn(batch, n_tokens)
+    td["advantage"] = torch.randn(batch, 1)
+    mask = torch.ones(batch, n_tokens, dtype=torch.bool)
+    mask[0, 1:] = False
+    mask[n_valid:] = False
+    td["collector", "mask"] = mask
+
+    loss_fn = ClipPPOLoss(actor, critic_network=None, normalize_advantage=True)
+    torch.testing.assert_close(
+        loss_fn(td)["loss_objective"], loss_fn(td[:n_valid])["loss_objective"]
+    )
+
 
 def test_ppo_ess_preserves_feature_shape_for_singleton_batch():
     class TokenActor(nn.Module):

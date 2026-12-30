@@ -1039,12 +1039,25 @@ class PPOLoss(LossModule):
     def _standardize_advantage(
         self, advantage: torch.Tensor, tensordict: TensorDictBase
     ) -> torch.Tensor:
-        mask = tensordict.get("shifted_valid", default=None)
+        # Use the same masks as _reduce_loss: a step that is left out of the loss
+        # must not change the statistics applied to the steps that are kept.
+        mask = None
+        batch_dims = advantage.ndim - 1
+        for mask_key in self._loss_mask_keys():
+            valid = tensordict.get(mask_key, default=None)
+            if valid is None:
+                continue
+            if valid.ndim > batch_dims:
+                # The extra dims are a trailing singleton or per-token axes. The
+                # advantage of a decision counts if any of its tokens does.
+                valid = valid.flatten(batch_dims).any(-1)
+            valid = self._expand_loss_mask(valid, advantage)
+            mask = valid if mask is None else mask & valid
         if mask is None:
             return _standardize(advantage, self.normalize_advantage_exclude_dims)
-        while mask.ndim < advantage.ndim:
-            mask = mask.unsqueeze(-1)
-        mask = mask.expand_as(advantage).to(advantage.dtype)
+        # Masked steps may hold non-finite values, and nan * 0 is nan.
+        advantage = advantage.masked_fill(~mask, 0)
+        mask = mask.to(advantage.dtype)
         exclude_dims = {
             dim if dim >= 0 else advantage.ndim + dim
             for dim in self.normalize_advantage_exclude_dims
@@ -1055,7 +1068,7 @@ class PPOLoss(LossModule):
         scale = (
             (
                 ((advantage - loc).pow(2) * mask).sum(dim=reduce_dims, keepdim=True)
-                / count
+                / (count - 1).clamp_min(1)
             )
             .sqrt()
             .clamp_min(1e-4)

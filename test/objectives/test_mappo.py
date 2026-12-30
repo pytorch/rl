@@ -517,6 +517,26 @@ class TestMAPPOLoss:
 
     # -- bug-fix regression tests ------------------------------------------
 
+    def test_default_normalization_excludes_masked_steps(self):
+        """Each agent's advantage is standardized over the valid steps only."""
+        torch.manual_seed(0)
+        actor = _make_actor()
+        loss_mod = MAPPOLoss(actor, _make_critic())
+        loss_mod.set_keys(value=("agents", "state_value"), action=("agents", "action"))
+        td = _make_data()
+        _attach_action_and_logprob(td, actor, loss_mod)
+        # with a ratio of 1 the loss would not depend on the std
+        td[loss_mod.tensor_keys.sample_log_prob] += torch.randn(*td.shape, 3)
+        td["advantage"] = torch.randn(*td.shape, 3, 1)
+        td["value_target"] = torch.randn(*td.shape, 3, 1)
+        valid = torch.ones(td.shape, dtype=torch.bool)
+        valid[1, 4:] = False
+        valid_steps = td[valid]
+        td["collector", "mask"] = valid
+        torch.testing.assert_close(
+            loss_mod(td)["loss_objective"], loss_mod(valid_steps)["loss_objective"]
+        )
+
     def test_value_norm_not_double_registered(self):
         """``value_norm`` must show up exactly once in ``state_dict()``.
 
