@@ -168,6 +168,7 @@ class MultiStep(nn.Module):
             mask_key=self.mask_key,
             n_steps=self.n_steps,
             gamma=self.gamma,
+            stop_at_padding=True,
         )
 
 
@@ -180,6 +181,7 @@ def _multi_step_func(
     mask_key,
     n_steps,
     gamma,
+    stop_at_padding=False,
 ):
     # in accordance with common understanding of what n_steps should be
     n_steps = n_steps - 1
@@ -210,13 +212,25 @@ def _multi_step_func(
         mask = None
 
     *batch, T = tensordict.batch_size
+    if mask is not None:
+        mask = mask.view(*batch, T)
+
+    reward_boundary = done
+    if stop_at_padding and mask is not None:
+        # End the return at the last valid step without changing environment flags.
+        padding_boundary = mask & torch.nn.functional.pad(
+            ~mask[..., 1:], (0, 1), value=False
+        )
+        reward_boundary = done | padding_boundary
 
     summed_rewards = []
     for reward_key in reward_keys:
         reward = tensordict.get(("next", reward_key))
 
         # sum rewards
-        summed_reward, time_to_obs = _get_reward(gamma, reward, done, n_steps)
+        summed_reward, time_to_obs = _get_reward(
+            gamma, reward, reward_boundary, n_steps
+        )
         summed_rewards.append(summed_reward)
 
     idx_to_gather = torch.arange(
@@ -243,7 +257,6 @@ def _multi_step_func(
     tensordict.set("gamma", gamma ** (time_to_obs + 1))
     nonterminal = time_to_obs != 0
     if mask is not None:
-        mask = mask.view(*batch, T)
         nonterminal[~mask] = False
     tensordict.set("nonterminal", nonterminal)
     if tensordict.ndim != ndim:
