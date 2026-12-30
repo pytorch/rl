@@ -556,7 +556,8 @@ def td1_return_estimate(
             )
     else:
         for k in range(T):
-            g = 0
+            # like the rolling case, bootstrap from the last next-state value
+            g = next_state_value[..., -1, :]
             _gamma = gamma[..., k, :]
             nd = not_terminated
             _gamma = _gamma.unsqueeze(-2) * nd

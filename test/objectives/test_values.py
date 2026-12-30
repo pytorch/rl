@@ -2747,6 +2747,36 @@ class TestValues:
         torch.testing.assert_close(v1, v2, rtol=1e-4, atol=1e-4)
 
     @pytest.mark.parametrize("device", get_default_devices())
+    def test_td1_non_rolling_gamma_bootstrap(self, device):
+        """TD(1) with ``rolling_gamma=False`` bootstraps from the last next-state value."""
+        torch.manual_seed(0)
+        N, T = 3, 5
+        done = torch.zeros(N, T, 1, device=device, dtype=torch.bool)
+        reward = torch.randn(N, T, 1, device=device)
+        state_value = torch.randn(N, T, 1, device=device)
+        next_state_value = torch.randn(N, T, 1, device=device)
+        gamma_tensor = 0.5 + torch.rand_like(next_state_value) / 2
+
+        advantage = td1_advantage_estimate(
+            gamma_tensor,
+            state_value,
+            next_state_value,
+            reward,
+            done=done,
+            rolling_gamma=False,
+        )
+        # r_t + g_t r_{t+1} + ... + g_t ** (T - 1 - t) r_{T-1} + g_t ** (T - t) V(s_T)
+        expected = torch.stack(
+            [
+                sum(gamma_tensor[:, t] ** k * reward[:, t + k] for k in range(T - t))
+                + gamma_tensor[:, t] ** (T - t) * next_state_value[:, -1]
+                for t in range(T)
+            ],
+            -2,
+        )
+        torch.testing.assert_close(advantage, expected - state_value)
+
+    @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("gamma", [0.99, "rand"])
     @pytest.mark.parametrize("N", [(3,), (3, 7)])
     @pytest.mark.parametrize("T", [3, 5, 200])
