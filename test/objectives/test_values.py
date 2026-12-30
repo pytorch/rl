@@ -2747,11 +2747,17 @@ class TestValues:
         torch.testing.assert_close(v1, v2, rtol=1e-4, atol=1e-4)
 
     @pytest.mark.parametrize("device", get_default_devices())
-    def test_td1_non_rolling_gamma_bootstrap(self, device):
-        """TD(1) with ``rolling_gamma=False`` bootstraps from the last next-state value."""
+    @pytest.mark.parametrize("end", ["none", "terminated_last", "truncated_mid"])
+    def test_td1_non_rolling_gamma_bootstrap(self, device, end):
+        """TD(1) with ``rolling_gamma=False`` bootstraps from the value of the state a trajectory stops in, unless that state is terminal."""
         torch.manual_seed(0)
         N, T = 3, 5
         done = torch.zeros(N, T, 1, device=device, dtype=torch.bool)
+        terminated = torch.zeros(N, T, 1, device=device, dtype=torch.bool)
+        if end == "terminated_last":
+            done[:, -1] = terminated[:, -1] = True
+        elif end == "truncated_mid":
+            done[:, 2] = True
         reward = torch.randn(N, T, 1, device=device)
         state_value = torch.randn(N, T, 1, device=device)
         next_state_value = torch.randn(N, T, 1, device=device)
@@ -2763,17 +2769,22 @@ class TestValues:
             next_state_value,
             reward,
             done=done,
+            terminated=terminated,
             rolling_gamma=False,
         )
-        # r_t + g_t r_{t+1} + ... + g_t ** (T - 1 - t) r_{T-1} + g_t ** (T - t) V(s_T)
-        expected = torch.stack(
-            [
-                sum(gamma_tensor[:, t] ** k * reward[:, t + k] for k in range(T - t))
-                + gamma_tensor[:, t] ** (T - t) * next_state_value[:, -1]
-                for t in range(T)
-            ],
-            -2,
-        )
+        # Row t discounts with its own gamma g_t up to the step ``last`` where its
+        # trajectory stops:
+        # r_t + g_t r_{t+1} + ... + g_t ** (last - t) r_last + g_t ** (last - t + 1) V(s_{last + 1}),
+        # without the value term when s_{last + 1} is terminal.
+        expected = []
+        for t in range(T):
+            last = 2 if end == "truncated_mid" and t <= 2 else T - 1
+            g = gamma_tensor[:, t]
+            ret = sum(g**k * reward[:, t + k] for k in range(last - t + 1))
+            if end != "terminated_last":
+                ret = ret + g ** (last - t + 1) * next_state_value[:, last]
+            expected.append(ret)
+        expected = torch.stack(expected, -2)
         torch.testing.assert_close(advantage, expected - state_value)
 
     @pytest.mark.parametrize("device", get_default_devices())
