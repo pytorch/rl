@@ -40,6 +40,7 @@ from torchrl.objectives import (
     DQNLoss,
     DreamerV3ValueLoss,
     IQLLoss,
+    PPOLagrangianLoss,
     REDQLoss,
     ReinforceLoss,
     SACLoss,
@@ -1172,6 +1173,119 @@ def test_ppo_speed(
     if backward:
 
         def loss_and_bw(td):
+            losses = loss(td)
+            sum(
+                [val for key, val in losses.items() if key.startswith("loss")]
+            ).backward()
+
+        benchmark.pedantic(
+            loss_and_bw,
+            args=(td,),
+            setup=loss.zero_grad,
+            iterations=1,
+            warmup_rounds=5,
+            rounds=50,
+        )
+    else:
+        benchmark(loss, td)
+
+
+@pytest.mark.parametrize("backward", [None, "backward"])
+@pytest.mark.parametrize("compile", [False, True, "reduce-overhead"])
+def test_ppo_lagrangian_speed(
+    benchmark,
+    backward,
+    compile,
+    n_obs=8,
+    n_act=4,
+    ncells=128,
+    batch=128,
+    T=10,
+):
+    """Times the PPO-Lagrangian loss, which adds a cost critic and a cost advantage to clipped PPO."""
+    if compile == "reduce-overhead" and backward is not None:
+        pytest.skip("reduce-overhead with backward causes segfaults in CI")
+    if compile:
+        torch._dynamo.reset_code_caches()
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    batch = [batch, T]
+    td = TensorDict(
+        {
+            "obs": torch.randn(*batch, n_obs),
+            "action": torch.randn(*batch, n_act),
+            "action_log_prob": torch.randn(*batch),
+            "done": torch.zeros(*batch, 1, dtype=torch.bool),
+            "next": {
+                "obs": torch.randn(*batch, n_obs),
+                "reward": torch.randn(*batch, 1),
+                "cost": torch.rand(*batch, 1),
+                "done": torch.zeros(*batch, 1, dtype=torch.bool),
+            },
+        },
+        batch,
+        names=[None, "time"],
+        device=device,
+    )
+    actor = ProbSeq(
+        Mod(
+            MLP(
+                in_features=n_obs,
+                num_cells=ncells,
+                depth=2,
+                out_features=2 * n_act,
+                device=device,
+            ),
+            in_keys=["obs"],
+            out_keys=["param"],
+        ),
+        Mod(NormalParamExtractor(), in_keys=["param"], out_keys=["loc", "scale"]),
+        ProbMod(
+            in_keys=["loc", "scale"],
+            out_keys=["action"],
+            distribution_class=TanhNormal,
+            distribution_kwargs={"safe_tanh": False},
+        ),
+    )
+    critic = Mod(
+        MLP(
+            in_features=n_obs, num_cells=ncells, depth=2, out_features=1, device=device
+        ),
+        in_keys=["obs"],
+        out_keys=["state_value"],
+    )
+    cost_critic = Mod(
+        MLP(
+            in_features=n_obs, num_cells=ncells, depth=2, out_features=1, device=device
+        ),
+        in_keys=["obs"],
+        out_keys=["cost_value"],
+    )
+    actor(td.clone())
+
+    loss = PPOLagrangianLoss(
+        actor, critic, cost_critic, cost_limit=25.0, lagrange_multiplier_init=0.5
+    )
+    reward_advantage = GAE(
+        value_network=critic, gamma=0.99, lmbda=0.95, shifted=True, device=device
+    )
+    cost_advantage = GAE(
+        value_network=cost_critic, gamma=0.99, lmbda=0.95, shifted=True, device=device
+    )
+    cost_advantage.set_keys(
+        reward="cost",
+        value="cost_value",
+        advantage="cost_advantage",
+        value_target="cost_value_target",
+    )
+    cost_advantage(reward_advantage(td))
+    loss(td)
+
+    loss = _maybe_compile(loss, compile, td)
+
+    if backward:
+
+        def loss_and_bw(td):
+            """Runs the loss and backpropagates the sum of its loss terms."""
             losses = loss(td)
             sum(
                 [val for key, val in losses.items() if key.startswith("loss")]

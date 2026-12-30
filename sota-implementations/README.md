@@ -11,6 +11,7 @@ We provide examples to train the following algorithms:
 - [IQL](iql/)
 - [Impala](impala/)
 - [PPO](../sota-implementations/ppo/)
+- [PPO-Lagrangian](ppo_lagrangian/)
 - [REDQ](redq/redq.py)
 - [RND (PPO + Random Network Distillation)](rnd/rnd_mujoco.py)
 - [SAC](sac/sac.py)

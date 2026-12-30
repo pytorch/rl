@@ -12,6 +12,7 @@ Loss modules for policy gradient algorithms.
     PPOLoss
     ClipPPOLoss
     KLPENPPOLoss
+    PPOLagrangianLoss
     A2CLoss
     ReinforceLoss
 

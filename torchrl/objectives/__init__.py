@@ -38,6 +38,7 @@ from torchrl.objectives.iql import DiscreteIQLLoss, IQLLoss
 from torchrl.objectives.multiagent import IPPOLoss, MAPPOLoss, QMixerLoss
 from torchrl.objectives.pilco import ExponentialQuadraticCost
 from torchrl.objectives.ppo import ClipPPOLoss, KLPENPPOLoss, PPOLoss
+from torchrl.objectives.ppo_lagrangian import PPOLagrangianLoss
 from torchrl.objectives.redq import REDQLoss
 from torchrl.objectives.reinforce import ReinforceLoss
 from torchrl.objectives.rnd import RNDLoss
@@ -96,6 +97,7 @@ __all__ = [
     "LossModule",
     "MAPPOLoss",
     "OnlineDTLoss",
+    "PPOLagrangianLoss",
     "PPOLoss",
     "QMixerLoss",
     "REDQLoss",

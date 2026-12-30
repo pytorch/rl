@@ -16,3 +16,7 @@ safety-gymnasium
 gymnasium
 mujoco
 imageio
+
+# PPO-Lagrangian example smoke test
+hydra-core
+tqdm
