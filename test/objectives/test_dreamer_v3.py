@@ -3494,6 +3494,23 @@ def test_dreamer_v3_optimizer_updates_and_resume(device):
     assert not torch.equal(parameter, expected)
 
 
+@pytest.mark.parametrize("device", get_default_devices())
+def test_dreamer_v3_optimizer_resume_keeps_float32_moments(device):
+    parameter = nn.Parameter(torch.ones(4, dtype=torch.bfloat16, device=device))
+    optimizer = DreamerV3Optimizer([parameter])
+    # 0.1 is not exact in bfloat16, nor are the moments built from it.
+    parameter.grad = torch.full_like(parameter, 0.1)
+    optimizer.step()
+
+    restored = DreamerV3Optimizer([parameter])
+    restored.load_state_dict(copy.deepcopy(optimizer.state_dict()))
+
+    for name, value in optimizer.state[parameter].items():
+        restored_value = restored.state[parameter][name]
+        assert restored_value.dtype == torch.float32
+        torch.testing.assert_close(restored_value, value, rtol=0, atol=0)
+
+
 @pytest.mark.skipif(
     not (_has_hydra and _has_omegaconf and _has_gym),
     reason="requires hydra, omegaconf, and gym",
