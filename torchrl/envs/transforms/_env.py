@@ -2062,11 +2062,12 @@ class BurnInTransform(Transform):
         # Update out TensorDict with the burnt-in data.
         for out_key in self.out_keys:
             if out_key not in td_out.keys(include_nested=True):
+                # The data holds no recurrent state: shape it after the
+                # burnt-in one.
+                burnt_in = td_burn_in.get("next").get(out_key)
                 td_out.set(
                     out_key,
-                    torch.zeros(
-                        B, T - self.burn_in, *tensordict.get(out_key).shape[2:]
-                    ),
+                    burnt_in.new_zeros(B, T - self.burn_in, *burnt_in.shape[2:]),
                 )
             td_out[..., 0][out_key].copy_(td_burn_in["next"][..., -1][out_key])
 
