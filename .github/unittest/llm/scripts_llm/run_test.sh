@@ -40,8 +40,14 @@ case "${1:-all}" in
         # NCCL ranks must use distinct physical devices. Ray's local actor
         # sees GPU 1 as cuda:0, while the trainer sees GPU 0 as cuda:0.
         export NCCL_DEBUG=WARN
+        # Unlike ray.init(), the CLI requires a pre-existing token. Share a
+        # private file with the driver and workers without logging the token.
+        RAY_AUTH_TOKEN_PATH=$(mktemp)
+        export RAY_AUTH_TOKEN_PATH
+        trap 'rm -f -- "$RAY_AUTH_TOKEN_PATH"' EXIT
+        python -c 'import secrets; print(secrets.token_hex(32), end="")' > "$RAY_AUTH_TOKEN_PATH"
         CUDA_VISIBLE_DEVICES=1 ray start --head --num-gpus=1 --include-dashboard=false --disable-usage-stats
-        trap 'ray stop' EXIT
+        trap 'ray stop || true; rm -f -- "$RAY_AUTH_TOKEN_PATH"' EXIT
         export RAY_ADDRESS=auto
         export CUDA_VISIBLE_DEVICES=0
         ;;
