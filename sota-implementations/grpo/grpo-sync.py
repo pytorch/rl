@@ -189,6 +189,8 @@ def train(
         clip_norm=cfg.optimizer.clip_grad_norm,
         logger=wandb_logger,
         log_interval=cfg.train.logging_frequency,
+        save_trainer_file=checkpoint_dir / "checkpoint.pt",
+        save_trainer_interval=cfg.logging.checkpoint_frequency,
         num_epochs=cfg.train.epochs,
         async_collection=False,
         log_rewards=True,
@@ -241,6 +243,11 @@ def main(cfg):
         # Add computed GPU configuration and merge with default runtime_env
         ray_init_config["num_gpus"] = device_config["ray_num_gpus"]
         ray_init_config = merge_ray_runtime_env(ray_init_config)
+        script_dir = str(Path(__file__).resolve().parent)
+        py_modules = list(ray_init_config["runtime_env"].get("py_modules") or [])
+        if script_dir not in py_modules:
+            py_modules.append(script_dir)
+        ray_init_config["runtime_env"]["py_modules"] = py_modules
         torchrl_logger.info(f"Ray init config: {ray_init_config=}")
         ray_managed_externally = os.environ.get("RAY_CLUSTER_MANAGED_EXTERNALLY")
         if ray_managed_externally:
