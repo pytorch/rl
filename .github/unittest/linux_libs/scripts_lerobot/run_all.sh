@@ -28,6 +28,7 @@ bash .github/unittest/helpers/assert_torch_tensordict_versions.sh stable
 python -c 'import torch, torchvision; assert torch.__version__ == "2.11.0+cpu", torch.__version__; assert torchvision.__version__ == "0.26.0+cpu", torchvision.__version__; assert torch.version.cuda is None, torch.version.cuda'
 python -m pip check
 python -m pytest test/libs/test_datasets.py -q -k "LeRobotDatasetAdapter or lerobot_adapter" --error-for-skips
+python -m pytest test/modules/test_actor.py -q -k "LeRobotPolicyWrapper" --error-for-skips
 
 # Run the tutorial in this compatible environment instead of the nightly tutorial job.
 export TORCHRL_TEST_LEROBOT_TUTORIAL=1
