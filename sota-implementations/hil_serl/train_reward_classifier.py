@@ -5,7 +5,6 @@
 """Trains the HIL-SERL success classifier on labelled Lift states.
 
 By default, train on simulator-labelled states from noisy scripted rollouts.
-See experiments.md for pixel inputs and refitting with reviewed examples.
 
 Usage::
 

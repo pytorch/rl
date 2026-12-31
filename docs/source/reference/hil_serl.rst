@@ -46,8 +46,7 @@ contain three translation commands, three rotation commands and one gripper comm
 
 The policy and default classifier observe simulator state. The original
 vision-based system used camera observations, human teleoperation and a
-discrete gripper critic. See the `HIL-SERL paper <https://arxiv.org/abs/2410.21845>`_
-and the `reward-review experiments <https://github.com/pytorch/rl/blob/main/sota-implementations/hil_serl/experiments.md>`_.
+discrete gripper critic. See the `HIL-SERL paper <https://arxiv.org/abs/2410.21845>`_.
 
 Using another task
 ------------------
