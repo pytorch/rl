@@ -2161,10 +2161,15 @@ class TestPPOValueClipSchedule:
             compiled(batch)
 
     @pytest.mark.parametrize(
-        "dtype,old_dtype,old_value",
-        [(torch.float32, torch.float64, 0.0), (torch.float16, torch.float32, 1000.0)],
+        "dtype,old_dtype,old_value,target",
+        [
+            (torch.float32, torch.float64, 0.0, 2.0),
+            (torch.float16, torch.float32, 1000.0, 2.0),
+            (torch.float16, torch.float32, 1000.0, 301.0),
+            (torch.float16, torch.float16, 1000.0, 301.0),
+        ],
     )
-    def test_compiled_mixed_dtype_schedule(self, dtype, old_dtype, old_value):
+    def test_compiled_mixed_dtype_schedule(self, dtype, old_dtype, old_value, target):
         actor, _ = TestPPO()._create_mock_actor_value()
         critic = TensorDictModule(nn.Identity(), ["state"], ["state_value"])
         loss = ClipPPOLoss(actor, critic, clip_value=0.25, loss_critic_type="l2")
@@ -2174,19 +2179,22 @@ class TestPPOValueClipSchedule:
             {
                 "state": state,
                 "state_value": torch.full((2, 1), old_value, dtype=old_dtype),
-                "value_target": torch.full_like(state, 2.0),
+                "value_target": torch.full_like(state, target),
             },
             [2],
         )
         clipped = 0.25 if old_value == 0 else old_value - 0.25
         for threshold, expected, grad in [
-            (0.0, 1.0, -2.0),
-            (0.25, (clipped - 2) ** 2, 0.0),
+            (0.0, (1 - target) ** 2, 2 * (1 - target)),
+            (0.25, (clipped - target) ** 2, 0.0),
         ]:
             loss.clip_value = threshold
             value, _, _ = compiled(batch.clone())
             torch.testing.assert_close(
-                value, torch.full_like(state, expected, dtype=old_dtype)
+                value,
+                torch.full_like(
+                    state, expected, dtype=torch.promote_types(old_dtype, torch.float32)
+                ),
             )
             (gradient,) = torch.autograd.grad(value.sum(), state)
             torch.testing.assert_close(gradient, torch.full_like(state, grad))

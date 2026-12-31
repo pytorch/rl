@@ -45,6 +45,7 @@ from torchrl.objectives.utils import (
     _cache_values,
     _clip_value_loss,
     _GAMMA_LMBDA_DEPREC_ERROR,
+    _match_value_dtype,
     _maybe_add_or_extend_key,
     _maybe_get_or_select,
     _sum_td_features,
@@ -115,6 +116,14 @@ def _broadcast_advantage_to_log_weight(
     return advantage.reshape(*batch, *(1,) * len(token_dims), 1).expand(
         *batch, *token_dims, 1
     )
+
+
+def _value_mse_target(target: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    # Both squared errors must fit before taking their maximum.
+    dtype = torch.promote_types(target.dtype, reference.dtype)
+    if dtype in (torch.float16, torch.bfloat16):
+        dtype = torch.float32
+    return target.to(dtype=dtype)
 
 
 class PPOLoss(LossModule):
@@ -236,6 +245,7 @@ class PPOLoss(LossModule):
             With a tensor schedule and old values present, compiled and
             captured calls promote each critic head to the common dtype of
             its clipped and unclipped losses, even while clipping is paused.
+            Squared value losses use at least float32 precision.
             CUDA graph replay and full-graph compilation require old values
             for a scheduled threshold, including at zero. Use ``None`` to
             disable clipping permanently.
@@ -1014,8 +1024,17 @@ class PPOLoss(LossModule):
             target_return, state_value, old_state_value
         )
 
+        loss_target = target_return
+        if self.loss_critic_type == "l2":
+            reference = old_state_value if old_state_value is not None else state_value
+            if is_tensor_collection(target_return):
+                loss_target = target_return.apply(_value_mse_target, reference)
+            else:
+                loss_target = _value_mse_target(target_return, reference)
+            if old_state_value is not None:
+                old_state_value = _match_value_dtype(old_state_value, loss_target)
         loss_value = distance_loss(
-            target_return,
+            loss_target,
             state_value,
             loss_function=self.loss_critic_type,
         )
@@ -1032,7 +1051,7 @@ class PPOLoss(LossModule):
                 old_state_value,
                 state_value,
                 clip_value,
-                target_return,
+                loss_target,
                 loss_value,
                 self.loss_critic_type,
             )
@@ -1403,6 +1422,7 @@ class ClipPPOLoss(PPOLoss):
             With a tensor schedule and old values present, compiled and
             captured calls promote each critic head to the common dtype of
             its clipped and unclipped losses, even while clipping is paused.
+            Squared value losses use at least float32 precision.
             CUDA graph replay and full-graph compilation require old values
             for a scheduled threshold, including at zero. Use ``None`` to
             disable clipping permanently.
@@ -1838,6 +1858,7 @@ class KLPENPPOLoss(PPOLoss):
             With a tensor schedule and old values present, compiled and
             captured calls promote each critic head to the common dtype of
             its clipped and unclipped losses, even while clipping is paused.
+            Squared value losses use at least float32 precision.
             CUDA graph replay and full-graph compilation require old values
             for a scheduled threshold, including at zero. Use ``None`` to
             disable clipping permanently.
