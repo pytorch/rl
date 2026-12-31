@@ -383,6 +383,78 @@ class TestACTLoss:
         loss_td = loss_fn(td)
         assert loss_td["loss_act"].isfinite()
 
+    @pytest.mark.parametrize("pad_key", ["action_is_pad", ("vla_action", "is_pad")])
+    @pytest.mark.parametrize("reduction", ["none", "mean", "sum"])
+    def test_pad_mask(self, reduction, pad_key):
+        """Padded steps are excluded and each chunk is averaged over its valid steps."""
+        actor = TensorDictModule(
+            _FixedACTActor(),
+            in_keys=["observation", "action_chunk"],
+            out_keys=["action_pred", "mu", "log_var"],
+        )
+        loss_fn = ACTLoss(actor, reduction=reduction)
+        assert pad_key not in loss_fn.in_keys
+        loss_fn.set_keys(pad_mask=pad_key)
+        assert pad_key in loss_fn.in_keys
+        td = TensorDict(
+            {
+                # mu = log_var = 0, so that the KL term is null
+                "observation": torch.tensor(
+                    [
+                        [0.0, 2.0, -1.0, 4.0, 0.0, 0.0, 0.0, 0.0],
+                        [2.0, 0.0, 3.0, -2.0, 0.0, 0.0, 0.0, 0.0],
+                    ]
+                ),
+                ACTION_CHUNK_KEY: torch.tensor(
+                    [[[1.0, 0.0], [1e6, 1e6]], [[0.0, 1.0], [0.0, 1.0]]]
+                ),
+                pad_key: torch.tensor([[False, True], [False, False]]),
+            },
+            batch_size=[2],
+        )
+
+        # chunk 0: |0-1|, |2-0| (second step padded)
+        # chunk 1: |2-0|, |0-1|, |3-0|, |-2-1|
+        expected = torch.tensor([1.5, 2.25])
+        if reduction == "mean":
+            expected = expected.mean()
+        elif reduction == "sum":
+            expected = expected.sum()
+        loss_td = loss_fn(td)
+        torch.testing.assert_close(loss_td["loss_reconstruction"], expected)
+        torch.testing.assert_close(loss_td["loss_act"], expected)
+
+        # resetting the key disables masking
+        loss_fn.set_keys(pad_mask=None)
+        assert pad_key not in loss_fn.in_keys
+        assert (loss_fn(td)["loss_reconstruction"] > 1e5).any()
+
+    def test_pad_mask_action_chunk_transform(self):
+        """The mask of ActionChunkTransform discards the repeated actions."""
+        actor = TensorDictModule(
+            lambda observation, action_chunk: (
+                torch.zeros_like(action_chunk),
+                torch.zeros_like(observation),
+                torch.zeros_like(observation),
+            ),
+            in_keys=["observation", "action_chunk"],
+            out_keys=["action_pred", "mu", "log_var"],
+        )
+        loss_fn = ACTLoss(actor, reduction="none")
+        loss_fn.set_keys(pad_mask="action_is_pad")
+        td = TensorDict(
+            {
+                "observation": torch.zeros(1, 3, 2),
+                "action": torch.tensor([[[1.0], [2.0], [6.0]]]),
+            },
+            batch_size=[1, 3],
+        )
+        td = ActionChunkTransform(3)(td)
+        # valid targets: [1, 2, 6], [2, 6], [6]
+        torch.testing.assert_close(
+            loss_fn(td)["loss_reconstruction"], torch.tensor([[3.0, 4.0, 6.0]])
+        )
+
     def test_reset_parameters_recursive(self):
         actor = _make_actor()
         loss_fn = ACTLoss(actor)
