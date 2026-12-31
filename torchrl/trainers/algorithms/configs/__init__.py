@@ -88,6 +88,7 @@ from torchrl.trainers.algorithms.configs.hooks import (
     BatchSubSamplerConfig,
     ClearCudaCacheConfig,
     CountFramesLogConfig,
+    DefaultOptimizationStepperConfig,
     DreamerV3OptimizationStepperConfig,
     DreamerV3UpdateRatioConfig,
     EarlyStoppingConfig,
@@ -490,6 +491,7 @@ __all__ = [
     "ClearCudaCacheConfig",
     "CountFramesLogConfig",
     "EarlyStoppingConfig",
+    "DefaultOptimizationStepperConfig",
     "DreamerV3OptimizationStepperConfig",
     "DreamerV3UpdateRatioConfig",
     "TdMpc2OptimizationStepperConfig",
@@ -836,6 +838,9 @@ def _register_configs():
     cs.store(group="hook", name="batch_subsampler", node=BatchSubSamplerConfig)
     cs.store(group="hook", name="clear_cuda_cache", node=ClearCudaCacheConfig)
     cs.store(group="hook", name="count_frames_log", node=CountFramesLogConfig)
+    cs.store(
+        group="hook", name="default_optimization", node=DefaultOptimizationStepperConfig
+    )
     cs.store(
         group="hook",
         name="dreamer_v3_optimization",
