@@ -181,12 +181,17 @@ class HERReplayBuffer(TensorDictReplayBuffer):
 
     # -- episode cache -------------------------------------------------------
 
+    @staticmethod
+    def _snapshot_revision(revision: int | torch.Tensor) -> int | torch.Tensor:
+        # Under torch.compile the storage increments a scalar tensor in place.
+        return revision.clone() if isinstance(revision, torch.Tensor) else revision
+
     def _get_episode_ends(self, storage: Storage) -> torch.Tensor:
         # A batched write can repeat the same cursor tensor with new boundaries.
         revision = storage._mutation_revision
         if revision != self._last_cache_key:
             self._episode_ends_cache = self._build_episode_cache(storage)
-            self._last_cache_key = revision
+            self._last_cache_key = self._snapshot_revision(revision)
         return self._episode_ends_cache
 
     def _build_episode_cache(self, storage: Storage) -> torch.Tensor:
@@ -394,7 +399,24 @@ class HERReplayBuffer(TensorDictReplayBuffer):
 
         return data, info
 
-    # -- empty / checkpoint --------------------------------------------------
+    # -- storage / checkpoint -----------------------------------------------
+
+    def set_storage(
+        self, storage: Storage, collate_fn: Callable | None = None
+    ) -> Storage:
+        """Replace storage, invalidate episode boundaries and return the old storage.
+
+        Args:
+            storage (Storage): the replacement storage.
+            collate_fn (callable, optional): function used to collate samples.
+                Defaults to the new storage's default collate function.
+        """
+        previous = super().set_storage(storage, collate_fn=collate_fn)
+        # Two different storages can have the same mutation revision.
+        self._episode_ends_cache = None
+        self._last_cache_key = -1
+        self._keys_validated = False
+        return previous
 
     def empty(self, empty_write_count: bool = True) -> None:
         super().empty(empty_write_count=empty_write_count)
@@ -421,7 +443,9 @@ class HERReplayBuffer(TensorDictReplayBuffer):
         super().load_state_dict(state_dict)
         if her_state is not None and her_state.get("cache_valid", False):
             self._episode_ends_cache = her_state["episode_ends_cache"]
-            self._last_cache_key = self._storage._mutation_revision
+            self._last_cache_key = self._snapshot_revision(
+                self._storage._mutation_revision
+            )
         else:
             self._episode_ends_cache = None
             self._last_cache_key = -1
