@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import abc
 import functools
+import math
 import warnings
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -65,6 +66,14 @@ except ImportError as err:
         raise ImportError(
             "vmap couldn't be found. Make sure you have torch>2.0 installed."
         ) from err
+
+
+def _standardization_scale(
+    x: Tensor, eps: float, dim: list[int] | None = None
+) -> Tensor:
+    # Match the masked and grouped estimators for a single valid observation.
+    count = x.numel() if dim is None else math.prod(x.shape[d] for d in dim)
+    return x.std(dim=dim, unbiased=count > 1, keepdim=dim is not None).clamp_min(eps)
 
 
 def _standardize_by_group(
@@ -1292,7 +1301,7 @@ class TD0Estimator(ValueEstimatorBase):
             groups = self._group_ids(tensordict)
             if groups is None:
                 reward = reward - reward.mean()
-                reward = reward / reward.std().clamp_min(1e-5)
+                reward = reward / _standardization_scale(reward, 1e-5)
             else:
                 reward = _standardize_by_group(reward, groups, eps=1e-5)
             tensordict.set(
@@ -1591,7 +1600,7 @@ class TD1Estimator(ValueEstimatorBase):
             groups = self._group_ids(tensordict)
             if groups is None:
                 reward = reward - reward.mean()
-                reward = reward / reward.std().clamp_min(1e-5)
+                reward = reward / _standardization_scale(reward, 1e-5)
             else:
                 reward = _standardize_by_group(reward, groups, eps=1e-5)
             tensordict.set(
@@ -1918,7 +1927,7 @@ class TDLambdaEstimator(ValueEstimatorBase):
             groups = self._group_ids(tensordict)
             if groups is None:
                 reward = reward - reward.mean()
-                reward = reward / reward.std().clamp_min(1e-4)
+                reward = reward / _standardization_scale(reward, 1e-4)
             else:
                 reward = _standardize_by_group(reward, groups)
             tensordict.set(
@@ -2722,7 +2731,7 @@ class GAE(ValueEstimatorBase):
             return _standardize_by_group(adv, groups, mask)
         if valid is None:
             loc = adv.mean()
-            scale = adv.std().clamp_min(1e-4)
+            scale = _standardization_scale(adv, 1e-4)
             return (adv - loc) / scale
         mask = self._expand_to_match(valid, adv)
         count = mask.sum().clamp_min(1)
@@ -2934,7 +2943,7 @@ class MultiAgentGAE(GAE):
         reduce_dims = [d for d in range(adv.ndim) if d != agent_dim]
         if valid is None:
             loc = adv.mean(dim=reduce_dims, keepdim=True)
-            scale = adv.std(dim=reduce_dims, keepdim=True).clamp_min(1e-4)
+            scale = _standardization_scale(adv, 1e-4, dim=reduce_dims)
             return (adv - loc) / scale
         mask = self._expand_to_match(valid, adv)
         count = mask.sum(dim=reduce_dims, keepdim=True).clamp_min(1)
@@ -3345,7 +3354,7 @@ class VTrace(ValueEstimatorBase):
             groups = self._group_ids(tensordict)
             if groups is None:
                 loc = adv.mean()
-                scale = adv.std().clamp_min(1e-5)
+                scale = _standardization_scale(adv, 1e-5)
                 adv = (adv - loc) / scale
             else:
                 adv = _standardize_by_group(adv, groups, eps=1e-5)
