@@ -109,6 +109,21 @@ class TestDelta:
         expected[3, 1] = -float("inf")
         torch.testing.assert_close(expanded.log_prob(expanded_mismatched), expected)
 
+    @pytest.mark.parametrize("method", ["sample", "rsample"])
+    @pytest.mark.parametrize("param_shape", [(), (2, 4)])
+    def test_delta_sample_shape(self, device, param_shape, method):
+        param = torch.randn(param_shape, device=device)
+        sample = getattr(Delta(param), method)
+
+        torch.testing.assert_close(sample(), param)
+        torch.testing.assert_close(sample(()), param)
+        torch.testing.assert_close(sample((3,)), torch.stack([param] * 3))
+
+    def test_delta_scalar_rsample_grad(self, device):
+        param = torch.tensor(2.0, device=device, requires_grad=True)
+        (3 * Delta(param).rsample()).backward()
+        torch.testing.assert_close(param.grad, torch.tensor(3.0, device=device))
+
     @pytest.mark.parametrize("div_up", [1, 2])
     @pytest.mark.parametrize("div_down", [1, 2])
     def test_tanhdelta_logprob(self, device, div_up, div_down):
