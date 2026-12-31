@@ -135,6 +135,10 @@ def _round_robin_affinity(env_index, *, cpus):
     return (cpus[env_index % len(cpus)],)
 
 
+def _failing_env_factory():
+    raise RuntimeError("environment construction failed")
+
+
 def _counting_env_with_affinity_report(env_index, reports):
     reports.put((env_index, os.sched_getaffinity(0)))
     return CountingEnv()
@@ -1197,6 +1201,7 @@ class TestAsyncEnvPool:
             if len(processes) == num_workers:
                 # The parent must see the reported error even after the worker exits.
                 process.join(timeout=30)
+                assert process.exitcode is not None
 
         monkeypatch.setattr(multiprocessing.Process, "start", start_worker)
         with pytest.raises(RuntimeError, match="failed to set its CPU affinity"):
@@ -1210,6 +1215,31 @@ class TestAsyncEnvPool:
 
         assert processes
         assert all(process.exitcode is not None for process in processes)
+
+    @pytest.mark.skipif(
+        not hasattr(os, "sched_setaffinity"), reason="CPU affinity requires Linux"
+    )
+    def test_factory_error_during_affinity_startup(self, monkeypatch):
+        cpu = min(os.sched_getaffinity(0))
+        process = multiprocessing.Process
+        gate = multiprocessing.Event()
+        # The first worker never reports affinity before the second factory fails.
+        slow_worker = process(target=gate.wait, args=(30,))
+
+        def make_process(*args, **kwargs):
+            if slow_worker.pid is None:
+                return slow_worker
+            return process(*args, **kwargs)
+
+        monkeypatch.setattr(multiprocessing, "Process", make_process)
+        with pytest.raises(RuntimeError, match="environment construction failed"):
+            AsyncEnvPool(
+                [CountingEnv, _failing_env_factory],
+                backend="multiprocessing",
+                exchange="queue",
+                worker_affinity=[(cpu,), (cpu,)],
+            )
+        assert slow_worker.exitcode is not None
 
     @pytest.mark.parametrize(
         ("backend", "worker_affinity", "match"),
