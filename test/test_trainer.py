@@ -2716,6 +2716,7 @@ class TestDefaultOptimizationStepper:
             (torch.float16, 512.0, False, 5.0, 5.0),
             (torch.float16, 512.0, True, 256.0, 1.0),
             (torch.float32, 2.0**60, True, 256.0, 1.0),
+            (torch.float32, 2.0**122, True, 256.0, 1.0),
         ],
     )
     def test_large_gradients(

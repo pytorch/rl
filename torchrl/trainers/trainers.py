@@ -377,7 +377,9 @@ class DefaultOptimizationStepper(OptimizationStepper):
     Eager trainer updates keep the default device and floating dtype for
     ``grad_norm``. Compiled, captured and standalone updates return the norm
     on the gradient device without converting it to a Python scalar. Norms of
-    half and bfloat16 gradients are reported in at least float32.
+    half and bfloat16 gradients are reported in at least float32. Clipping
+    uses the full reduction precision even when the reported norm exceeds
+    the metric dtype's range and displays as infinity.
 
     Use :meth:`make_forward_backward` to control the optimizer from a custom loop.
     See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
@@ -493,8 +495,7 @@ class DefaultOptimizationStepper(OptimizationStepper):
         wide = device in ("cpu", "cuda") and dtypes != {torch.float16}
         dtype = torch.float64 if wide or torch.float64 in dtypes else torch.float32
         norms = torch._foreach_norm(grads, dtype=dtype)
-        total = torch.linalg.vector_norm(torch.stack(norms))
-        return total if torch.float64 in dtypes else total.float()
+        return torch.linalg.vector_norm(torch.stack(norms))
 
     @staticmethod
     def _compute_and_clip_grad_norm(
@@ -509,6 +510,12 @@ class DefaultOptimizationStepper(OptimizationStepper):
                 nn.utils.clip_grads_with_norm_(params, clip_norm, total_norm)
             else:
                 nn.utils.clip_grad_value_(params, clip_norm)
+        # Only narrow the logging metric after clipping. A finite norm can
+        # exceed float32 even when every individual gradient is representable.
+        if total_norm.dtype == torch.float64 and not any(
+            g.dtype in (torch.float64, torch.complex128) for g in grads
+        ):
+            total_norm = total_norm.float()
         return total_norm.detach()
 
     def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
