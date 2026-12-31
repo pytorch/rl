@@ -849,7 +849,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         self, writer: Writer | Callable[[], Writer] | None
     ) -> Writer:
         if writer is None:
-            return RoundRobinWriter()
+            return RoundRobinWriter(compilable=bool(self._init_compilable))
         elif isinstance(writer, Writer):
             return writer
         elif callable(writer):
