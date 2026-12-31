@@ -1245,26 +1245,27 @@ class StepCounter(Transform):
                     2, dtype=torch.bool, device=output_spec.device, shape=shape
                 )
             if self.update_done:
-                for done_key in self.done_keys:
-                    done_key = unravel_key(done_key)
+                for target_done_key in self.done_keys:
+                    target_done_key = unravel_key(target_done_key)
                     # find a matching done key (there might be more than one)
                     for done_key in self.done_keys:
+                        done_key = unravel_key(done_key)
                         # check root
-                        if type(done_key) is not type(done_key):
+                        if type(target_done_key) is not type(done_key):
                             continue
-                        if isinstance(done_key, tuple):
-                            if done_key[:-1] == done_key[:-1]:
+                        if isinstance(target_done_key, tuple):
+                            if target_done_key[:-1] == done_key[:-1]:
                                 shape = full_done_spec[done_key].shape
                                 break
-                        if isinstance(done_key, str):
+                        if isinstance(target_done_key, str):
                             shape = full_done_spec[done_key].shape
                             break
 
                     else:
                         raise KeyError(
-                            f"Could not find root of stop_key {done_key} in done keys {self.done_keys}."
+                            f"Could not find root of stop_key {target_done_key} in done keys {self.done_keys}."
                         )
-                    full_done_spec[done_key] = Categorical(
+                    full_done_spec[target_done_key] = Categorical(
                         2, dtype=torch.bool, device=output_spec.device, shape=shape
                     )
         return super().transform_output_spec(output_spec)
