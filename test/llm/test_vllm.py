@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 
 import pytest
 import torch
@@ -18,6 +19,9 @@ _has_ray = importlib.util.find_spec("ray") is not None
 # Skip entire module if vLLM is not available
 pytestmark = pytest.mark.skipif(not _has_vllm, reason="vllm not available")
 
+if _has_vllm:
+    from vllm import SamplingParams
+
 MODEL_NAME = "Qwen/Qwen2.5-0.5B"
 
 
@@ -26,8 +30,6 @@ def sampling_params():
     """Real SamplingParams for testing."""
     if not _has_vllm:
         pytest.skip("vllm not available")
-
-    from vllm import SamplingParams
 
     return SamplingParams(
         temperature=0.0, max_tokens=10
@@ -113,19 +115,10 @@ class TestAsyncVLLMIntegration:
     @pytest.mark.skipif(not _has_ray, reason="ray not available")
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     @pytest.mark.slow
-    def test_weight_updates_with_transformer(self, sampling_params):
-        """Test weight updates using vLLMUpdater with a real transformer model."""
-        # Create a transformer policy with the same model
-        policy = TransformersWrapper(
-            model=MODEL_NAME,
-            device=torch.device("cuda"),
-            generate_kwargs={
-                "max_new_tokens": 256,
-                "do_sample": False,  # Use greedy decoding for consistency
-            },
-        )
-
-        # Create AsyncVLLM service
+    def test_weight_updates_with_transformer(self):
+        """A transformer update changes the next-token distribution on AsyncVLLM."""
+        policy = TransformersWrapper(model=MODEL_NAME)
+        params = SamplingParams(temperature=0.0, max_tokens=1, logprobs=1)
         service = AsyncVLLM.from_pretrained(
             MODEL_NAME,
             num_replicas=1,
@@ -134,67 +127,21 @@ class TestAsyncVLLMIntegration:
             dtype="float16",
         )
 
+        def next_token_logprob():
+            output = service.generate("Hello, world!", params).outputs[0]
+            return output.logprobs[0][output.token_ids[0]].logprob
+
         try:
-            # Get initial output before weight update
-            initial_result = service.generate("Hello, world!", sampling_params)
-            # Handle potential list return for single input
-            if isinstance(initial_result, list):
-                initial_output = initial_result[0]
-            else:
-                initial_output = initial_result
-            initial_text = initial_output.outputs[0].text  # type: ignore
-
-            # Create weight updater
-            updater = vLLMUpdater(vllm_tp_size=1)
-
-            # Get model metadata
-            model_metadata = updater.get_model_metadata(policy)
-
-            # Create a proper collector mock that provides access to the AsyncVLLM service
-            class MockCollector:
-                def __init__(self, policy_ref, vllm_service):
-                    self.policy = policy_ref
-                    # The vLLMUpdater expects the collector to have a _collector attribute
-                    # for Ray-based collectors, or a policy.model for local collectors
-                    # Use object.__setattr__ to bypass nn.Module type checks
-                    object.__setattr__(self.policy, "model", vllm_service.actors[0])
-
-                def increment_version(self):
-                    pass
-
-            mock_collector = MockCollector(policy, service)
-            updater.register_collector(mock_collector)
-
-            # Initialize the updater - this will now have access to the collector
-            updater.init(model_metadata)
-
-            # Modify some weights slightly in the transformer
+            # Qwen's bias-free output projection gives equal logits for every
+            # token once its weights are zero, independent of which token wins.
+            uniform = pytest.approx(-math.log(policy.model.config.vocab_size))
+            assert next_token_logprob() != uniform
+            updater = vLLMUpdater(v2=True, vllm_engine=service)
+            updater.init(updater.get_model_metadata(policy))
             with torch.no_grad():
-                for name, param in policy.model.named_parameters():
-                    if "embed_tokens" in name and param.requires_grad:
-                        # Add small noise to embedding weights
-                        param.data += torch.randn_like(param.data) * 0.001
-                        break
-
-            # Update weights in vLLM
-            policy_weights = updater._maybe_map_weights(policy)
-            updater._sync_weights_with_worker(server_weights=policy_weights)
-
-            # Get output after weight update
-            updated_result = service.generate("Hello, world!", sampling_params)
-            # Handle potential list return for single input
-            if isinstance(updated_result, list):
-                updated_output = updated_result[0]
-            else:
-                updated_output = updated_result
-            updated_text = updated_output.outputs[0].text  # type: ignore
-
-            # Verify the weight update process completed without errors
-            assert isinstance(updated_text, str)
-            assert len(updated_text) > 0
-            # Verify initial generation also worked
-            assert len(initial_text) > 0
-
+                policy.model.get_output_embeddings().weight.zero_()
+            updater.push_weights_from_transformers(policy)
+            assert next_token_logprob() == uniform
         finally:
             service.shutdown()
 
