@@ -573,7 +573,8 @@ def test_compilable_replay_extend(explicit_writer):
     def extend(data):
         return rb.extend(data + 1)
 
-    report = torch._dynamo.explain(extend)(torch.arange(3))
+    with torch._dynamo.config.patch(nested_graph_breaks=False):
+        report = torch._dynamo.explain(extend)(torch.arange(3))
     reasons = "\n".join(br.reason for br in report.break_reasons)
     assert "UntypedStorage" not in reasons
     if explicit_writer:
@@ -582,7 +583,11 @@ def test_compilable_replay_extend(explicit_writer):
         assert "SemLock" not in reasons
 
     torch.testing.assert_close(rb[:], torch.arange(4))
-    torch.testing.assert_close(rb.extend(torch.tensor([4, 5])), torch.tensor([4, 0]))
+    compiled_extend = torch.compile(extend, backend="eager")
+    torch.testing.assert_close(
+        compiled_extend(torch.tensor([3, 4])), torch.tensor([4, 0])
+    )
+    assert rb.write_count == 6
     torch.testing.assert_close(rb[:], torch.tensor([5, 1, 2, 3, 4]))
 
 
