@@ -556,6 +556,38 @@ class TestComposableBuffers:
             assert isinstance(rb.__dict__[key], type(rb2.__dict__[key]))
 
 
+@pytest.mark.skipif(
+    not torch._dynamo.is_dynamo_supported(), reason="torch.compile is unavailable"
+)
+@pytest.mark.parametrize("explicit_writer", [False, True])
+def test_compilable_replay_extend(explicit_writer):
+    writer = RoundRobinWriter() if explicit_writer else None
+    rb = ReplayBuffer(
+        storage=LazyTensorStorage(5, compilable=True),
+        writer=writer,
+        compilable=True,
+        batch_size=3,
+    )
+    rb.extend(torch.tensor([0]))
+
+    def extend(data):
+        # Start a graph before the writer reads its cursor so Dynamo reports
+        # a graph break if the default writer acquires a multiprocessing lock.
+        return rb.extend(data + 1)
+
+    report = torch._dynamo.explain(extend)(torch.arange(3))
+    reasons = "\n".join(br.reason for br in report.break_reasons)
+    assert "UntypedStorage" not in reasons
+    if explicit_writer:
+        assert rb.writer is writer
+    else:
+        assert "SemLock" not in reasons
+
+    torch.testing.assert_close(rb[:], torch.arange(4))
+    torch.testing.assert_close(rb.extend(torch.tensor([4, 5])), torch.tensor([4, 0]))
+    torch.testing.assert_close(rb[:], torch.tensor([5, 1, 2, 3, 4]))
+
+
 def test_pickable_fresh_interpreter_after_first_collate():
     # Regression test: implement_for used to resolve _stack_anything lazily,
     # so in a fresh interpreter a ReplayBuffer captured the pre-dispatch
