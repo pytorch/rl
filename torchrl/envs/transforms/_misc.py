@@ -111,16 +111,16 @@ class TimeMaxPool(Transform):
         >>> torch.manual_seed(0)
         >>> env.set_seed(0)
         >>> rollout = env.rollout(10)
-        >>> print(rollout["observation"])  # values should be increasing up until the 10th step
-        tensor([[ 0.0000,  0.0000,  0.0000],
-                [ 0.0000,  0.0000,  0.0000],
-                [ 0.0000,  0.0000,  0.0000],
-                [ 0.0000,  0.0000,  0.0000],
-                [ 0.0000,  0.0216,  0.0000],
-                [ 0.0000,  0.1149,  0.0000],
-                [ 0.0000,  0.1990,  0.0000],
-                [ 0.0000,  0.2749,  0.0000],
-                [ 0.0000,  0.3281,  0.0000],
+        >>> print(rollout["observation"])  # values are non-decreasing over the first T steps
+        tensor([[-0.9670, -0.2546, -0.9669],
+                [-0.9670, -0.1981, -0.9669],
+                [-0.9670, -0.1416, -0.9669],
+                [-0.9670, -0.0670, -0.9669],
+                [-0.9670,  0.0216, -0.9669],
+                [-0.9670,  0.1149, -0.9669],
+                [-0.9670,  0.1990, -0.9669],
+                [-0.9615,  0.2749, -0.9669],
+                [-0.9446,  0.3281, -0.9669],
                 [-0.9290,  0.3702, -0.8978]])
 
     .. note:: :class:`~TimeMaxPool` currently only supports ``done`` signal at the root.
@@ -190,16 +190,6 @@ class TimeMaxPool(Transform):
     ) -> TensorDictBase:
 
         _reset = _get_reset(self.reset_key, tensordict)
-        for in_key in self.in_keys:
-            buffer_name = self._buffer_name(in_key)
-            buffer = getattr(self, buffer_name)
-            if isinstance(buffer, torch.nn.parameter.UninitializedBuffer):
-                continue
-            if not _reset.all():
-                _reset_exp = _reset.expand(buffer.shape[0], *_reset.shape)
-                buffer[_reset_exp] = 0.0
-            else:
-                buffer.fill_(0.0)
         with _set_missing_tolerance(self, True):
             for in_key in self.in_keys:
                 val_reset = tensordict_reset.get(in_key, None)
@@ -222,7 +212,8 @@ class TimeMaxPool(Transform):
         size = list(data.shape)
         size.insert(0, self.buffer_size)
         buffer.materialize(size)
-        buffer = buffer.to(dtype=data.dtype, device=data.device).zero_()
+        # fill the window with the first observation so that no padding is pooled
+        buffer = buffer.to(dtype=data.dtype, device=data.device).copy_(data)
         setattr(self, buffer_name, buffer)
         return buffer
 
@@ -235,11 +226,9 @@ class TimeMaxPool(Transform):
             if isinstance(buffer, torch.nn.parameter.UninitializedBuffer):
                 buffer = self._make_missing_buffer(next_tensordict, in_key, buffer_name)
             if _reset is not None:
-                # we must use only the reset data
-                buffer[:, _reset] = torch.roll(buffer[:, _reset], shifts=1, dims=0)
-                # add new obs
+                # the whole window of the reset entries holds the first observation
                 data = next_tensordict.get(in_key)
-                buffer[0, _reset] = data[_reset]
+                buffer[:, _reset] = data[_reset]
                 # apply max pooling
                 pooled_tensor, _ = buffer[:, _reset].max(dim=0)
                 pooled_tensor = torch.zeros_like(data).masked_scatter_(

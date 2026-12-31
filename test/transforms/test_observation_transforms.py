@@ -3030,6 +3030,32 @@ class TestTimeMaxPool(TransformBase):
         # assert tdc is passed_back_td
         assert (buffer != 0).any()
 
+    def test_reset_window_has_no_padding(self):
+        env = TransformedEnv(
+            CountingEnv(max_steps=100, start_val=-10, batch_size=[2]),
+            TimeMaxPool(in_keys=["observation"], out_keys=["pooled"], T=3),
+        )
+
+        # CountingEnv adds the action to its count; -1 makes the observations
+        # decrease, so the pooled max must come from earlier steps
+        def decrement(td):
+            return td.set(
+                "action", torch.full_like(td["observation"], -1, dtype=torch.int8)
+            )
+
+        rollout = env.rollout(3, decrement)
+        assert rollout["observation"][0].tolist() == [[-10], [-11], [-12]]
+        assert rollout["pooled"][0].tolist() == [[-10], [-10], [-10]]
+
+        # reset the first env only: the second one keeps its window
+        td = step_mdp(rollout[:, -1])
+        td.set("_reset", torch.tensor([[True], [False]]))
+        td = env.reset(td)
+        assert td["observation"].tolist() == [[-10], [-13]]
+        assert td["pooled"].tolist() == [[-10], [-11]]
+        td = env.step(decrement(td))["next"]
+        assert td["pooled"].tolist() == [[-10], [-12]]
+
     def test_transform_inverse(self):
         raise pytest.skip("No inverse for TimeMaxPool")
 
