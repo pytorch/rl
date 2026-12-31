@@ -922,6 +922,7 @@ class TdMpc2PlannerConfig(ConfigBase):
     is_init_key: Any = "is_init"
     prev_mean_key: Any = "_tdmpc2_prev_mean"
     action_dim: int | None = None
+    batch_chunk_size: int | None = None
     _partial_: bool = False
     _target_: str = "torchrl.trainers.algorithms.configs.modules._make_tdmpc2_planner"
 
@@ -951,6 +952,7 @@ def _make_tdmpc2_planner(
     is_init_key: Any = "is_init",
     prev_mean_key: Any = "_tdmpc2_prev_mean",
     action_dim: int | None = None,
+    batch_chunk_size: int | None = None,
 ) -> TdMpc2Planner:
     """Build a TD-MPC2 planner from shared live learner components."""
     components = {
@@ -992,6 +994,7 @@ def _make_tdmpc2_planner(
         is_init_key=_normalize_hydra_key(is_init_key),
         prev_mean_key=_normalize_hydra_key(prev_mean_key),
         action_dim=action_dim,
+        batch_chunk_size=batch_chunk_size,
     )
 
 
