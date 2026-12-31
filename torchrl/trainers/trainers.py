@@ -1446,9 +1446,8 @@ class Trainer:
             and optimizer.state
         ):
             warnings.warn(
-                "The checkpoint has no optimizer state. Loading it will keep the "
-                "existing optimizer state, including momentum and step counts. "
-                "Use a fresh optimizer to start a new run from these weights.",
+                "The trainer will keep the existing optimizer state because "
+                "the checkpoint has none.",
                 UserWarning,
                 stacklevel=2,
             )
