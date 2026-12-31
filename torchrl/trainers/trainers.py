@@ -373,9 +373,9 @@ class DefaultOptimizationStepper(OptimizationStepper):
     work during capture. During replay, keep training modes and clipping
     settings fixed and update parameters, buffers and gradients in place.
 
-    Eager trainers report ``grad_norm`` using the default device and dtype.
-    Compiled, captured and standalone updates keep it on the gradient device.
-    Clipping uses the full norm even if the reported value overflows.
+    ``grad_norm`` is the total gradient norm before clipping. The stepper
+    converts the norm for logging only after clipping. This prevents
+    overflow during conversion from changing the gradients.
 
     See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
 
@@ -502,8 +502,8 @@ class DefaultOptimizationStepper(OptimizationStepper):
                 nn.utils.clip_grads_with_norm_(params, clip_norm, total_norm)
             else:
                 nn.utils.clip_grad_value_(params, clip_norm)
-        # Only narrow the logging metric after clipping. A finite norm can
-        # exceed float32 even when every individual gradient is representable.
+        # Casting a large norm to float32 before clipping could turn it into
+        # infinity and scale every gradient to zero.
         if total_norm.dtype == torch.float64 and not any(
             g.dtype in (torch.float64, torch.complex128) for g in grads
         ):
@@ -529,7 +529,7 @@ class DefaultOptimizationStepper(OptimizationStepper):
             trainer=trainer,
         )
         if not self.cudagraph and self.compile_kwargs is None:
-            # Preserve the original eager Trainer metric for logging callbacks.
+            # Existing logging callbacks expect PyTorch's default device and dtype.
             metrics["grad_norm"] = metrics["grad_norm"].to(
                 device=torch.get_default_device(), dtype=torch.get_default_dtype()
             )

@@ -97,9 +97,11 @@ coefficient buffers in place and keep parameter and gradient storage stable.
 Loading the trainer checkpoint invalidates capture. For a standalone loop,
 rebuild the stepper if a restore replaces captured tensors.
 
-Eager trainer updates use the default device and floating dtype for
-``grad_norm``. Compiled, captured and standalone updates keep the metric on
-the gradient device. Use ``metrics["grad_norm"].cpu()`` for CPU logging.
+``metrics["grad_norm"]`` gives the total gradient norm before clipping.
+The trainer uses PyTorch's default device and floating-point dtype for this
+metric unless you enable ``compile`` or ``cudagraph``. With either option or
+with ``make_forward_backward``, the metric stays on the same device as the
+gradients. Use ``metrics["grad_norm"].cpu()`` if your logger needs a CPU tensor.
 
 For a custom loop, build the forward and backward operation once. Each call
 clears gradients and returns detached metrics. The caller controls the
