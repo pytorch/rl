@@ -1438,10 +1438,23 @@ class Trainer:
         model_state_dict = state_dict["loss_module"]
         collector_state_dict = state_dict["collector"]
 
-        self.loss_module.load_state_dict(model_state_dict)
-        self.collector.load_state_dict(collector_state_dict)
         optimizer = self._checkpoint_optimizer()
         optimizer_state_dict = state_dict.get("optimizer")
+        if (
+            not optimizer_state_dict
+            and isinstance(optimizer, optim.Optimizer)
+            and optimizer.state
+        ):
+            warnings.warn(
+                "The checkpoint has no optimizer state. Loading it will keep the "
+                "existing optimizer state, including momentum and step counts. "
+                "Use a fresh optimizer to start a new run from these weights.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        self.loss_module.load_state_dict(model_state_dict)
+        self.collector.load_state_dict(collector_state_dict)
         if optimizer is not None and optimizer_state_dict:
             optimizer.load_state_dict(optimizer_state_dict)
         for key, item in self._modules.items():

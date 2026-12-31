@@ -1804,6 +1804,24 @@ class TestTrainerCheckpointComponents:
 
         torch.testing.assert_close(optimizer.state_dict(), expected_state)
 
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_resume_warns_when_reusing_optimizer_state(self, empty):
+        model = nn.Linear(2, 1)
+        optimizer = torch.optim.Adam(model.parameters())
+        trainer = mocking_trainer(
+            optimizer=optimizer, optimization_stepper=DefaultOptimizationStepper()
+        )
+        state = mocking_trainer(optimizer=None).state_dict()
+        if empty:
+            state["optimizer"] = {}
+
+        model(torch.ones(2)).sum().backward()
+        optimizer.step()
+        expected = deepcopy(optimizer.state_dict())
+        with pytest.warns(UserWarning, match="keep the existing optimizer state"):
+            trainer.load_state_dict(state)
+        torch.testing.assert_close(optimizer.state_dict(), expected)
+
     def test_optimizer_hook_roundtrips_optimizer_state(self):
         model = nn.Linear(2, 1)
         optimizer = torch.optim.Adam(model.parameters(), lr=0.25)
