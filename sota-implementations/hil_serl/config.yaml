@@ -3,6 +3,10 @@ defaults:
   - method: hil_serl
 
 env:
+  factory: null
+  observation_key: observation
+  success_key: success
+  action_key: action
   task: Lift
   robot: Panda
   control_freq: 20
@@ -13,6 +17,8 @@ env:
   seed: 0
 
 demos:
+  format: robomimic
+  trust_success: false
   path: null
   num_demos: 20
   cut: simulator
@@ -20,8 +26,12 @@ demos:
 reward:
   source: classifier
   classifier_path: classifier.pt
+  confirmation_steps: 1
+  verify_lift: false
+  terminal_only: false
 
 intervention:
+  factory: null
   enabled: true
   stall_steps: 10
   stall_speed: 0.002
@@ -111,6 +121,7 @@ protocol:
   prior_human_seconds: 0.0
 
 reward_model:
+  validation_path: null
   refit_every: 0
   steps: 200
   lr: 3.0e-4
@@ -121,3 +132,8 @@ checkpoint:
   path: null
   interval: 10_000
   resume: false
+
+export:
+  enabled: false
+  format: torch_export
+  path: policy.pt2

@@ -6,12 +6,17 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import json
 import os
+from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import torch
+from hydra.utils import instantiate
+from omegaconf import DictConfig
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import InteractionType, TensorDictModule, TensorDictSequential
 from tensordict.nn.distributions import NormalParamExtractor
@@ -27,12 +32,15 @@ from torchrl.data import (
     TensorDictRoundRobinWriter,
     Unbounded,
 )
+from torchrl.envs import EnvBase
 from torchrl.envs.libs.gym import default_info_dict_reader, GymWrapper
 from torchrl.envs.transforms import (
+    CatTensors,
     Compose,
     DoubleToFloat,
     InitTracker,
     ModuleTransform,
+    RenameTransform,
     RewardSum,
     StepCounter,
     SuccessReward,
@@ -42,6 +50,7 @@ from torchrl.envs.transforms import (
 )
 from torchrl.envs.utils import ExplorationType, set_exploration_type
 from torchrl.modules import (
+    export_onnx_policy,
     InterventionModule,
     MLP,
     ProbabilisticActor,
@@ -49,7 +58,7 @@ from torchrl.modules import (
     ValueOperator,
 )
 from torchrl.objectives import SACLoss, SoftUpdate
-from torchrl.trainers.reward_feedback import BOUNDARY_KEY, LabelProvenance
+from torchrl.trainers.reward_feedback import BOUNDARY_KEY, CHECKED_KEY, LabelProvenance
 
 _has_robosuite = importlib.util.find_spec("robosuite") is not None
 _has_h5py = importlib.util.find_spec("h5py") is not None
@@ -340,20 +349,161 @@ def _add_classifier_specs(spec):
     return spec
 
 
+class _ConfirmSuccess(Transform):
+    """Require consecutive classifier decisions, optionally with Lift motion evidence."""
+
+    def __init__(self, steps: int, verify_lift: bool, horizon: int | None = None):
+        super().__init__(in_keys=["success_pred"], out_keys=["success_pred"])
+        self.steps = steps
+        self.verify_lift = verify_lift
+        self.horizon = horizon
+        for name in ("streak", "start_height", "lowest"):
+            self.register_buffer(name, None, persistent=False)
+
+    def _reset(self, tensordict, tensordict_reset):
+        self.streak = self.start_height = self.lowest = None
+        return tensordict_reset.set(
+            "success_pred", torch.zeros_like(tensordict_reset["success"])
+        )
+
+    def _eligible(self, td, *, online):
+        p = td["success_prob"]
+        mask = td["success_pred"] & (p >= 0) & (p <= 1)
+        if not self.verify_lift:
+            return mask
+        # Use the first post-action state for both collection and recorded episodes.
+        x = td["observation"]
+        if x.size(-1) != 19:
+            raise ValueError("Lift verification requires the 19-component Lift state.")
+        z, ee = x[..., 2:3], x[..., 12:13]
+        near = x[..., 7:10].norm(dim=-1, keepdim=True) <= 0.05
+        height = torch.where(near, ee, torch.inf)
+        if online:
+            if self.start_height is None:
+                self.start_height = z.clone()
+                self.lowest = height
+            self.lowest = torch.minimum(self.lowest, height)
+            start, low = self.start_height, self.lowest
+        else:
+            start, low = z[:1], height.cummin(0).values
+        return (
+            mask
+            & near
+            & (z - start >= 0.022)
+            & (ee - low >= 0.015)
+            & x.isfinite().all(-1, keepdim=True)
+        )
+
+    def _step(self, tensordict, next_tensordict):
+        valid = self._eligible(next_tensordict, online=True)
+        if self.streak is None:
+            self.streak = torch.zeros_like(valid, dtype=torch.long)
+        self.streak = torch.where(valid, self.streak + 1, 0)
+        confirmed = self.streak >= self.steps
+        if self.horizon is not None:
+            # StepCounter counts completed steps in the incoming state.
+            confirmed = confirmed & (tensordict["step_count"] == self.horizon - 1)
+        return next_tensordict.set("success_pred", confirmed)
+
+    def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
+        """Score one time-ordered episode without affecting online state."""
+        valid = self._eligible(tensordict, online=False)
+        out = torch.zeros_like(valid)
+        if len(valid) >= self.steps:
+            out[self.steps - 1 :] = valid.unfold(0, self.steps, 1).all(-1)
+        if self.horizon is not None:
+            out &= (
+                torch.arange(len(valid), device=valid.device) == self.horizon - 1
+            ).unsqueeze(-1)
+        return tensordict.set("success_pred", out)
+
+
+def _confirmation(cfg: DictConfig, *, custom: bool = False) -> _ConfirmSuccess | None:
+    steps = cfg.reward.get("confirmation_steps", 1)
+    lift = cfg.reward.get("verify_lift", False)
+    if type(steps) is not int or not 1 <= steps <= cfg.env.max_steps:
+        raise ValueError(
+            "reward.confirmation_steps must be an integer in [1, env.max_steps]."
+        )
+    horizon = cfg.env.max_steps if cfg.reward.get("terminal_only", False) else None
+    if steps == 1 and not lift and horizon is None:
+        return None
+    if cfg.reward.source != "classifier":
+        raise ValueError("Reward confirmation requires reward.source=classifier.")
+    if lift and (
+        custom or cfg.env.get("factory") is not None or cfg.env.task != "Lift"
+    ):
+        raise ValueError("reward.verify_lift is specific to robosuite Lift.")
+    if cfg.reward_model.refit_every or (
+        cfg.feedback.query_rule != "none" and cfg.feedback.write_back
+    ):
+        raise ValueError(
+            "Frame-wise replay updates cannot reconstruct confirmed episodes. Freeze the classifier and disable feedback write-back."
+        )
+    return _ConfirmSuccess(steps, lift, horizon)
+
+
+def _predict_episode(episode, classifier, confirmation):
+    prob, pred = classifier(episode[classifier.in_key])
+    if confirmation is not None:
+        td = (
+            episode.select("observation")
+            .set("success_pred", pred)
+            .set("success_prob", prob)
+        )
+        pred = confirmation(td)["success_pred"]
+    return prob, pred
+
+
 def make_env(
-    cfg,
+    cfg: DictConfig,
     classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
-    device="cpu",
+    device: str | torch.device = "cpu",
     terminate_on_success: bool = True,
     *,
     seed: int | None = None,
-):
-    """Lift with a success reward from the classifier when given, and from the simulator otherwise.
+    env_factory: Callable[[], EnvBase] | None = None,
+) -> TransformedEnv:
+    """Build a fresh environment for collection or evaluation.
 
-    A success ends the episode unless terminate_on_success is False. The
-    simulator's success flag is always kept in the data.
+    A zero-argument factory overrides the Hydra factory. Custom environments
+    supply a vector observation, a boolean success flag and bounded continuous
+    actions. Native terminations still apply during full-horizon evaluation.
+
+    Args:
+        cfg (DictConfig): recipe settings, including the optional Hydra factory.
+        classifier (SuccessClassifier or PixelSuccessClassifier, optional): reward
+            model. Defaults to None, using the environment success signal.
+        device (str or torch.device, optional): robosuite wrapper device. Defaults
+            to "cpu". A custom factory owns the placement of its environment.
+        terminate_on_success (bool, optional): add a success termination to
+            the base environment. Defaults to True.
+
+    Keyword Args:
+        seed (int, optional): environment seed. Defaults to the configured seed.
+        env_factory (Callable[[], EnvBase], optional): construct a new environment
+            per call. Defaults to None, using the configuration or robosuite.
     """
-    transforms = [DoubleToFloat(), InitTracker()]
+    custom = env_factory is not None or cfg.env.get("factory") is not None
+    transforms = []
+    if custom:
+        if cfg.env.camera is not None:
+            raise ValueError("The built-in camera renderer requires robosuite.")
+        observation, success, action = (
+            key if isinstance(key, str) else tuple(key)
+            for key in (
+                cfg.env.observation_key,
+                cfg.env.success_key,
+                cfg.env.action_key,
+            )
+        )
+        if observation != "observation":
+            transforms.append(CatTensors([observation], out_key="observation"))
+        if success != "success":
+            transforms.append(RenameTransform([success], ["success"]))
+        if action != "action":
+            transforms.append(RenameTransform([], [], [action], ["action"]))
+    transforms.extend([DoubleToFloat(), InitTracker()])
     if cfg.env.camera is not None:
         transforms.append(RenderCamera(cfg.env.camera, cfg.env.image_size))
     if classifier is not None and classifier.in_key == "pixels":
@@ -373,6 +523,9 @@ def make_env(
                 observation_spec_transform=_add_classifier_specs,
             )
         )
+        confirmation = _confirmation(cfg, custom=custom)
+        if confirmation is not None:
+            transforms.append(confirmation)
     transforms += [
         SuccessReward(success_key=success_key),
         EpisodeSuccess(),
@@ -380,9 +533,36 @@ def make_env(
     if terminate_on_success:
         transforms.append(TerminateTransform(lambda next_td: next_td.get(success_key)))
     transforms += [StepCounter(max_steps=cfg.env.max_steps), RewardSum()]
-    return TransformedEnv(
-        make_base_env(cfg, device=device, seed=seed), Compose(*transforms)
-    )
+    if not custom:
+        return TransformedEnv(
+            make_base_env(cfg, device=device, seed=seed), Compose(*transforms)
+        )
+    base = env_factory() if env_factory is not None else instantiate(cfg.env.factory)
+    if not isinstance(base, EnvBase):
+        raise TypeError("env.factory must construct a TorchRL EnvBase.")
+    try:
+        base.set_seed(cfg.env.seed if seed is None else seed, static_seed=True)
+        env = TransformedEnv(base, Compose(*transforms))
+        spec = env.observation_spec
+        if (
+            env.batch_size
+            or spec["observation"].ndim != 1
+            or spec["observation"].dtype != torch.float32
+            or spec["success"].shape != (1,)
+            or spec["success"].dtype != torch.bool
+            or env.action_key != "action"
+            or not isinstance(env.action_spec, Bounded)
+            or env.action_spec.ndim != 1
+            or env.action_spec.dtype != torch.float32
+        ):
+            raise ValueError(
+                "Expected an unbatched env with a vector observation, boolean "
+                "success of shape (1,) and a bounded continuous action vector."
+            )
+        return env
+    except Exception:
+        base.close()
+        raise
 
 
 class ScriptedLiftController(nn.Module):
@@ -515,6 +695,21 @@ class StallIntervener(nn.Module):
 
 def make_intervener(cfg) -> TensorDictModule:
     icfg = cfg.intervention
+    if not icfg.enabled:
+        return TensorDictModule(
+            lambda action: (
+                action,
+                action.new_zeros((*action.shape[:-1], 1), dtype=torch.bool),
+            ),
+            in_keys=["action"],
+            out_keys=[("intervener", "action"), ("intervener", "active")],
+        )
+    if icfg.get("factory") is not None:
+        return instantiate(icfg.factory)
+    if cfg.env.get("factory") is not None:
+        raise ValueError(
+            "Set intervention.enabled=false or provide intervention.factory."
+        )
     return TensorDictModule(
         StallIntervener(
             ScriptedLiftController(),
@@ -645,6 +840,55 @@ def make_policy(actor, cfg) -> TensorDictSequential:
     return TensorDictSequential(actor, InterventionModule(make_intervener(cfg)))
 
 
+@torch.no_grad()
+def _export_actor(
+    actor: ProbabilisticActor,
+    env: EnvBase,
+    device: torch.device | str,
+    path: Path,
+    format: Literal["torch_export", "onnx"],
+) -> None:
+    """Save deterministic, single-step inference and its input and output contract."""
+    path = Path(path)
+    suffix = {"torch_export": ".pt2", "onnx": ".onnx"}.get(format)
+    if suffix is None or path.suffix != suffix:
+        raise ValueError("Use torch_export with a .pt2 path or onnx with a .onnx path.")
+    obs = env.observation_spec["observation"]
+    action = env.action_spec_unbatched
+    example = TensorDict(
+        observation=torch.zeros(obs.shape, dtype=obs.dtype, device=device),
+        batch_size=[],
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    graph = TensorDictSequential(actor, selected_out_keys=["action"])
+    training = actor.training
+    try:
+        graph.eval()
+        with set_exploration_type(ExplorationType.DETERMINISTIC):
+            if format == "onnx":
+                export_onnx_policy(graph, path, example)
+            else:
+                program = torch.export.export(
+                    graph,
+                    args=(),
+                    kwargs={"observation": example["observation"]},
+                    strict=False,
+                )
+                torch.export.save(program, path)
+    finally:
+        actor.train(training)
+    specs = {
+        "observation": {"shape": list(obs.shape), "dtype": str(obs.dtype)},
+        "action": {
+            "shape": list(action.shape),
+            "dtype": str(action.dtype),
+            "low": action.space.low.tolist(),
+            "high": action.space.high.tolist(),
+        },
+    }
+    path.with_suffix(path.suffix + ".json").write_text(json.dumps(specs, indent=2))
+
+
 def make_replay_buffer(cfg, device="cpu") -> ReplayBufferEnsemble:
     """A demo buffer and an online buffer, sampled in fixed shares.
 
@@ -685,6 +929,7 @@ def _prepare_demo(
     trajectory_id: int,
     classifier: SuccessClassifier | PixelSuccessClassifier | None,
     cut: Literal["simulator", "classifier"],
+    confirmation: _ConfirmSuccess | None = None,
 ) -> TensorDictBase:
     """Cut one demonstration and mark its final transition before adding it to replay."""
     success = episode["next", "success"]
@@ -693,7 +938,15 @@ def _prepare_demo(
             raise ValueError("demos.cut=classifier needs reward.source=classifier.")
         prob, pred = success.float(), success
     else:
-        prob, pred = classifier(episode["next", classifier.in_key])
+        if (
+            confirmation is not None
+            and confirmation.horizon is not None
+            and len(episode) < confirmation.horizon
+        ):
+            raise ValueError(
+                "Terminal-only scoring needs a full-horizon demo or verified labels."
+            )
+        prob, pred = _predict_episode(episode["next"], classifier, confirmation)
     if cut not in ("simulator", "classifier"):
         raise ValueError(f"Unknown demo cut {cut!r}.")
     stops = (pred if cut == "classifier" else success).reshape(-1).nonzero()
@@ -756,6 +1009,31 @@ def _demo_names(data) -> list[str]:
     return sorted(data.keys(), key=lambda name: int(name.split("_")[-1]))
 
 
+def _demo_success(demo) -> torch.Tensor:
+    """Read the same binary Lift labels for replay and classifier training."""
+    rewards = torch.as_tensor(demo["rewards"][()])
+    if rewards.ndim == 2 and rewards.shape[1] == 1:
+        rewards = rewards.squeeze(-1)
+    if rewards.ndim != 1 or not rewards.numel():
+        raise ValueError(f"{demo.name}/rewards must contain one value per step.")
+    if not ((rewards == 0) | (rewards == 1)).all():
+        raise ValueError(f"{demo.name}/rewards must contain only binary labels 0 or 1.")
+    return rewards.bool()
+
+
+def _demo_observations(group, steps: int) -> torch.Tensor:
+    """Validate each Lift state component before concatenating it in policy order."""
+    parts = []
+    for key, width in zip(DEMO_OBS_KEYS, (10, 3, 4, 2)):
+        values = torch.as_tensor(group[key][()]).float()
+        if values.shape != (steps, width) or not values.isfinite().all():
+            raise ValueError(
+                f"{group.name}/{key} must contain finite values of shape ({steps}, {width})."
+            )
+        parts.append(values)
+    return torch.cat(parts, dim=-1)
+
+
 def load_demos(
     path: str,
     num_demos: int,
@@ -765,8 +1043,11 @@ def load_demos(
     camera: str | None = None,
     image_size: int = 84,
     render_env=None,
+    confirmation: _ConfirmSuccess | None = None,
 ):
     """Loads robomimic Lift demos, each cut at its first success.
+
+    Optional confirmation filters the predictions before selecting the cut.
 
     ``cut`` picks who decides the first success, the simulator or the
     classifier. A successful prediction terminates a transition. A demo that
@@ -788,19 +1069,16 @@ def load_demos(
         data = f["data"]
         for k, name in enumerate(_demo_names(data)[:num_demos]):
             demo = data[name]
-            obs = torch.cat(
-                [torch.as_tensor(demo["obs"][key][()]) for key in DEMO_OBS_KEYS], -1
-            ).float()
-            next_obs = torch.cat(
-                [torch.as_tensor(demo["next_obs"][key][()]) for key in DEMO_OBS_KEYS],
-                -1,
-            ).float()
+            success = _demo_success(demo).unsqueeze(-1)
+            steps = len(success)
+            obs = _demo_observations(demo["obs"], steps)
+            next_obs = _demo_observations(demo["next_obs"], steps)
             action = torch.as_tensor(demo["actions"][()]).float()
-            if action.shape[-1] != 7:
+            if action.shape != (steps, 7) or not (action.abs() <= 1).all():
                 raise ValueError(
-                    f"{name} needs seven Lift action components, got {action.shape[-1]}."
+                    f"{demo.name}/actions must have shape ({steps}, 7) "
+                    "and finite values in [-1, 1]."
                 )
-            success = torch.as_tensor(demo["rewards"][()]).bool().unsqueeze(-1)
             episode = TensorDict(
                 {
                     "observation": obs,
@@ -812,7 +1090,9 @@ def load_demos(
             )
             if scene_camera is not None:
                 episode["next", "pixels"] = render_demo(render_env, demo, scene_camera)
-            episodes.append(_prepare_demo(episode, -(k + 1), classifier, cut))
+            episodes.append(
+                _prepare_demo(episode, -(k + 1), classifier, cut, confirmation)
+            )
     return torch.cat(episodes)
 
 
@@ -848,16 +1128,115 @@ def collect_scripted_demos(
                 ("next", "pixels"),
                 strict=False,
             )
-            episodes.append(_prepare_demo(episode, -(k + 1), classifier, cfg.demos.cut))
+            episodes.append(
+                _prepare_demo(
+                    episode, -(k + 1), classifier, cfg.demos.cut, _confirmation(cfg)
+                )
+            )
     finally:
         env.close()
     return torch.cat(episodes)
 
 
 def make_demos(
-    cfg, classifier: SuccessClassifier | PixelSuccessClassifier | None = None
-):
-    """Loads robomimic demos if a path is set, and records scripted demos otherwise."""
+    cfg: DictConfig,
+    classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
+    *,
+    episodes: Sequence[TensorDictBase] | TensorDictBase | None = None,
+    env: EnvBase | None = None,
+) -> TensorDictBase:
+    """Prepare demonstrations, optionally preserving supplied success labels across refits.
+
+    Args:
+        cfg (DictConfig): recipe settings including the number and source of demos.
+        classifier (SuccessClassifier or PixelSuccessClassifier, optional): model
+            for untrusted demonstrations. Defaults to None, using supplied success.
+
+    Keyword Args:
+        episodes (TensorDictBase or sequence of TensorDictBase, optional): one
+            time sequence, an episode-by-time batch or ordered sequences. Takes
+            the first configured number, including duplicates. Defaults to None,
+            using the configured source.
+        env (EnvBase, optional): validate TensorDict shapes, dtypes and action
+            limits against this environment. Defaults to None, skipping spec checks.
+    """
+    trusted = cfg.demos.get("trust_success", False)
+    if _confirmation(cfg) is not None and not trusted and cfg.demos.cut == "simulator":
+        raise ValueError(
+            "Confirmation needs complete episodes. Use demos.cut=classifier or explicitly trust verified simulator labels."
+        )
+    if trusted and cfg.demos.cut != "simulator":
+        raise ValueError("demos.trust_success requires demos.cut=simulator.")
+    data = _load_demos(cfg, None if trusted else classifier, episodes, env)
+    if trusted:
+        data[CHECKED_KEY].fill_(True)
+    return data
+
+
+def _load_demos(cfg, classifier, episodes, env):
+    """Read canonical TensorDict episodes or use the original Lift demo sources."""
+    if episodes is None and cfg.demos.get("format", "robomimic") == "tensordict":
+        if not cfg.demos.path:
+            raise ValueError(
+                "demos.format=tensordict needs a saved TensorDict directory."
+            )
+        episodes = TensorDict.load_memmap(cfg.demos.path)
+    if episodes is not None:
+        if isinstance(episodes, TensorDictBase) and episodes.ndim == 1:
+            episodes = (episodes,)
+        if not len(episodes) or cfg.demos.num_demos < 1:
+            raise ValueError("Provide at least one demonstration.")
+        prepared = []
+        for k, source in enumerate(episodes[: cfg.demos.num_demos]):
+            if source.ndim != 1 or not len(source):
+                raise ValueError("Each demonstration must have a non-empty time axis.")
+            keys = [
+                "observation",
+                "action",
+                ("next", "observation"),
+                ("next", "success"),
+            ]
+            if cfg.env.camera is not None or (
+                classifier is not None and classifier.in_key == "pixels"
+            ):
+                keys.append(("next", "pixels"))
+            done = source.get(("next", "done"), None)
+            if done is not None and done[:-1].any():
+                raise ValueError(
+                    "Split demonstrations at episode boundaries before loading."
+                )
+            episode = source.select(*keys).clone()
+            success = episode["next", "success"]
+            if success.shape != (len(source), 1) or success.dtype != torch.bool:
+                raise ValueError("Expected boolean next/success of shape [time, 1].")
+            for key in keys[:3]:
+                value = episode[key]
+                if value.ndim != 2 or not value.isfinite().all():
+                    raise ValueError(f"Invalid {key} in demo {k}.")
+                if env is not None:
+                    spec = (
+                        env.action_spec
+                        if key == "action"
+                        else env.observation_spec["observation"]
+                    )
+                    if value.shape[1:] != spec.shape or value.dtype != spec.dtype:
+                        raise ValueError(
+                            f"Demo {k} {key} does not match the environment spec."
+                        )
+            if env is not None and not env.action_spec.is_in(episode["action"]):
+                raise ValueError(f"Demo {k} actions outside the environment bounds.")
+            prepared.append(
+                _prepare_demo(
+                    episode, -(k + 1), classifier, cfg.demos.cut, _confirmation(cfg)
+                )
+            )
+        return torch.cat(prepared)
+    if cfg.demos.get("format", "robomimic") != "robomimic":
+        raise ValueError("Expected demos.format=robomimic or tensordict.")
+    if cfg.env.get("factory") is not None:
+        raise ValueError(
+            "Custom environments require demos.format=tensordict and demos.path."
+        )
     if cfg.demos.path is None:
         return collect_scripted_demos(cfg, cfg.demos.num_demos, classifier=classifier)
     check_obs_alignment(cfg, cfg.demos.path)
@@ -871,6 +1250,7 @@ def make_demos(
             camera=cfg.env.camera,
             image_size=cfg.env.image_size,
             render_env=_suite_env(render_env) if render_env is not None else None,
+            confirmation=_confirmation(cfg),
         )
     finally:
         if render_env is not None:
@@ -884,12 +1264,24 @@ def evaluate(
     episodes: int,
     max_steps: int,
     classifier: SuccessClassifier | PixelSuccessClassifier | None = None,
+    *,
+    confirmation: _ConfirmSuccess | None = None,
 ) -> TensorDictBase:
     """Runs deterministic episodes and averages their true success, predicted success and length.
 
-    The env must not end episodes at a success, so a classifier that fires a
-    few frames after the simulator still counts. The length is the steps up to
-    the first true success.
+    When supplied, confirmation applies the same consecutive-frame and task
+    checks used for collection to each complete evaluation rollout.
+    Run through the horizon so a late classifier claim still counts towards
+    ``predicted_success``. The length counts steps to the first true success or
+    the horizon. All rates use all episodes as their denominator.
+
+    ``success_at_first_claim`` requires simulator success on the first claimed
+    frame. ``premature_termination`` means the classifier would have stopped
+    the episode before any true success. Both are zero without a claim. With
+    simulator rewards, truth supplies the claims. ``sustained_success`` requires
+    ten consecutive true frames (0.5 seconds at 20 Hz) anywhere in the episode.
+    ``terminal_success`` checks only the final frame. A correct first claim followed
+    by a negative final frame counts as a lost lift.
     """
     results = []
     for _ in range(episodes):
@@ -902,16 +1294,35 @@ def evaluate(
             predicted = success
         else:
             with torch.no_grad():
-                _, predicted = classifier(rollout["next", classifier.in_key])
+                _, predicted = _predict_episode(
+                    rollout["next"], classifier, confirmation
+                )
+        predicted = predicted.reshape(-1)
+        claimed = predicted.any()
+        first_claim = predicted.float().argmax()
         length = torch.where(
             success.any(), success.float().argmax() + 1, success.numel()
+        )
+        sustained = (
+            success.unfold(0, 10, 1).all(-1).any()
+            if success.numel() >= 10
+            else success.new_zeros(())
         )
         results.append(
             TensorDict(
                 {
                     "success": success.any().float(),
                     "length": length.float(),
-                    "predicted_success": predicted.any().float(),
+                    "predicted_success": claimed.float(),
+                    "success_at_first_claim": (claimed & success[first_claim]).float(),
+                    "premature_termination": (
+                        claimed & (success.cumsum(0)[first_claim] == 0)
+                    ).float(),
+                    "sustained_success": sustained.float(),
+                    "terminal_success": success[-1].float(),
+                    "lost_after_claim": (
+                        claimed & success[first_claim] & ~success[-1]
+                    ).float(),
                 },
                 [],
             )
@@ -927,24 +1338,24 @@ def check_obs_alignment(
         raise ImportError("Checking demo alignment needs h5py.")
     import h5py
 
-    env = make_base_env(cfg)
-    suite = _suite_env(env)
     worst = 0.0
-    with h5py.File(path, "r") as f:
+    with closing(make_base_env(cfg)) as env, h5py.File(path, "r") as f:
+        suite = _suite_env(env)
         data = f["data"]
         for name in _demo_names(data)[:num_demos]:
             demo = data[name]
+            demo_obs = _demo_observations(demo["obs"], len(_demo_success(demo)))[0]
             suite.reset_from_xml_string(suite.edit_model_xml(demo.attrs["model_file"]))
             suite.sim.reset()
             suite.sim.set_state_from_flattened(demo["states"][0])
             suite.sim.forward()
             obs = suite._get_observations(force_update=True)
             env_obs = torch.cat([torch.as_tensor(obs[key]) for key in OBS_KEYS])
-            demo_obs = torch.cat(
-                [torch.as_tensor(demo["obs"][key][0]) for key in DEMO_OBS_KEYS]
-            )
+            if not env_obs.isfinite().all():
+                raise RuntimeError(
+                    f"{name} produced a non-finite simulator observation."
+                )
             worst = max(worst, float((env_obs - demo_obs).abs().max()))
-    env.close()
     if worst > atol:
         raise RuntimeError(
             f"Demo and environment observations differ by {worst}; check the "

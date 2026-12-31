@@ -75,12 +75,14 @@ def register_reward_review(
             trainer.register_op("post_steps", stop_once_found)
     reward_model = None
     if refits:
+        path = cfg.reward_model.get("validation_path")
         reward_model = RewardModelHook(
             classifier,
             replay,
             provenance,
             feedback=feedback,
             labelled=labelled,
+            validation=TensorDict.load_memmap(path) if path else None,
             refit_every=cfg.reward_model.refit_every,
             steps=cfg.reward_model.steps,
             lr=cfg.reward_model.lr,

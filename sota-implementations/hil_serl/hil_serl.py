@@ -20,6 +20,8 @@ from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 from torchrl.trainers.reward_feedback import LabelProvenance
 from utils import (
+    _confirmation,
+    _export_actor,
     evaluate,
     make_collector,
     make_demos,
@@ -66,7 +68,10 @@ def main(cfg: DictConfig):
     torch.manual_seed(cfg.env.seed)
     np.random.seed(cfg.env.seed)
 
+    confirmation = _confirmation(cfg)
     refits = cfg.reward_model.refit_every > 0
+    if cfg.reward_model.get("validation_path") and not refits:
+        raise ValueError("reward_model.validation_path requires periodic refits.")
     reward_identity = cfg.reward.source
     classifier = None
     if cfg.reward.source == "classifier":
@@ -83,6 +88,15 @@ def main(cfg: DictConfig):
             classifier.to(device)
     elif cfg.reward.source != "oracle":
         raise ValueError(f"Unknown reward source {cfg.reward.source!r}.")
+    if confirmation is not None or cfg.demos.get("trust_success", False):
+        reward_identity = [
+            reward_identity,
+            cfg.reward.confirmation_steps,
+            cfg.reward.verify_lift,
+            cfg.demos.trust_success,
+        ]
+        if cfg.reward.get("terminal_only", False):
+            reward_identity.append(cfg.env.max_steps)
     if cfg.checkpoint.resume:
         saved_identity = Checkpoint.read_component(
             resolve_checkpoint_path(checkpoint_path), "reward_identity", default=None
@@ -95,7 +109,7 @@ def main(cfg: DictConfig):
         elif saved_identity != reward_identity:
             raise ValueError(
                 "The reward source or classifier file differs from the checkpoint. "
-                "Resume with the original reward source and classifier file."
+                "Restore the original classifier, confirmation settings and demo trust policy."
             )
     asks = cfg.feedback.query_rule != "none"
     if (asks or refits) and classifier is None:
@@ -121,7 +135,7 @@ def main(cfg: DictConfig):
     )
 
     provenance = LabelProvenance()
-    demos = make_demos(cfg, classifier=classifier)
+    demos = make_demos(cfg, classifier=classifier, env=eval_env)
     replay = make_replay_buffer(cfg, device=replay_device)
     stored_demos = demos if cfg.replay.store_oracle else without_oracle(demos)
     replay[0].extend(stored_demos.to(replay_device))
@@ -184,6 +198,7 @@ def main(cfg: DictConfig):
             cfg.logger.eval_episodes,
             cfg.env.max_steps,
             classifier=classifier,
+            confirmation=confirmation,
         )
         out = {f"eval/{key}": float(value) for key, value in result.items()}
         out["eval/hacking_gap"] = out["eval/predicted_success"] - out["eval/success"]
@@ -198,6 +213,7 @@ def main(cfg: DictConfig):
             cfg.logger.final_eval_episodes,
             cfg.env.max_steps,
             classifier=classifier,
+            confirmation=confirmation,
         )
         torchrl_logger.info(f"final evaluation {dict(result.items())}")
         if logger is not None:
@@ -205,8 +221,6 @@ def main(cfg: DictConfig):
                 logger.log_scalar(
                     f"final/{key}", float(value), step=trainer.collected_frames
                 )
-
-    trainer.register_op("shutdown", final_evaluation)
 
     try:
         if cfg.checkpoint.resume:
@@ -219,6 +233,16 @@ def main(cfg: DictConfig):
             # Register after loading so older checkpoints can acquire an identity.
             checkpoint.register("reward_identity", reward_identity)
         trainer.train()
+        # Shutdown hooks also run after an exception or keyboard interrupt.
+        final_evaluation()
+        if cfg.get("export") and cfg.export.enabled:
+            _export_actor(
+                actor,
+                eval_env,
+                device,
+                pathlib.Path(cfg.export.path),
+                cfg.export.format,
+            )
     finally:
         eval_env.close()
 
