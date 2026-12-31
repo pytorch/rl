@@ -977,16 +977,22 @@ class TestLosses:
             loss_fn_with_kl(data_missing_ref_for_kl)
 
     def test_cispo_clips_importance_weight(self):
+        current_lp = torch.log(torch.tensor(0.5))
         data = _policy_loss_data(
-            current_log_prob=[torch.log(torch.tensor(0.5))],
+            current_log_prob=[current_lp],
             sample_log_prob=[0.0],
             advantage=[1.0],
         )
+        data["current_log_prob"].requires_grad_(True)
         loss = CISPOLoss(_FixedLogProbPolicy(), clip_epsilon=0.2, entropy_bonus=False)(
             data
         )
 
-        torch.testing.assert_close(loss.loss_objective, torch.tensor(-0.8))
+        torch.testing.assert_close(loss.loss_objective, -0.8 * current_lp)
+        (grad,) = torch.autograd.grad(
+            loss.loss_objective.sum(), data["current_log_prob"]
+        )
+        torch.testing.assert_close(grad, torch.tensor([[-0.8]]))
 
     @pytest.mark.parametrize(
         "seq_log_ratio,eps",
