@@ -512,6 +512,37 @@ class TestQValue:
         else:
             assert action_mask.gather(-1, td.get("action").unsqueeze(-1)).all()
 
+    @pytest.mark.parametrize(
+        "action_space, var_nums, expected_action",
+        [
+            ("categorical", None, [1, 3]),
+            ("one-hot", None, [[0, 1, 0, 0], [0, 0, 0, 1]]),
+            ("mult-one-hot", [2, 2], [[0, 1, 1, 0], [1, 0, 0, 1]]),
+        ],
+    )
+    @pytest.mark.parametrize("mask_key", ["action_mask", ("nested", "action_mask")])
+    def test_distributional_qvalue_actor_mask(
+        self, action_space, var_nums, expected_action, mask_key
+    ):
+        # Each action has a single likely atom, hence a known (negative) value:
+        # [-1, -2, -3, -4] in the first row and [-2, -4, -1, -3] in the second.
+        support = torch.tensor([-4.0, -3.0, -2.0, -1.0])
+        atoms = torch.tensor([[3, 2, 1, 0], [2, 0, 3, 1]])
+        logits = 50 * nn.functional.one_hot(atoms, 4).transpose(-1, -2).float()
+        # the best action of each row is not allowed
+        mask = torch.tensor([[False, True, True, True], [False, False, False, True]])
+        if action_space == "mult-one-hot":
+            mask = torch.tensor([[False, True, True, True], [True, True, False, True]])
+        actor = DistributionalQValueActor(
+            nn.Identity(),
+            support=support,
+            action_space=action_space,
+            var_nums=var_nums,
+            action_mask_key=mask_key,
+        )
+        td = TensorDict({"observation": logits, mask_key: mask}, [2])
+        assert actor(td)["action"].tolist() == expected_action
+
     def test_qvalue_actor_strict_shape_auto(self):
         """Test that strict_shape='auto' reshapes action to match spec (issue #3059)."""
         action_spec = Categorical(4, shape=torch.Size((1, 1)), dtype=torch.int64)
