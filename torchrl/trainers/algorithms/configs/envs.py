@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal
 
 from omegaconf import MISSING
@@ -60,6 +61,13 @@ class TransformedEnvConfig(EnvConfig):
     _target_: str = "torchrl.envs.TransformedEnv"
 
 
+def _make_env_on_device(
+    factory: Callable[..., EnvBase] | EnvBase, device: str, /, **kwargs: Any
+) -> EnvBase:
+    env = factory if isinstance(factory, EnvBase) else factory(**kwargs)
+    return env.to(device)
+
+
 def make_batched_env(
     create_env_fn: Any,
     num_workers: int,
@@ -80,7 +88,8 @@ def make_batched_env(
         create_env_fn: Function to create individual environments or environment instance.
         num_workers: Number of worker environments.
         batched_env_type: Type of batched environment (parallel, serial, async).
-        device: Device to place the batched environment on.
+        device: Device to place the batched environment on. For async pools,
+            each worker also moves its environment to this device.
         backend: Async execution backend.
         stack: Async result stacking mode.
         exchange: Async multiprocessing exchange mode.
@@ -132,8 +141,7 @@ def make_batched_env(
         env_fn = create_env_fn
     assert callable(env_fn), env_fn
 
-    # Add device to kwargs if provided
-    if device is not None:
+    if device is not None and batched_env_type != "async":
         kwargs["device"] = device
 
     if batched_env_type == "parallel":
@@ -147,6 +155,12 @@ def make_batched_env(
         if worker_affinity is not None:
             kwargs["worker_affinity"] = worker_affinity
         kwargs["envs_per_worker"] = envs_per_worker
-        return AsyncEnvPool([env_fn] * num_workers, **kwargs)
+        # AsyncEnvPool derives its specs from the children and does not take
+        # a device argument. Place each child where it is constructed.
+        if device is None:
+            return AsyncEnvPool([env_fn] * num_workers, **kwargs)
+
+        factory = partial(_make_env_on_device, create_env_fn, device)
+        return AsyncEnvPool([factory] * num_workers, **kwargs).to(device)
     else:
         raise ValueError(f"Unknown batched_env_type: {batched_env_type}")
