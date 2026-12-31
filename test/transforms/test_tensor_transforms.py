@@ -1465,6 +1465,21 @@ class TestDoubleToFloat(TransformBase):
         assert env.transform.in_keys_inv == env.transform.out_keys_inv
         check_env_specs(env)
 
+    def test_in_keys_inv_only_leaves_outputs(self):
+        env = TransformedEnv(
+            ContinuousActionVecMockEnv(dtype=torch.float64),
+            DoubleToFloat(in_keys_inv=["action"]),
+        )
+        assert env.observation_spec["observation"].dtype == torch.float64
+        assert env.reward_spec.dtype == torch.float64
+        assert env.action_spec.dtype == torch.float32
+        rollout = env.rollout(3)
+        assert rollout["observation"].dtype == torch.float64
+        assert rollout["next", "reward"].dtype == torch.float64
+        action = env.transform.inv(rollout.select("action"))["action"]
+        assert action.dtype == torch.float64
+        check_env_specs(env)
+
     def test_single_trans_env_check(self, dtype_fixture):  # noqa: F811
         env = TransformedEnv(
             ContinuousActionVecMockEnv(dtype=torch.float64),
