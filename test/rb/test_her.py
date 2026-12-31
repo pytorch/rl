@@ -67,16 +67,16 @@ class TestHERReplayBuffer:
         dist = (td["achieved_goal"] - td["desired_goal"]).norm(dim=-1, keepdim=True)
         return (dist < 0.5).float()
 
-    def _make_rb(self, n_steps=20, **kwargs):
+    def _make_rb(self, n_steps=20, device="cpu", **kwargs):
         from torchrl.data import HERReplayBuffer, LazyTensorStorage
 
         rb = HERReplayBuffer(
             reward_fn=self._sparse_reward_fn,
-            storage=LazyTensorStorage(1000),
+            storage=LazyTensorStorage(1000, device=device),
             batch_size=n_steps,
             **kwargs,
         )
-        data = self._make_goal_env_data(n_steps)
+        data = self._make_goal_env_data(n_steps).to(device)
         rb.extend(data)
         return rb
 
@@ -517,6 +517,40 @@ class TestHERReplayBuffer:
     # ------------------------------------------------------------------
     # state_dict / load_state_dict
     # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "device",
+        [
+            "cpu",
+            pytest.param(
+                "cuda",
+                marks=[
+                    pytest.mark.gpu,
+                    pytest.mark.skipif(
+                        not torch.cuda.is_available(), reason="requires CUDA"
+                    ),
+                ],
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("strategy", ["future", "episode", "random"])
+    def test_generator_restores_relabeled_batch(self, strategy, device):
+        rb = self._make_rb(
+            strategy=strategy,
+            device=device,
+            generator=torch.Generator(device=device).manual_seed(8),
+        )
+        checkpoint = rb.state_dict()
+        expected = rb.sample()
+
+        rb.load_state_dict(checkpoint)
+        rng = torch.cuda if device == "cuda" else torch.random
+        rng_state = rng.get_rng_state()
+        actual = rb.sample()
+        torch.testing.assert_close(actual["index"], expected["index"])
+        torch.testing.assert_close(actual["desired_goal"], expected["desired_goal"])
+        torch.testing.assert_close(actual["next", "reward"], expected["next", "reward"])
+        assert torch.equal(rng.get_rng_state(), rng_state)
 
     def test_state_dict_round_trip(self):
         """state_dict must preserve the episode-boundary cache."""
