@@ -1486,6 +1486,34 @@ class TestRewardNorm:
         torch.testing.assert_close(td_norm.get(REWARD_KEY).mean(), torch.zeros([]))
         torch.testing.assert_close(td_norm.get(REWARD_KEY).std(), torch.ones([]))
 
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    def test_reward_norm_half_precision(self, dtype):
+        # 99 and 101 are exact in both dtypes, but the sums over the batch
+        # overflow in float16 and are too coarse to give a variance in bfloat16
+        n = 1000
+        sign = torch.tensor([-1.0, 1.0]).repeat(n // 2).unsqueeze(-1)
+        td = TensorDict({REWARD_KEY: (100 + sign).to(dtype)}, [n])
+
+        reward_normalizer = RewardNormalizer()
+        reward_normalizer.update_reward_stats(td)
+        reward = reward_normalizer.normalize_reward(td).get(REWARD_KEY)
+
+        # mean = 100, unbiased var = n / (n - 1)
+        expected = sign * ((n - 1) / n) ** 0.5
+        torch.testing.assert_close(reward, expected.to(dtype))
+
+    def test_reward_norm_half_precision_scalar(self):
+        # 0-dim rewards take part in type promotion with the 0-dim stats: the
+        # normalized reward must keep its dtype nonetheless
+        reward_normalizer = RewardNormalizer(decay=1.0)
+        for value in (-256.0, 256.0):
+            td = TensorDict({REWARD_KEY: torch.tensor(value).half()}, [])
+            reward_normalizer.update_reward_stats(td)
+        reward = reward_normalizer.normalize_reward(td).get(REWARD_KEY)
+
+        # mean = 0, unbiased var = 2 * 256**2
+        torch.testing.assert_close(reward, torch.tensor(0.5**0.5).half())
+
     def test_reward_norm_state_dict(self):
         torch.manual_seed(0)
         trainer = mocking_trainer()
