@@ -352,51 +352,43 @@ def _prepare_optimization_step(
 
 
 class DefaultOptimizationStepper(OptimizationStepper):
-    """Compute losses, backpropagate, clip gradients and update one optimizer.
+    """Run one optimizer step per minibatch.
+
+    Use :meth:`make_forward_backward` to call ``optimizer.step()`` yourself.
 
     Args:
-        loss_components (sequence of str, optional): Loss keys to sum for
-            backward. Defaults to all keys starting with ``loss``.
+        loss_components (sequence of str, optional): Keys to sum for backward.
+            Defaults to all keys starting with ``loss``.
 
     Keyword Args:
-        compile (bool or dict, optional): Compile the forward/backward callable
-            with :func:`torch.compile`. A dictionary supplies compiler options.
-            Defaults to ``False``.
-        cudagraph (bool, optional): Capture forward, backward and clipping on
-            the first batch. Requires fixed, detached inputs on one CUDA device
-            and a graph-safe loss module that does not modify its input.
-            The optimizer and trainer hooks run outside capture. Defaults to
-            ``False``.
-        warmup_steps (int, optional): Number of calls to prepare CUDA capture
-            without updating parameters. Defaults to ``5``.
+        compile (bool or dict, optional): Set to ``True`` or pass options to
+            :func:`torch.compile` for forward and backward. Defaults to ``False``.
+        cudagraph (bool, optional): Capture forward, backward and clipping
+            on the first minibatch. Defaults to ``False``.
+        warmup_steps (int, optional): Warmup passes before CUDA graph capture.
+            Defaults to ``5``.
 
-    Keep training modes, parameter and gradient storage, and clipping settings
-    stable during replay. Avoid concurrent CUDA work during initial capture.
-    Loading the stepper's state rebuilds the graph on the next step.
+    CUDA graphs require detached, fixed-shape batches on one GPU and a
+    graph-safe loss that leaves its inputs unchanged. Avoid concurrent CUDA
+    work during capture. During replay, keep training modes and clipping
+    settings fixed and update parameters, buffers and gradients in place.
 
-    Eager trainer updates keep the default device and floating dtype for
-    ``grad_norm``. Compiled, captured and standalone updates return the norm
-    on the gradient device without converting it to a Python scalar. Norms of
-    half and bfloat16 gradients are reported in at least float32. Clipping
-    uses the full reduction precision even when the reported norm exceeds
-    the metric dtype's range and displays as infinity.
+    Eager trainers report ``grad_norm`` using the default device and dtype.
+    Compiled, captured and standalone updates keep it on the gradient device.
+    Clipping uses the full norm even if the reported value overflows.
 
-    Use :meth:`make_forward_backward` to control the optimizer from a custom loop.
     See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
 
     Examples:
+        >>> import torch
         >>> from tensordict import TensorDict
+        >>> from tensordict.nn import TensorDictModule
         >>> from torchrl.trainers import DefaultOptimizationStepper
-        >>> class Loss(torch.nn.Module):
-        ...     def __init__(self):
-        ...         super().__init__()
-        ...         self.weight = torch.nn.Parameter(torch.ones(()))
-        ...     def forward(self, batch):
-        ...         return TensorDict({"loss": (self.weight * batch["x"]).mean()}, [])
-        >>> loss = Loss()
+        >>> layer = torch.nn.Linear(1, 1, bias=False)
+        >>> loss = TensorDictModule(layer, ["x"], ["loss"], inplace=False)
         >>> optimizer = torch.optim.SGD(loss.parameters(), lr=0.1)
         >>> update = DefaultOptimizationStepper().make_forward_backward(loss, optimizer)
-        >>> metrics = update(TensorDict({"x": torch.ones(4)}, [4]))
+        >>> metrics = update(TensorDict({"x": torch.ones(1, 1)}, [1]))
         >>> optimizer.step()
         >>> metrics["grad_norm"]
         tensor(1.)
@@ -556,21 +548,19 @@ class DefaultOptimizationStepper(OptimizationStepper):
         clip_grad_norm: bool = True,
         clip_norm: float | None = None,
     ) -> Callable[[TensorDictBase], TensorDictBase]:
-        """Build a minibatch callable for a custom training loop.
+        """Build a callable that clears and computes gradients for one minibatch.
 
-        Each call clears the optimizer's gradients, evaluates the loss, runs
-        backward and clips gradients. Call ``optimizer.step()`` yourself after
-        any scheduling decisions. Use one stepper per learner.
+        Use one stepper per learner. Call ``optimizer.step()`` to apply the gradients.
 
         Args:
             loss_module (torch.nn.Module): Returns a TensorDict of losses and metrics.
             optimizer (torch.optim.Optimizer): Owns the parameters to update.
 
         Keyword Args:
-            clip_grad_norm (bool, optional): Clip by norm if true, otherwise
-                by value. Defaults to ``True``.
+            clip_grad_norm (bool, optional): Clip by norm (``True``, default)
+                or by value (``False``).
             clip_norm (float, optional): Clipping threshold. Defaults to
-                ``None``, which disables clipping.
+                ``None`` (no clipping).
 
         Returns:
             A callable taking a TensorDict minibatch and returning detached metrics.
