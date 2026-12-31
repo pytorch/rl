@@ -118,7 +118,7 @@ tomli==2.4.1
 torch @ https://download-r2.pytorch.org/whl/nightly/cu126/torch-2.15.0.dev20260906%2Bcu126-cp312-cp312-manylinux_2_28_x86_64.whl
 torchvision==0.30.0.dev20260906+cu126
 tqdm==4.68.4
-transformers==5.13.1
+transformers==5.25.0
 triton==3.8.0+gitc01b6774
 typer==0.26.8
 typing-extensions==4.16.0
