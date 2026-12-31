@@ -1125,6 +1125,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 try:
                     status, payload = self.output_queue[i].get(timeout=0.1)
                 except queue.Empty:
+                    self._check_worker_errors(pending_affinity=pending)
                     if exited:
                         raise RuntimeError(
                             "AsyncEnvPool worker process exited unexpectedly."
@@ -1244,18 +1245,25 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             keep_extra_inputs=keep_extra_inputs,
         )
 
-    def _check_worker_errors(self) -> None:
+    def _check_worker_errors(self, *, pending_affinity: set[int] | None = None) -> None:
         if self._worker_error is None:
+            failed = False
+            if self._worker_liveness_timer.elapsed() >= 0.1:
+                self._worker_liveness_timer.start()
+                # Pending workers report exits through their own affinity queues.
+                failed = any(
+                    process.exitcode is not None
+                    and (pending_affinity is None or i not in pending_affinity)
+                    for i, process in enumerate(self.threads)
+                )
+            # Read after observing exits so a final factory error takes priority.
             try:
                 env_index, error = self._error_queue.get_nowait()
             except queue.Empty:
-                if self._worker_liveness_timer.elapsed() >= 0.1:
-                    self._worker_liveness_timer.start()
-                    failed = [p for p in self.threads if p.exitcode is not None]
-                    if failed:
-                        self._worker_error = (
-                            "AsyncEnvPool worker process exited unexpectedly."
-                        )
+                if failed:
+                    self._worker_error = (
+                        "AsyncEnvPool worker process exited unexpectedly."
+                    )
             else:
                 self._worker_error = (
                     f"AsyncEnvPool environment {env_index} failed:\n{error}"
