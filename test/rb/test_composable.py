@@ -571,8 +571,6 @@ def test_compilable_replay_extend(explicit_writer):
     rb.extend(torch.tensor([0]))
 
     def extend(data):
-        # Start a graph before the writer reads its cursor so Dynamo reports
-        # a graph break if the default writer acquires a multiprocessing lock.
         return rb.extend(data + 1)
 
     report = torch._dynamo.explain(extend)(torch.arange(3))
