@@ -3228,9 +3228,15 @@ class BatchSubSampler(TrainerHookBase):
             # if a valid mask is present, it's important to sample only
             # valid steps
             traj_len = batch.get(("collector", "mask")).sum(-1)
+            non_empty_len = traj_len[traj_len > 0]
+            if not non_empty_len.numel():
+                raise RuntimeError(
+                    "Cannot sample from a batch with no valid step: "
+                    "('collector', 'mask') is False everywhere."
+                )
             sub_traj_len = max(
                 self.min_sub_traj_len,
-                min(sub_traj_len, traj_len.min().int().item()),
+                min(sub_traj_len, non_empty_len.min().int().item()),
             )
         else:
             traj_len = (
