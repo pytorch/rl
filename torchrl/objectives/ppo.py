@@ -233,22 +233,17 @@ class PPOLoss(LossModule):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (:obj:`float`, optional): If provided, it will be used to compute a clipped version of the value
-            prediction with respect to the input tensordict value estimate and use it to calculate the value loss.
-            The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
-            and preventing large updates. However, it will have no impact if the value estimate was done by the current
-            version of the value estimator. Defaults to ``None``.
-            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
-            Compiled and captured calls fix this output at construction. A nonzero
-            initial threshold keeps the metric, reporting zero when disabled.
-            Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule and old values present, compiled and
-            captured calls promote each critic head to the common dtype of
-            its clipped and unclipped losses, even while clipping is paused.
-            Squared value losses use at least float32 precision.
-            CUDA graph replay and full-graph compilation require old values
-            for a scheduled threshold, including at zero. Use ``None`` to
-            disable clipping permanently.
+        clip_value (float, optional): Clip the prediction to within this distance
+            of the stored value and use the larger of the clipped and unclipped
+            losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            For scheduled clipping, full-graph compilation and CUDA graph
+            replay require stored values even during pauses. With stored
+            values, each compiled or captured critic head uses the common
+            dtype of both losses. Squared losses use at least float32.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -1043,7 +1038,6 @@ class PPOLoss(LossModule):
         if clip_value is not None:
             unclipped = loss_value
             if use_clip is not None:
-                # Ignore stale (possibly nonfinite) values in the inactive branch.
                 old_state_value = torch.where(
                     use_clip, old_state_value, state_value.detach()
                 )
@@ -1062,7 +1056,6 @@ class PPOLoss(LossModule):
                 else:
                     clip_fraction = None
         elif is_dynamo_compiling() and self._reports_clip_fraction():
-            # A paused schedule can omit old predictions outside CUDA capture.
             if is_tensor_collection(state_value):
                 clip_fraction = state_value.apply(
                     lambda x: x.new_zeros(()), batch_size=[]
@@ -1407,25 +1400,17 @@ class ClipPPOLoss(PPOLoss):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (bool or float, optional): If a ``float`` is provided, it will be used to compute a clipped
-            version of the value prediction with respect to the input tensordict value estimate and use it to
-            calculate the value loss. The purpose of clipping is to limit the impact of extreme value predictions,
-            helping stabilize training and preventing large updates. However, it will have no impact if the value
-            estimate was done by the current version of the value estimator. If instead ``True`` is provided, the
-            ``clip_epsilon`` parameter will be used as the clipping threshold (this is only compatible with a
-            scalar ``clip_epsilon``; with an asymmetric ``(low, high)`` tuple, pass an explicit float threshold
-            instead). If not provided or ``False``, no clipping will be performed. Defaults to ``False``.
-            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
-            Compiled and captured calls fix this output at construction. A nonzero
-            initial threshold keeps the metric, reporting zero when disabled.
-            Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule and old values present, compiled and
-            captured calls promote each critic head to the common dtype of
-            its clipped and unclipped losses, even while clipping is paused.
-            Squared value losses use at least float32 precision.
-            CUDA graph replay and full-graph compilation require old values
-            for a scheduled threshold, including at zero. Use ``None`` to
-            disable clipping permanently.
+        clip_value (bool or float, optional): Clip the prediction to within this
+            distance of the stored value and use the larger of the clipped and
+            unclipped losses. Use ``True`` to reuse a scalar ``clip_epsilon``.
+            If ``clip_epsilon`` is a tuple, specify the threshold as a float.
+            Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            See :class:`~torchrl.objectives.PPOLoss` for the input and
+            precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy*: the clipping acts on
             ``pi_theta / pi_prox`` while the surrogate is re-weighted by ``pi_prox / pi_behav``, where
@@ -1846,22 +1831,15 @@ class KLPENPPOLoss(PPOLoss):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (:obj:`float`, optional): If provided, it will be used to compute a clipped version of the value
-            prediction with respect to the input tensordict value estimate and use it to calculate the value loss.
-            The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
-            and preventing large updates. However, it will have no impact if the value estimate was done by the current
-            version of the value estimator. Defaults to ``None``.
-            Eager calls report ``value_clip_fraction`` for a nonzero threshold.
-            Compiled and captured calls fix this output at construction. A nonzero
-            initial threshold keeps the metric, reporting zero when disabled.
-            Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule and old values present, compiled and
-            captured calls promote each critic head to the common dtype of
-            its clipped and unclipped losses, even while clipping is paused.
-            Squared value losses use at least float32 precision.
-            CUDA graph replay and full-graph compilation require old values
-            for a scheduled threshold, including at zero. Use ``None`` to
-            disable clipping permanently.
+        clip_value (float, optional): Clip the prediction to within this distance
+            of the stored value and use the larger of the clipped and unclipped
+            losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            See :class:`~torchrl.objectives.PPOLoss` for the input and
+            precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the

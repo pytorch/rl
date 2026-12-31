@@ -272,9 +272,6 @@ def _entropy_with_fallback(
     compiling = is_dynamo_compiling()
     if analytic:
         entropy = dist.entropy()
-        # A valid Normal has finite entropy. Sampling an unused fallback
-        # advances the generator shared with the next policy action. Check
-        # the exact implementation so overrides still get the fallback.
         if _uses_normal_entropy(dist):
             return entropy
         compiling = compiling or (
