@@ -45,7 +45,6 @@ from torchrl.objectives.utils import (
     _cache_values,
     _clip_value_loss,
     _GAMMA_LMBDA_DEPREC_ERROR,
-    _match_value_dtype,
     _maybe_add_or_extend_key,
     _maybe_get_or_select,
     _sum_td_features,
@@ -234,11 +233,12 @@ class PPOLoss(LossModule):
             Compiled and captured calls fix this output at construction. A nonzero
             initial threshold keeps the metric, reporting zero when disabled.
             Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule, compiled and captured calls keep the
-            unclipped loss dtype for each critic head, even when old values
-            have higher precision.
-            CUDA graph replay requires old values for a scheduled threshold,
-            including at zero. Use ``None`` to disable clipping permanently.
+            With a tensor schedule and old values present, compiled and
+            captured calls promote each critic head to the common dtype of
+            its clipped and unclipped losses, even while clipping is paused.
+            CUDA graph replay and full-graph compilation require old values
+            for a scheduled threshold, including at zero. Use ``None`` to
+            disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -1037,11 +1037,7 @@ class PPOLoss(LossModule):
                 self.loss_critic_type,
             )
             if use_clip is not None:
-                # A higher-precision old prediction must not promote the
-                # inactive branch. Cast only after computing the clipped loss.
-                loss_value = torch.where(
-                    use_clip, _match_value_dtype(loss_value, unclipped), unclipped
-                )
+                loss_value = torch.where(use_clip, loss_value, unclipped)
                 if self._graph_clip_fraction:
                     clip_fraction = torch.where(use_clip, clip_fraction, 0.0)
                 else:
@@ -1404,11 +1400,12 @@ class ClipPPOLoss(PPOLoss):
             Compiled and captured calls fix this output at construction. A nonzero
             initial threshold keeps the metric, reporting zero when disabled.
             Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule, compiled and captured calls keep the
-            unclipped loss dtype for each critic head, even when old values
-            have higher precision.
-            CUDA graph replay requires old values for a scheduled threshold,
-            including at zero. Use ``None`` to disable clipping permanently.
+            With a tensor schedule and old values present, compiled and
+            captured calls promote each critic head to the common dtype of
+            its clipped and unclipped losses, even while clipping is paused.
+            CUDA graph replay and full-graph compilation require old values
+            for a scheduled threshold, including at zero. Use ``None`` to
+            disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy*: the clipping acts on
             ``pi_theta / pi_prox`` while the surrogate is re-weighted by ``pi_prox / pi_behav``, where
@@ -1838,11 +1835,12 @@ class KLPENPPOLoss(PPOLoss):
             Compiled and captured calls fix this output at construction. A nonzero
             initial threshold keeps the metric, reporting zero when disabled.
             Starting at zero omits the metric even if clipping is enabled later.
-            With a tensor schedule, compiled and captured calls keep the
-            unclipped loss dtype for each critic head, even when old values
-            have higher precision.
-            CUDA graph replay requires old values for a scheduled threshold,
-            including at zero. Use ``None`` to disable clipping permanently.
+            With a tensor schedule and old values present, compiled and
+            captured calls promote each critic head to the common dtype of
+            its clipped and unclipped losses, even while clipping is paused.
+            CUDA graph replay and full-graph compilation require old values
+            for a scheduled threshold, including at zero. Use ``None`` to
+            disable clipping permanently.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the

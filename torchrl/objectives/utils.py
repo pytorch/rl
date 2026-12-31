@@ -332,6 +332,14 @@ class _context_manager:
 TensorLike = TypeVar("TensorLike", Tensor, TensorDict)
 
 
+def _mse_loss(v1: Tensor, v2: Tensor) -> Tensor:
+    # Older MSE backward kernels require both operands in the promoted dtype.
+    if v1.dtype != v2.dtype:
+        dtype = torch.promote_types(v1.dtype, v2.dtype)
+        v1, v2 = v1.to(dtype), v2.to(dtype)
+    return F.mse_loss(v1, v2, reduction="none")
+
+
 def distance_loss(
     v1: TensorLike,
     v2: TensorLike,
@@ -358,7 +366,9 @@ def distance_loss(
         )
 
     if loss_function == "l2":
-        return F.mse_loss(v1, v2, reduction="none")
+        if isinstance(v1, TensorDictBase):
+            return v1.apply(_mse_loss, v2)
+        return _mse_loss(v1, v2)
 
     if loss_function == "l1":
         return F.l1_loss(v1, v2, reduction="none")

@@ -2160,24 +2160,34 @@ class TestPPOValueClipSchedule:
         with pytest.raises(KeyError, match="state_value"):
             compiled(batch)
 
-    def test_compiled_mixed_dtype_schedule(self):
+    @pytest.mark.parametrize(
+        "dtype,old_dtype,old_value",
+        [(torch.float32, torch.float64, 0.0), (torch.float16, torch.float32, 1000.0)],
+    )
+    def test_compiled_mixed_dtype_schedule(self, dtype, old_dtype, old_value):
         actor, _ = TestPPO()._create_mock_actor_value()
         critic = TensorDictModule(nn.Identity(), ["state"], ["state_value"])
         loss = ClipPPOLoss(actor, critic, clip_value=0.25, loss_critic_type="l2")
-        compiled = torch.compile(loss.loss_critic, backend="eager")
-        state = torch.ones(2, 1, requires_grad=True)
+        compiled = torch.compile(loss.loss_critic, backend="eager", fullgraph=True)
+        state = torch.ones(2, 1, dtype=dtype, requires_grad=True)
         batch = TensorDict(
             {
                 "state": state,
-                "state_value": torch.zeros(2, 1, dtype=torch.float64),
-                "value_target": torch.full((2, 1), 2.0),
+                "state_value": torch.full((2, 1), old_value, dtype=old_dtype),
+                "value_target": torch.full_like(state, 2.0),
             },
             [2],
         )
-        for threshold, expected, grad in [(0.0, 1.0, -2.0), (0.25, 1.75**2, 0.0)]:
+        clipped = 0.25 if old_value == 0 else old_value - 0.25
+        for threshold, expected, grad in [
+            (0.0, 1.0, -2.0),
+            (0.25, (clipped - 2) ** 2, 0.0),
+        ]:
             loss.clip_value = threshold
             value, _, _ = compiled(batch.clone())
-            torch.testing.assert_close(value, torch.full_like(state, expected))
+            torch.testing.assert_close(
+                value, torch.full_like(state, expected, dtype=old_dtype)
+            )
             (gradient,) = torch.autograd.grad(value.sum(), state)
             torch.testing.assert_close(gradient, torch.full_like(state, grad))
 
@@ -2198,10 +2208,14 @@ class TestPPOValueClipSchedule:
         )
         compiled = torch.compile(loss.loss_critic, backend="eager")
         loss.clip_value = 0.0
+        state.requires_grad_()
         for data in (batch.exclude("state_value"), batch):
+            expected = state.double() if "state_value" in data.keys() else state
             value, fraction, explained = compiled(data)
-            for key in state.keys():
-                torch.testing.assert_close(value[key], state[key])
+            grads = torch.autograd.grad(value.sum(reduce=True), tuple(state.values()))
+            for key, grad in zip(state.keys(), grads):
+                torch.testing.assert_close(value[key], expected[key])
+                torch.testing.assert_close(grad, torch.full_like(state[key], -2.0))
                 torch.testing.assert_close(fraction[key], state[key].new_zeros(()))
                 torch.testing.assert_close(explained[key], state[key].new_ones(1))
 
@@ -2295,8 +2309,7 @@ def test_ppo_capture_scheduled_clipping(initial, old_dtype):
         assert ("value_clip_fraction" in observed.keys()) == bool(initial)
         for key, value in expected.items():
             if key == "loss_critic":
-                # Replay keeps the unclipped loss dtype across the schedule.
-                value = value.to(dtype=batch["value_target"].dtype)
+                value = value.to(dtype=old_dtype)
             if key != "value_clip_fraction" or initial:
                 torch.testing.assert_close(observed[key], value)
         torch.testing.assert_close(grads, expected_grads)

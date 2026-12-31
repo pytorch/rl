@@ -1088,6 +1088,7 @@ def test_a2c_speed(
         (True, TanhNormal),
         ("reduce-overhead", TanhNormal),
         (False, IndependentNormal),
+        (True, IndependentNormal),
     ],
 )
 def test_ppo_speed(
@@ -1187,6 +1188,8 @@ def test_ppo_speed(
             sum(
                 [val for key, val in losses.items() if key.startswith("loss")]
             ).backward()
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
 
         benchmark.pedantic(
             loss_and_bw,
@@ -1197,7 +1200,14 @@ def test_ppo_speed(
             rounds=50,
         )
     else:
-        benchmark(loss, td)
+
+        def forward():
+            result = loss(td)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            return result
+
+        benchmark(forward)
 
 
 @pytest.mark.parametrize("telemetry", ["minimal", "standard"])
