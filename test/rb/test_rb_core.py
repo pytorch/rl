@@ -180,6 +180,20 @@ def test_replay_buffer_read_write_all_in_order_matches_full_slice_ndim2():
     assert_allclose_td(rb.read_all_in_order(), rb_slice[:])
 
 
+@pytest.mark.parametrize("method", ["extend", "add"])
+def test_ndim_storage_single_step_index(method):
+    rb = TensorDictReplayBuffer(storage=LazyTensorStorage(6, ndim=2))
+    for step in range(2):
+        data = TensorDict({"obs": torch.arange(3) + 3 * step}, [3])
+        if method == "extend":
+            # 3 envs, 1 step per env
+            data = data.unsqueeze(1)
+        index = getattr(rb, method)(data)
+        stored = rb.storage[index.unbind(-1)]
+        assert (stored["obs"] == data["obs"].flatten()).all()
+    assert len(rb) == 6
+
+
 def test_replay_buffer_share_auto_shares_write_stateful_transform():
     transform = MCAdvantage(grpo_size=2, prompt_key="group_id", trajectory_return="sum")
     rb = ReplayBuffer(storage=ListStorage(10))

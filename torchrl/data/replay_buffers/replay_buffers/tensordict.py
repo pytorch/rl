@@ -341,10 +341,11 @@ class TensorDictReplayBuffer(ReplayBuffer):
             return
         if _is_int(index):
             index = torch.as_tensor(index, device=tensordict.device)
-        elif index.ndim == 2 and index.shape[:1] != tensordict.shape[:1]:
-            for dim in range(tensordict.ndim, 1, -1):
+        elif index.ndim == 2 and self._storage.ndim > 1:
+            # each row is a coordinate in the storage: match the rows with the leading
+            # dims of the tensordict, which can be a single dim or have a size of 1
+            for dim in range(tensordict.ndim, 0, -1):
                 if index.shape[:1].numel() == tensordict.shape[:dim].numel():
-                    # if index has 2 dims and is in a non-zero format
                     index = index.unflatten(0, tensordict.shape[:dim])
                     break
             else:
