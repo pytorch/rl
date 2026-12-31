@@ -584,6 +584,38 @@ class TestBase:
         for key in ["module.1.bias", "module.1.weight"]:
             loss_module.module_b_params.flatten_keys()[key].requires_grad
 
+    @pytest.mark.skipif(not _has_functorch, reason="functorch is needed for expansion")
+    def test_convert_to_func_expand_frozen_params(self):
+        class MyLoss(LossModule):
+            module_a: TensorDictModule
+            module_a_params: TensorDict
+            target_module_a_params: TensorDict
+
+            def __init__(self, module_a):
+                super().__init__()
+                self.convert_to_functional(
+                    module_a, "module_a", expand_dim=2, create_target_params=True
+                )
+
+        encoder = nn.Linear(3, 4).requires_grad_(False)
+        head = nn.Linear(4, 1)
+        module_a = TensorDictModule(
+            nn.Sequential(encoder, head), in_keys=["a"], out_keys=["b"]
+        )
+        loss_module = MyLoss(module_a)
+
+        weight = encoder.weight.expand(2, 4, 3)
+        params = loss_module.module_a_params["module"]
+        assert not params["0", "weight"].requires_grad
+        torch.testing.assert_close(params["0", "weight"].data, weight)
+        torch.testing.assert_close(
+            loss_module.target_module_a_params["module", "0", "weight"], weight
+        )
+
+        # trainable parameters are still resampled independently
+        assert params["1", "weight"].requires_grad
+        assert (params["1", "weight"][0] != params["1", "weight"][1]).any()
+
     def test_init_params(self):
         class MyLoss(LossModule):
             module_a: TensorDictModule

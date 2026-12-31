@@ -453,6 +453,8 @@ class LossModule(TensorDictModuleBase, metaclass=_LossMeta):
                   of the original parameters. If ``compare_against`` is not
                   provided, the value of the parameters will be resampled uniformly
                   between the minimum and maximum value of the parameter content.
+                  Parameters that do not require gradients are never resampled:
+                  they are repeated with their current value and stay frozen.
 
             create_target_params (bool, optional): if ``True``, a detached
                 copy of the parameter will be available to feed a target network
@@ -520,7 +522,8 @@ class LossModule(TensorDictModuleBase, metaclass=_LossMeta):
             if expand_dim:
                 # Expands the dims of params and buffers.
                 # If the param already exist in the module, we return a simple expansion of the
-                # original one. Otherwise, we expand and resample it.
+                # original one. Otherwise, we expand and resample it, unless it is
+                # frozen, in which case its value is meant to be kept.
                 # For buffers, a cloned expansion (or equivalently a repeat) is returned.
 
                 def _compare_and_expand(param):
@@ -539,6 +542,11 @@ class LossModule(TensorDictModuleBase, metaclass=_LossMeta):
                         # the expanded parameter must be sent to device when to()
                         # is called:
                         return expanded_param
+                    elif not param.requires_grad:
+                        return nn.Parameter(
+                            param.expand(expand_dim, *param.shape).clone(),
+                            requires_grad=False,
+                        )
                     else:
                         p_out = param.expand(expand_dim, *param.shape).clone()
                         p_out = nn.Parameter(
