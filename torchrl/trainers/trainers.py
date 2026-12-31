@@ -3085,6 +3085,9 @@ class RewardNormalizer(TrainerHookBase):
         reward = batch.get(self.reward_key)
         if ("collector", "mask") in batch.keys(True):
             reward = reward[batch.get(("collector", "mask"))]
+        if reward.dtype in (torch.float16, torch.bfloat16):
+            # the sums below overflow or lose precision in half precision
+            reward = reward.float()
         if self._update_has_been_called and not self._normalize_has_been_called:
             # We'd like to check that rewards are normalized. Problem is that the trainer can collect data without calling steps...
             # raise RuntimeError(
@@ -3115,6 +3118,7 @@ class RewardNormalizer(TrainerHookBase):
     def normalize_reward(self, tensordict: TensorDictBase) -> TensorDictBase:
         tensordict = tensordict.to_tensordict()  # make sure it is not a SubTensorDict
         reward = tensordict.get(self.reward_key)
+        dtype = reward.dtype
 
         if reward.device is not None:
             reward = reward - self._reward_stats["mean"].to(reward.device)
@@ -3122,6 +3126,9 @@ class RewardNormalizer(TrainerHookBase):
         else:
             reward = reward - self._reward_stats["mean"]
             reward = reward / self._reward_stats["std"]
+        if dtype in (torch.float16, torch.bfloat16):
+            # 0-dim rewards are promoted to the dtype of the stats
+            reward = reward.to(dtype)
 
         tensordict.set(self.reward_key, reward * self.scale)
         self._normalize_has_been_called = True
