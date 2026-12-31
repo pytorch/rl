@@ -53,6 +53,7 @@ from torchrl._utils import (
     prod,
     seed_generator,
 )
+from torchrl.checkpoint import Checkpoint
 from torchrl.collectors import (
     AsyncCollector,
     BaseCollector,
@@ -141,6 +142,7 @@ from torchrl.testing.mocking_classes import (
     EnvWithDynamicSpec,
     HeterogeneousCountingEnv,
     HeterogeneousCountingEnvPolicy,
+    IncrementingEnv,
     MockSerialEnv,
     MultiKeyCountingEnv,
     MultiKeyCountingEnvPolicy,
@@ -7190,8 +7192,7 @@ class TestCollectorRB:
         finally:
             collector.shutdown()
 
-        assert rb.write_count >= 32
-        assert len(rb) > 0
+        assert rb.write_count == 32
         assert rb.storage[: len(rb)].device == torch.device("cpu")
 
     def test_runner_managed_replay_buffer_returns_uncloned_rollout(self):
@@ -7700,6 +7701,51 @@ class TestPolicyFactory:
 
 
 class TestAsyncCollection:
+    @pytest.mark.parametrize(("workers", "use_buffers"), [(1, True), (2, False)])
+    def test_checkpoint_pending_batches(self, tmp_path, workers, use_buffers):
+        envs = [
+            functools.partial(IncrementingEnv, start_val=i * 100, max_steps=1000)
+            for i in range(workers)
+        ]
+
+        def make():
+            return MultiAsyncCollector(
+                envs,
+                frames_per_batch=4,
+                total_frames=32,
+                use_buffers=use_buffers,
+                device="cpu",
+            )
+
+        collector = make()
+        path = tmp_path / "checkpoint"
+        try:
+            batches = iter(collector)
+            first = next(batches)
+            Checkpoint(collector=collector).save(path)
+            pending = [next(batches) for _ in envs]
+            # Each worker has one batch pending. Only the first worker to
+            # finish has already contributed four frames to the learner.
+            first_start = first["observation"][0].item()
+            starts = sorted(batch["observation"][0].item() for batch in pending)
+            assert starts == [
+                i * 100 + (4 if i * 100 == first_start else 0) for i in range(workers)
+            ]
+        finally:
+            collector.shutdown()
+
+        resumed = make()
+        try:
+            Checkpoint(collector=resumed).load(path)
+            batches = iter(resumed)
+            for expected in pending:
+                actual = next(batches)
+                torch.testing.assert_close(actual, expected)
+                assert actual.names == expected.names
+            assert sum(batch.numel() for batch in batches) == 32 - 4 * (1 + workers)
+        finally:
+            resumed.shutdown()
+
     @pytest.mark.parametrize("total_frames", [-1, 1_000_000_000])
     def test_start_single(self, total_frames):
         rb = ReplayBuffer(storage=LazyMemmapStorage(max_size=1000))

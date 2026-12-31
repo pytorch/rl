@@ -3,10 +3,12 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 import argparse
+import importlib.util
 import os
 import statistics
 import time
 from functools import partial
+from pathlib import Path
 
 import pytest
 import torch
@@ -32,6 +34,28 @@ from torchrl.envs.libs.libero import _has_libero, LiberoEnv
 from torchrl.envs.transforms.functional import cat_frames
 from torchrl.modules import LowLevelController
 from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv, CountingEnv
+
+
+def test_hil_serl_confirmation(benchmark):
+    """Measure confirmation on a synthetic 100-step Lift episode."""
+    pytest.importorskip("hydra")
+    path = (
+        Path(__file__).resolve().parents[1] / "sota-implementations/hil_serl/utils.py"
+    )
+    spec = importlib.util.spec_from_file_location("hil_serl_utils", path)
+    recipe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recipe)
+    confirm = recipe._ConfirmSuccess(10, verify_lift=True)
+    state = torch.zeros(100, 19)
+    state[40:, 2] = state[40:, 12] = 0.03
+    episode = TensorDict(
+        observation=state,
+        success_prob=torch.ones(100, 1),
+        success_pred=torch.ones(100, 1, dtype=torch.bool),
+        batch_size=[100],
+    )
+    result = benchmark(lambda: confirm(episode.copy()))
+    assert result["success_pred"].sum() == 51
 
 
 def _deployment_action(td, *, steps):

@@ -52,6 +52,7 @@ Documentation Sections
    trainers_basics
    trainers_loggers
    trainers_hooks
+   hil_serl
 
 DreamerV3 optimization
 ----------------------
@@ -82,6 +83,7 @@ relabels the transitions nobody checked. With
 :class:`~torchrl.trainers.algorithms.offline_to_online.OfflineToOnlineReplayBufferHook`
 and ``offline_copy_key``, these hooks run HIL-SERL, VICE-RAQ and related
 methods on one :class:`~torchrl.trainers.algorithms.OfflineToOnlineTrainer`.
+See :doc:`hil_serl` for how the pieces fit together.
 
 .. autosummary::
    :toctree: generated/

@@ -121,6 +121,7 @@ from torchrl.trainers.reward_feedback import (
     HumanFeedbackLogger,
     LabelProvenance,
     OracleAnswerer,
+    reward_patch,
     RewardFeedbackHook,
     RewardModelHook,
     TopConfidence,
@@ -4660,16 +4661,25 @@ class TestTdMpc2Trainer:
             )
 
 
-def _feedback_ensemble(capacity: int = 16) -> ReplayBufferEnsemble:
+def _feedback_ensemble(
+    capacity: int = 16, *, prefetch: int | None = None
+) -> ReplayBufferEnsemble:
     members = [
         TensorDictReplayBuffer(
             storage=LazyTensorStorage(capacity),
             writer=TensorDictRoundRobinWriter(track_generations=True),
+            batch_size=2 if prefetch else None,
+            prefetch=prefetch,
         )
         for _ in range(2)
     ]
     return ReplayBufferEnsemble(
-        *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+        *members,
+        routing_key="route",
+        routing_mode="mask",
+        fractions=[0.5, 0.5],
+        batch_size=4 if prefetch else None,
+        prefetch=prefetch,
     )
 
 
@@ -4747,6 +4757,32 @@ def _collect(trainer, data, intervention=None):
 
 
 class TestRewardFeedback:
+    @pytest.mark.parametrize("correction", ["answer", "refit"])
+    def test_next_sample_uses_corrected_rewards(self, correction):
+        replay = _feedback_ensemble(prefetch=2)
+        batch = _write(replay, _feedback_batch([1, 1], [0, 0]), [True, True])
+        buffers = (replay, replay[0], replay[1])
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(1).all()
+            # Wait for the queue to fill with samples containing the old reward.
+            buffer.state_dict()
+        if correction == "answer":
+            hook = RewardFeedbackHook(
+                replay, ClaimedPositives(), OracleAnswerer(), rate=1000
+            )
+        else:
+            hook = RewardModelHook(
+                _ThresholdClassifier(),
+                replay,
+                LabelProvenance(),
+                assumed_negatives=2,
+                steps=0,
+                relabel_offline=True,
+            )
+        hook(batch)
+        for buffer in buffers:
+            assert buffer.sample()["next", "reward"].eq(0).all()
+
     def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
         replay = _feedback_ensemble(capacity=1)
         batch = _write(
@@ -4986,6 +5022,115 @@ class TestRewardFeedback:
         model(batch)
         assert (classifier(observation)[1] == label).all()
         assert _stored(replay[1], ("next", "reward")) == [float(label)] * 4
+
+    @pytest.mark.parametrize("accept", [True, False])
+    def test_refit_validation_preserves_live_policy_on_regression(self, accept):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([0, 1], [1, 0], observation=torch.tensor([[0.0], [5.0]]))
+        batch = _write(replay, data, [False, False])
+        classifier = _ThresholdClassifier()
+        version = LabelProvenance()
+        observation = torch.tensor([[0.0], [5.0]])
+        labelled = TensorDict(
+            observation=observation, label=torch.tensor([True, False]), batch_size=[2]
+        )
+        # An Adam update flips the sign of the slope. In the second case
+        # only one group improves, while the other loses a correct first claim.
+        validation = TensorDict(
+            observation=torch.tensor([[[[1.0], [4.0]]], [[[1.5], [3.5]]]]),
+            label=torch.tensor([[[True, False]], [[accept, not accept]]]),
+            batch_size=[2, 1, 2],
+        )
+        hook = RewardModelHook(
+            classifier,
+            replay,
+            version,
+            labelled=labelled,
+            validation=validation,
+            steps=1,
+            lr=2.0,
+        )
+        hook(batch)
+        expected = [accept, not accept]
+        assert classifier(observation)[1].flatten().tolist() == expected
+        assert _stored(replay[1], ("next", "reward")) == expected
+        assert _stored(replay[1], ("label", "version")) == [int(accept)] * 2
+        assert version.version == int(accept)
+        assert hook.metrics()["reward_model/rejected"] == int(not accept)
+        restored = RewardModelHook(
+            _ThresholdClassifier(), replay, LabelProvenance(), validation=validation
+        )
+        restored.load_state_dict(hook.state_dict())
+        assert restored.metrics()["reward_model/rejected"] == int(not accept)
+
+    def test_invalid_feedback_cannot_create_a_checked_success(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([1, 1], [0, 0])
+        data["next", "success"] = torch.tensor([[float("nan")], [0.0]])
+        batch = _write(replay, data, [True, True])
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        with pytest.raises(ValueError, match="binary"):
+            feedback(batch)
+        assert feedback.questions == 0
+        for member in (replay[0], replay[1]):
+            assert not member[:]["label", "checked"].any()
+            assert member[:]["next", "reward"].sum() == 2
+
+    def test_reward_patch_rejects_broadcasting(self):
+        with pytest.raises(ValueError, match="one label"):
+            reward_patch(torch.tensor([True]), torch.tensor([True, False]))
+
+    def test_invalid_confidence_cannot_displace_a_valid_candidate(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([1, 1], [0, 0])
+        data["next", "success_prob"] = torch.tensor([[0.9], [float("nan")]])
+        batch = _write(replay, data, [False, False])
+        hook = RewardFeedbackHook(replay, TopConfidence(), OracleAnswerer(), rate=500.0)
+        with pytest.raises(ValueError, match="finite probability"):
+            hook(batch)
+        assert hook.questions == 0
+        assert not replay[1][:]["label", "checked"].any()
+
+    def test_invalid_model_output_cannot_relabel_replay(self):
+        replay = _feedback_ensemble()
+        batch = _write(replay, _feedback_batch([1], [1]), [False])
+
+        class InvalidModel(_ThresholdClassifier):
+            def forward(self, observation):
+                prob = torch.full_like(observation, float("nan"))
+                return prob, prob > 0.5
+
+        hook = RewardModelHook(
+            InvalidModel(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1),
+                label=torch.tensor([True]),
+                batch_size=[1],
+            ),
+            refit_every=1,
+            steps=0,
+        )
+        with pytest.raises(ValueError, match="finite probability"):
+            hook(batch)
+        saved = replay[1][:]
+        assert saved["next", "reward"].item() == 1
+        assert saved["next", "terminated"].item()
+        assert saved["next", "success_prob"].item() == 1
+
+    def test_claim_precision_across_batches(self):
+        logger = HumanFeedbackLogger(control_freq=20, oracle_key=("next", "success"))
+        empty = logger(_feedback_batch([0, 0], [0, 0]))
+        assert empty["reward/precision"] == empty["reward/false_discovery_rate"] == 0
+        logger(_feedback_batch([1, 1], [1, 0]))
+        out = logger(_feedback_batch([1, 0], [0, 1]))
+        assert out["reward/precision"] == pytest.approx(1 / 3)
+        assert out["reward/recall"] == pytest.approx(1 / 2)
+        assert out["reward/false_discovery_rate"] == pytest.approx(2 / 3)
+        assert out["reward/false_claim_rate"] == 0.5
 
     def test_logger_reports_false_claims_and_refreshes_replay_audit(self):
         replay = _feedback_ensemble()
