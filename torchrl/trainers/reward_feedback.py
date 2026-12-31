@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from copy import deepcopy
 from typing import Any, Literal
 
 import torch
@@ -112,6 +113,24 @@ def _check_replay_buffer(
         )
 
 
+def _binary_vector(value: torch.Tensor, name: str, count: int) -> torch.Tensor:
+    """Check labels before boolean conversion can turn NaN into success."""
+    if value.numel() != count:
+        raise ValueError(
+            f"Expected one {name} per transition, got {value.numel()} for {count}."
+        )
+    if value.dtype != torch.bool and not ((value == 0) | (value == 1)).all():
+        raise ValueError(f"{name} must contain only binary values (0 or 1).")
+    return value.reshape(-1).bool()
+
+
+def _probabilities(value: torch.Tensor, count: int) -> torch.Tensor:
+    """Reject non-finite or out-of-range probabilities before scoring or writing."""
+    if value.numel() != count or not ((value >= 0) & (value <= 1)).all():
+        raise ValueError("Expected one finite probability in [0, 1] per transition.")
+    return value.reshape(-1)
+
+
 def reward_patch(
     label: torch.Tensor,
     boundary: torch.Tensor,
@@ -152,12 +171,17 @@ def reward_patch(
         >>> patch["next", "truncated"].squeeze(-1)
         tensor([ True, False])
     """
-    label = label.reshape(-1, 1).bool()
-    boundary = boundary.reshape(-1, 1).bool().to(label.device)
+    count = boundary.numel()
+    label = _binary_vector(label, "label", count).unsqueeze(-1)
+    boundary = (
+        _binary_vector(boundary, "boundary", count).to(label.device).unsqueeze(-1)
+    )
     if failure is None:
         failure = torch.zeros_like(label)
     else:
-        failure = failure.reshape(-1, 1).bool().to(label.device)
+        failure = (
+            _binary_vector(failure, "failure", count).to(label.device).unsqueeze(-1)
+        )
     terminated = label | failure
     truncated = boundary & ~terminated
     done_key, terminated_key, truncated_key = _end_keys(reward_key)
@@ -291,7 +315,8 @@ class TopConfidence(TensorDictModuleBase):
         self.in_keys = [self.prob_key]
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        tensordict.set("score", tensordict.get(self.prob_key).reshape(-1) + 1e-6)
+        prob = _probabilities(tensordict.get(self.prob_key), tensordict.numel())
+        tensordict.set("score", prob + 1e-6)
         return tensordict
 
 
@@ -314,7 +339,10 @@ class OracleAnswerer(TensorDictModuleBase):
         self.in_keys = [self.answer_key]
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        tensordict.set(ANSWER_KEY, tensordict.get(self.answer_key).reshape(-1).bool())
+        answer = _binary_vector(
+            tensordict.get(self.answer_key), "answer", tensordict.numel()
+        )
+        tensordict.set(ANSWER_KEY, answer)
         return tensordict
 
 
@@ -536,12 +564,17 @@ class RewardFeedbackHook(TrainerHookBase):
             "age", (self._batch_id - open_candidates.get("batch_id")).float()
         )
         score = self.query_rule(open_candidates).get("score").reshape(-1)
+        if score.numel() != len(open_candidates):
+            raise ValueError("Expected one query score per transition.")
+        score = torch.where(torch.isfinite(score), score, 0.0)
         k = min(questions, int((score > 0).sum()))
         if not k:
             return
         chosen = score.topk(k).indices
         asked = open_candidates[chosen]
-        label = self.answerer(asked.clone()).get(ANSWER_KEY).reshape(-1).bool()
+        label = _binary_vector(
+            self.answerer(asked.clone()).get(ANSWER_KEY), "answer", k
+        )
         if self.write_back:
             patch = reward_patch(
                 label,
@@ -647,6 +680,13 @@ class RewardModelHook(TrainerHookBase):
             ``None``.
         labelled (TensorDictBase, optional): extra training data with
             ``"observation"`` and boolean ``"label"`` entries. Defaults to ``None``.
+        validation (TensorDictBase, optional): held-out episodes with batch shape
+            [episode, time] or [group, episode, time], classifier inputs under
+            "observation" and binary per-frame truth under "label". Use full
+            unpadded episodes, disjoint from refit data. Each group must retain
+            at least as many correct first claims and have no more incorrect
+            first claims. A candidate must make a correct claim somewhere.
+            Defaults to None, updating in place without a validation copy.
         refit_every (int, optional): collected batches between refits.
             Defaults to ``10``.
         steps (int, optional): gradient steps per refit. Defaults to ``200``.
@@ -673,6 +713,7 @@ class RewardModelHook(TrainerHookBase):
         *,
         feedback: RewardFeedbackHook | None = None,
         labelled: TensorDictBase | None = None,
+        validation: TensorDictBase | None = None,
         refit_every: int = 10,
         steps: int = 200,
         lr: float = 3e-4,
@@ -692,6 +733,17 @@ class RewardModelHook(TrainerHookBase):
         self.provenance = provenance
         self.feedback = feedback
         self.labelled = labelled
+        if validation is not None:
+            if validation.ndim not in (2, 3) or not validation.numel():
+                raise ValueError("Validation needs nonempty episodes with a time axis.")
+            validation = validation.select("observation", "label")
+            labels = _binary_vector(
+                validation["label"], "validation label", validation.numel()
+            )
+            if not labels.any() or labels.all():
+                raise ValueError("Validation needs both positive and negative frames.")
+        self.validation = validation
+        self.rejected = 0
         self.refit_every = int(refit_every)
         self.steps = int(steps)
         self.lr = float(lr)
@@ -716,7 +768,22 @@ class RewardModelHook(TrainerHookBase):
         data = self._training_data()
         if data is None:
             return batch
-        self.last_loss = self._refit(data.get("observation"), data.get("label"))
+        classifier = self.classifier
+        if self.validation is not None:
+            # The collector holds the live module. Keep its parameters and buffers
+            # unchanged until a candidate passes every validation group.
+            classifier = deepcopy(self.classifier)
+            baseline = self._first_claims(classifier.eval())
+            classifier.train(self.classifier.training)
+        label = _binary_vector(data["label"], "training label", len(data))
+        self.last_loss = self._refit(classifier, data["observation"], label)
+        if self.validation is not None:
+            if not math.isfinite(self.last_loss) or not self._accept(
+                classifier, baseline
+            ):
+                self.rejected += 1
+                return batch
+            self.classifier.load_state_dict(classifier.state_dict())
         self.provenance.version += 1
         self.refits += 1
         members = self.replay_buffer._rbs
@@ -762,14 +829,50 @@ class RewardModelHook(TrainerHookBase):
         data = torch.cat(parts)
         return data if data.shape[0] else None
 
-    def _refit(self, observation: torch.Tensor, label: torch.Tensor) -> float:
+    @torch.no_grad()
+    def _first_claims(self, classifier: nn.Module) -> TensorDictBase:
+        data = self.validation
+        flat = data.reshape(-1)
+        outputs = [
+            classifier(chunk) for chunk in flat["observation"].split(self.batch_size)
+        ]
+        prob, pred = (torch.cat(parts) for parts in zip(*outputs))
+        _probabilities(prob, len(flat))
+        claim = _binary_vector(pred, "validation prediction", len(flat)).view(
+            data.shape
+        )
+        truth = (
+            data["label"].reshape(data.shape).to(device=claim.device, dtype=torch.bool)
+        )
+        first = claim & (claim.cumsum(-1) == 1)
+        return TensorDict(
+            correct=(first & truth).sum((-1, -2)),
+            wrong=(first & ~truth).sum((-1, -2)),
+            batch_size=data.shape[:-2],
+        )
+
+    def _accept(self, candidate: nn.Module, baseline: TensorDictBase) -> bool:
+        try:
+            current = self._first_claims(candidate.eval())
+        except ValueError:
+            # Malformed validation predictions cannot replace a valid classifier.
+            return False
+        return bool(
+            current["correct"].any()
+            & (current["correct"] >= baseline["correct"]).all()
+            & (current["wrong"] <= baseline["wrong"]).all()
+        )
+
+    def _refit(
+        self, classifier: nn.Module, observation: torch.Tensor, label: torch.Tensor
+    ) -> float:
         label = label.float().reshape(-1)
         pos_weight = (1 - label).sum() / label.sum().clamp_min(1)
         # With only positives, use ordinary BCE rather than zeroing the objective.
         pos_weight = torch.where(
             pos_weight > 0, pos_weight, torch.ones_like(pos_weight)
         )
-        optimizer = torch.optim.Adam(self.classifier.parameters(), lr=self.lr)
+        optimizer = torch.optim.Adam(classifier.parameters(), lr=self.lr)
         loss = torch.zeros(())
         with torch.enable_grad():
             for _ in range(self.steps):
@@ -778,7 +881,7 @@ class RewardModelHook(TrainerHookBase):
                     (min(self.batch_size, len(label)),),
                     generator=self.generator,
                 )
-                logits = self.classifier.logits(
+                logits = classifier.logits(
                     observation[rows.to(observation.device)]
                 ).squeeze(-1)
                 loss = nn.functional.binary_cross_entropy_with_logits(
@@ -826,7 +929,8 @@ class RewardModelHook(TrainerHookBase):
         ]
         prob = torch.cat([chunk_prob for chunk_prob, _ in outputs])
         pred = torch.cat([chunk_pred for _, chunk_pred in outputs])
-        pred = pred.reshape(-1).to(open_rows.device)
+        prob = _probabilities(prob, size)
+        pred = _binary_vector(pred, "prediction", size).to(open_rows.device)
         changed = (pred != (stored.get(self.reward_key).reshape(-1) > 0)) & open_rows
         rows = index[open_rows]
         failure = stored.get(FAILURE_KEY, None)
@@ -855,6 +959,7 @@ class RewardModelHook(TrainerHookBase):
         return {
             "reward_model/version": float(self.provenance.version),
             "reward_model/refits": float(self.refits),
+            "reward_model/rejected": float(self.rejected),
             "reward_model/relabelled": float(self.relabelled),
             "reward_model/refit_loss": self.last_loss,
         }
@@ -865,6 +970,7 @@ class RewardModelHook(TrainerHookBase):
             "version": self.provenance.version,
             "batch_id": self._batch_id,
             "refits": self.refits,
+            "rejected": self.rejected,
             "relabelled": self.relabelled,
             "generator": self.generator.get_state(),
         }
@@ -874,6 +980,7 @@ class RewardModelHook(TrainerHookBase):
         self.provenance.version = int(state_dict["version"])
         self._batch_id = int(state_dict["batch_id"])
         self.refits = int(state_dict["refits"])
+        self.rejected = int(state_dict.get("rejected", 0))
         self.relabelled = int(state_dict["relabelled"])
         self.generator.set_state(state_dict["generator"])
 
@@ -887,8 +994,13 @@ class HumanFeedbackLogger(TrainerHookBase):
 
     Reports intervention rate over recent frames and cumulative human time
     (intervention frames / control frequency + questions * query seconds).
-    With ``oracle_key``, also counts false claims and missed successes;
-    ``reward/false_claim_rate`` is false claims divided by true failures.
+    With ``oracle_key``, also counts false claims and missed successes.
+    ``reward/false_claim_rate`` divides false claims by all true failures.
+    Among all claimed successes, ``reward/precision`` is the fraction that
+    are correct and ``reward/false_discovery_rate`` is the fraction that
+    are incorrect. Both are zero until the first claim. ``reward/recall``
+    counts the fraction of true successes detected, or zero before the first
+    true success. These metrics accumulate across batches.
 
     Replay audits report each member's label-error rate and false-positive count.
     Episode-end entries, when present, supply ``train/episode_success`` and
@@ -971,8 +1083,10 @@ class HumanFeedbackLogger(TrainerHookBase):
         if batch is None:
             return None
         batch = batch.reshape(-1)
-        self._batches += 1
         frames = batch.shape[0]
+        if self.oracle_key is not None:
+            truth = _binary_vector(batch.get(self.oracle_key), "oracle label", frames)
+        self._batches += 1
         intervention = batch.get(self.intervention_key, None)
         intervened = int(intervention.sum()) if intervention is not None else 0
         self.frames += frames
@@ -989,12 +1103,16 @@ class HumanFeedbackLogger(TrainerHookBase):
         self.claims += int(claimed.sum())
         out["reward/claims"] = float(self.claims)
         if self.oracle_key is not None:
-            truth = batch.get(self.oracle_key).reshape(-1).bool()
             self.false_claims += int((claimed & ~truth).sum())
             self.missed += int((~claimed & truth).sum())
             self.failures += int((~truth).sum())
             out["reward/false_claims"] = float(self.false_claims)
             out["reward/false_claim_rate"] = self.false_claims / max(self.failures, 1)
+            denominator = max(self.claims, 1)
+            correct = self.claims - self.false_claims
+            out["reward/precision"] = correct / denominator
+            out["reward/recall"] = correct / max(correct + self.missed, 1)
+            out["reward/false_discovery_rate"] = self.false_claims / denominator
             out["reward/missed"] = float(self.missed)
             if (
                 self.replay_buffer is not None
