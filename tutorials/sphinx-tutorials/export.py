@@ -28,7 +28,7 @@ or torchrl installed.
 
 Fortunately, PyTorch provides a full ecosystem of solutions to export code and trained models to devices and
 hardwares, and TorchRL is fully equipped to interact with it.
-It is possible to choose from a varied set of backends, including ONNX or AOTInductor examplified in this tutorial.
+It is possible to choose from a varied set of backends. This tutorial shows AOTInductor, ExecuTorch and ONNX.
 This tutorial gives a quick overview of how a trained model can be isolated and shipped as a standalone executable
 to be exported on hardware.
 
@@ -355,6 +355,43 @@ with TemporaryDirectory() as tmpdir:
 print(compiled_module(pixels=pixels))
 
 #####################################
+# ExecuTorch: Run your policy on a device without PyTorch
+# -------------------------------------------------------
+#
+# `ExecuTorch <https://docs.pytorch.org/executorch/stable/index.html>`_ is PyTorch's solution for deploying models on
+# devices such as robots, phones and microcontrollers. It starts from the same exported program as AOTInductor and
+# writes a single ``.pte`` file. A small C++ library runs this file without Python and without PyTorch.
+#
+# .. note:: ``pip install executorch`` also installs the PyTorch release that it was built with. If you need another
+#    PyTorch version, save the program with ``torch.export.save`` and load it with ``torch.export.load`` in a separate
+#    environment.
+#
+# This example is for Arm and x86 CPUs. XNNPACK runs the layers that it supports, and ExecuTorch's own kernels run the
+# rest. For other hardware, follow the page of its
+# `backend <https://docs.pytorch.org/executorch/stable/backends-overview.html>`_.
+#
+# .. code-block:: python
+#
+#    from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPartitioner
+#    from executorch.exir import to_edge_transform_and_lower
+#    from executorch.runtime import Runtime
+#
+#    to_edge_transform_and_lower(
+#        exported_policy, partitioner=[XnnpackPartitioner()]
+#    ).to_executorch().save("policy.pte")
+#
+#    # Check the file from Python before you load it in C++.
+#    method = Runtime.get().load_program("policy.pte").load_method("forward")
+#    (action,) = method.execute([pixels])
+#
+# Export the policy with ``set_exploration_type("DETERMINISTIC")``, as above. ExecuTorch does not support the random
+# operators of the stochastic version.
+#
+# The inputs and outputs of the file have no names. They follow the order of ``kwargs`` and of the policy's output keys.
+# See `Using ExecuTorch with C++ <https://docs.pytorch.org/executorch/stable/using-executorch-cpp.html>`_ to load the
+# file on the device.
+
+#####################################
 #
 # Exporting TorchRL models with ONNX
 # ----------------------------------
@@ -471,20 +508,21 @@ with TemporaryDirectory() as tmpdir:
 # ----------
 #
 # In this tutorial, we learned how to export TorchRL modules using various backends such as PyTorch's built-in export
-# functionality, ``AOTInductor``, and ``ONNX``.
+# functionality, ``AOTInductor``, ``ExecuTorch`` and ``ONNX``.
 # We demonstrated how to export a policy trained on an Atari game and run it on a pytorch-free setting using the ``ALE``
 # library. We also compared the performance of the original TorchRL instance with the exported ONNX model.
 #
 # Key takeaways:
 #
 # - Exporting TorchRL modules allows for deployment on devices without PyTorch installed.
-# - AOTInductor and ONNX provide alternative backends for exporting models.
+# - AOTInductor, ExecuTorch and ONNX provide alternative backends for exporting models.
 # - Optimizing ONNX models can improve performance.
 #
 # Further reading and learning steps:
 #
 # - Check out the official documentation for PyTorch's `export functionality <https://pytorch.org/docs/stable/export.html>`_,
-#   `AOTInductor <https://pytorch.org/tutorials/recipes/torch_export_aoti_python.html>`_, and
+#   `AOTInductor <https://pytorch.org/tutorials/recipes/torch_export_aoti_python.html>`_,
+#   `ExecuTorch <https://docs.pytorch.org/executorch/stable/index.html>`_, and
 #   `ONNX <https://pytorch.org/tutorials/beginner/onnx/intro_onnx.html>`_ for more
 #   information.
 # - Experiment with deploying exported models on different devices.
