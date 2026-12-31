@@ -479,6 +479,21 @@ class TestQValue:
         assert values.shape == in_values.shape
         assert (values == in_values).all()
 
+    def test_qvalue_one_hot_ties(self):
+        # tied values must still give a single action, with its own value
+        module = QValueModule(action_space="one-hot")
+        values = torch.tensor([[1.0, 3.0, 3.0], [2.0, 2.0, 2.0]])
+        action, _, chosen_action_value = module(values)
+        assert (action.sum(-1) == 1).all()
+        assert (chosen_action_value == torch.tensor([[3.0], [2.0]])).all()
+
+    def test_distributional_qvalue_one_hot_ties(self):
+        module = DistributionalQValueModule(
+            action_space="one-hot", support=torch.tensor([0.0, 1.0])
+        )
+        action, _ = module(torch.zeros(4, 2, 3).log_softmax(-2))
+        assert (action.sum(-1) == 1).all()
+
     @pytest.mark.parametrize("action_space", ["categorical", "one-hot"])
     @pytest.mark.parametrize("action_n", [2, 3, 4, 5])
     def test_qvalue_mask(self, action_space, action_n):
@@ -631,8 +646,7 @@ def test_value_based_policy(device):
     obs = torch.zeros(2, obs_dim, device=device)
     td = TensorDict(batch_size=[2], source={"observation": obs})
     action = actor(td).get("action")
-    with pytest.raises(AssertionError):
-        assert (action.sum(-1) == 1).all()
+    assert (action.sum(-1) == 1).all()
 
 
 @pytest.mark.parametrize("spec", [None, OneHot(3), MultiOneHot([3, 2])])

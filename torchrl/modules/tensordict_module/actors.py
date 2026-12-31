@@ -9,6 +9,7 @@ from typing import Literal
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from tensordict import TensorDictBase, unravel_key
 from tensordict.nn import (
     CompositeDistribution,
@@ -1030,8 +1031,8 @@ class QValueModule(TensorDictModuleBase):
 
     @staticmethod
     def _one_hot(value: torch.Tensor) -> torch.Tensor:
-        out = (value == value.max(dim=-1, keepdim=True)[0]).to(torch.long)
-        return out
+        # argmax breaks ties: exactly one action must be selected
+        return F.one_hot(value.argmax(dim=-1), value.shape[-1])
 
     @staticmethod
     def _categorical(value: torch.Tensor) -> torch.Tensor:
@@ -1234,8 +1235,7 @@ class DistributionalQValueModule(QValueModule):
         if not isinstance(support, torch.Tensor):
             raise TypeError(f"got support of type {support.__class__.__name__}")
         value = self._support_expected(value)
-        out = (value == value.max(dim=-1, keepdim=True)[0]).to(torch.long)
-        return out
+        return F.one_hot(value.argmax(dim=-1), value.shape[-1])
 
     def _mult_one_hot(self, value: torch.Tensor, support=None) -> torch.Tensor:
         if support is None:
