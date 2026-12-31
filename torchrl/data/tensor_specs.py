@@ -4959,6 +4959,7 @@ class MultiCategorical(Categorical):
                     )
                 return torch.nested.nested_tensor(rows)
             nvec = widths
+        val = val.to(torch.long)
         return torch.cat(
             [
                 torch.nn.functional.one_hot(val[..., i], n).bool()
