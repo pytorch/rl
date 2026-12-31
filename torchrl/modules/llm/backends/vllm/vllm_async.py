@@ -31,6 +31,7 @@ from torchrl._utils import implement_for, logger as torchrl_logger
 # Import RLvLLMEngine and shared utilities
 from .base import RLvLLMEngine
 from .vllm_plugin import FP32_OVERRIDES_ENV_VAR
+from .vllm_utils import get_open_port
 
 
 _has_vllm = True
@@ -1229,17 +1230,9 @@ class AsyncVLLM(RLvLLMEngine):
 
     def get_master_port(self) -> int:
         """Get the master port for weight synchronization."""
-        # Cache the port like V1 does to ensure consistency
+        # All replicas in this service must rendezvous on the same port.
         if not hasattr(self, "_cached_master_port"):
-            if _has_vllm:
-                try:
-                    from vllm.utils import get_open_port
-
-                    self._cached_master_port = get_open_port()
-                except ImportError:
-                    self._cached_master_port = 29500  # Default port if import fails
-            else:
-                self._cached_master_port = 29500  # Default port
+            self._cached_master_port = get_open_port()
         return self._cached_master_port
 
     def _init_weight_transfer_workers(self, init_info: dict) -> list[Any]:

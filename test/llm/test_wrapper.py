@@ -9,6 +9,7 @@ import dataclasses
 import gc
 import importlib.util
 import math
+import socket
 import sys
 import threading
 import time
@@ -396,6 +397,20 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
     service._trainer_nccl_group = object()
     service.actors = [_FakeVLLMActor(events)]
     return service
+
+
+def test_async_vllm_master_port_per_service(monkeypatch):
+    first = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    second = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    with socket.socket() as listener:
+        port = first.get_master_port()
+        listener.bind((first.get_master_address(), port))
+        assert first.get_master_port() == port
+        assert second.get_master_port() != port
 
 
 def test_async_vllm_trainer_error_before_worker_timeout(monkeypatch):
