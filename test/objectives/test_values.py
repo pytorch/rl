@@ -420,6 +420,37 @@ class TestValues:
         assert torch.isfinite(actual["advantage"]).all()
         assert torch.isfinite(actual["value_target"]).all()
 
+    @pytest.mark.parametrize("at_call_time", [False, True])
+    def test_shifted_gae_time_dim(self, at_call_time):
+        # Time-first data without a dimension named "time".
+        torch.manual_seed(0)
+        T, B = 5, 2
+        value_net = TensorDictModule(
+            nn.Linear(3, 1), in_keys=["obs"], out_keys=["state_value"]
+        )
+        obs = torch.randn(T + 1, B, 3)
+        done = torch.zeros(T, B, 1, dtype=torch.bool)
+        td = TensorDict(
+            {
+                "obs": obs[:-1],
+                "next": {
+                    "obs": obs[1:],
+                    "reward": torch.randn(T, B, 1),
+                    "done": done,
+                    "terminated": done.clone(),
+                },
+            },
+            [T, B],
+        )
+        kwargs = {"gamma": 0.9, "lmbda": 0.95, "value_network": value_net}
+        expected = GAE(**kwargs)(td.transpose(0, 1).contiguous())["advantage"]
+
+        if at_call_time:
+            out = GAE(**kwargs, shifted=True)(td, time_dim=0)
+        else:
+            out = GAE(**kwargs, shifted=True, time_dim=0)(td)
+        torch.testing.assert_close(out["advantage"].transpose(0, 1), expected)
+
     def test_shifted_gae_accepts_noncanonical_strides(self):
         torch.manual_seed(0)
         value_net = TensorDictModule(

@@ -859,21 +859,24 @@ class ValueEstimatorBase(TensorDictModuleBase):
         vmap_randomness: str = "error",
         *,
         value_net: TensorDictModuleBase | None = None,
+        time_dim: int | None = None,
     ):
         # ``single_call`` is either ``False`` or requests the budgeted shifted path.
         if value_net is None:
             value_net = self.value_network
         in_keys = value_net.in_keys
         if single_call:
-            try:
-                ndim = list(data.names).index("time") + 1
-            except ValueError:
-                if rl_warnings():
-                    logger.warning(
-                        "Got a tensordict without a time-marked dimension, assuming time is along the last dimension. "
-                        "This warning can be turned off by setting the environment variable RL_WARNINGS to False."
-                    )
-                ndim = data.ndim
+            if (
+                time_dim is None
+                and getattr(self, "time_dim", None) is None
+                and "time" not in data.names
+                and rl_warnings()
+            ):
+                logger.warning(
+                    "Got a tensordict without a time-marked dimension, assuming time is along the last dimension. "
+                    "This warning can be turned off by setting the environment variable RL_WARNINGS to False."
+                )
+            ndim = self._get_time_dim(time_dim, data) + 1
         else:
             ndim = None
         data = self._sanitize_next_obs_nan(data, in_keys)
@@ -2503,6 +2506,7 @@ class GAE(ValueEstimatorBase):
                     value_key=self.tensor_keys.value,
                     detach_next=True,
                     vmap_randomness=self.vmap_randomness,
+                    time_dim=time_dim,
                 )
                 if shifted_valid is not None:
                     tensordict.set("shifted_valid", shifted_valid)
@@ -2788,6 +2792,7 @@ class GAE(ValueEstimatorBase):
                     value_key=self.tensor_keys.value,
                     detach_next=True,
                     vmap_randomness=self.vmap_randomness,
+                    time_dim=time_dim,
                 )
                 if shifted_valid is not None:
                     tensordict.set("shifted_valid", shifted_valid)
@@ -3295,6 +3300,7 @@ class VTrace(ValueEstimatorBase):
                     value_key=self.tensor_keys.value,
                     detach_next=True,
                     vmap_randomness=self.vmap_randomness,
+                    time_dim=time_dim,
                 )
                 if valid is not None:
                     tensordict.set("shifted_valid", valid)
