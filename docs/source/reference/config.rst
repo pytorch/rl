@@ -479,6 +479,7 @@ Replay Buffer and Storage Configurations
     SliceSamplerWithoutReplacementConfig
     StreamingSliceSamplerConfig
     SubgoalTripletConfig
+    DatasetStorageConfig
     ListStorageConfig
     TensorStorageConfig
     LazyTensorStorageConfig

@@ -10,6 +10,7 @@ import time
 from numbers import Real
 from typing import Any
 
+from torchrl.data.replay_buffers.storages import Storage
 from torchrl.data.replay_buffers.utils import INT_CLASSES
 
 from .base import ReplayBuffer
@@ -64,6 +65,12 @@ class RateLimitedReplayBuffer(ReplayBuffer):
         self._reserved_sample_count_value = 0
         self._sample_wait_count_value = 0
         super().__init__(**kwargs)
+
+    def _maybe_make_storage(self, storage, compilable) -> Storage:
+        storage = super()._maybe_make_storage(storage, compilable)
+        if storage.read_only:
+            raise ValueError("RateLimitedReplayBuffer requires writable storage.")
+        return storage
 
     @classmethod
     def _ServiceClass(cls, service_backend, *args, **kwargs):

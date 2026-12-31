@@ -18,7 +18,7 @@ from tensordict.utils import NestedKey
 
 from torchrl.data.replay_buffers.replay_buffers import TensorDictReplayBuffer
 from torchrl.data.replay_buffers.samplers import RandomSampler, Sampler
-from torchrl.data.replay_buffers.storages import Storage
+from torchrl.data.replay_buffers.storages import DatasetStorage, Storage
 
 try:
     from enum import StrEnum  # Python >= 3.11
@@ -362,6 +362,8 @@ class HERReplayBuffer(TensorDictReplayBuffer):
     # -- sampling ------------------------------------------------------------
 
     def _sample(self, batch_size: int) -> tuple[Any, dict]:
+        if isinstance(self._storage, DatasetStorage):
+            raise ValueError("HERReplayBuffer would scan all rows of DatasetStorage.")
         self._validate_storage_keys()
         data, info = super()._sample(batch_size)
 

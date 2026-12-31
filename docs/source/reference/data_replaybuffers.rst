@@ -51,6 +51,38 @@ discovery and buffer lifecycle.
     RemoteTensorDictReplayBuffer
 
 
+Sampling an existing dataset
+----------------------------
+
+:meth:`ReplayBuffer.from_dataset` mounts a fixed, map-style dataset through
+:class:`DatasetStorage`. Each row must be an unbatched TensorDict. Mounting
+reads only the length, so keep the row order fixed and reopen the same snapshot
+on resume. Replay reserves ``index`` and ``index_generation``. For LeRobot,
+use ``LeRobotDatasetAdapter(key_map={"index": "source_index"})`` before calling
+``from_external``.
+
+    >>> import torch
+    >>> from tensordict import TensorDict
+    >>> from torchrl.data import OfflineToOnlineReplayBuffer, ReplayBuffer
+    >>> demos = ReplayBuffer.from_dataset(TensorDict({"obs": torch.zeros(16)}, [16]))
+    >>> replay = OfflineToOnlineReplayBuffer(demos, online_capacity=100, offline_fraction=0.25)
+    >>> _ = replay.extend(TensorDict({"obs": torch.ones(10)}, [10]))
+    >>> replay.sample(8)["obs"].sum()
+    tensor(6.)
+
+Random and prioritized sampling work directly. For :class:`SliceSampler`, pass
+``cache_values=True`` and one ``ends`` flag or ``trajectories`` ID per row.
+Set the final end flag to true for a recording that stops at the last row.
+Otherwise a slice may wrap back to the first row. Fragmented slice sampling,
+``PromptGroupSampler``, ``StalenessAwareSampler`` and ``HERReplayBuffer``
+require scanning the archive and are unsupported. Use a writable online buffer
+for insert-based rate limiting.
+
+For batched I/O, see the ownership requirements of :class:`DatasetStorage`.
+Implementing ``read_batch(index)`` opts into returning an independently writable
+batch without a defensive copy. Use PyTorch's ``__getitems__`` if the reader
+can return views into the archive.
+
 Exporting replay data
 ---------------------
 

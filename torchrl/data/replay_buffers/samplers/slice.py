@@ -14,7 +14,7 @@ from tensordict import is_tensor_collection
 from tensordict.utils import NestedKey, unravel_key
 
 from torchrl._utils import _replace_last, logger
-from torchrl.data.replay_buffers.storages import Storage, TensorStorage
+from torchrl.data.replay_buffers.storages import DatasetStorage, Storage, TensorStorage
 from torchrl.data.replay_buffers.utils import (
     _auto_device,
     _end_to_start_stop,
@@ -37,6 +37,10 @@ class SliceSampler(Sampler):
     .. note:: `SliceSampler` can be slow to retrieve the trajectory indices. To accelerate
         its execution, prefer using `end_key` over `traj_key`, and consider the following
         keyword arguments: :attr:`compile`, :attr:`cache_values` and :attr:`use_gpu`.
+
+    For :class:`~torchrl.data.DatasetStorage`, pass ``cache_values=True`` and a
+    one-dimensional ``ends`` or ``trajectories`` tensor with one entry per row.
+    Fragmented sampling would require a full scan and is unsupported.
 
     Keyword Args:
         replacement (bool, optional): if ``False``, the call is dispatched to
@@ -525,6 +529,7 @@ class SliceSampler(Sampler):
                 at_capacity=True,
             )
             self._cache["static-stop-and-length"] = vals
+            self._static_shape = trajectories.shape
 
         elif ends is not None:
             if traj_key is not None or end_key or end_keys:
@@ -539,6 +544,7 @@ class SliceSampler(Sampler):
                 )
             vals = self._find_start_stop_traj(end=ends, at_capacity=True)
             self._cache["static-stop-and-length"] = vals
+            self._static_shape = ends.shape
 
         else:
             if traj_key is not None:
@@ -571,7 +577,8 @@ class SliceSampler(Sampler):
             self._get_index = torch.compile(self._get_index, **kwargs)
 
     def __getstate__(self):
-        if get_spawning_popen() is not None and self.cache_values:
+        static = self._cache.get("static-stop-and-length")
+        if get_spawning_popen() is not None and self.cache_values and static is None:
             logger.warning(
                 f"It seems you are sharing a {type(self).__name__} across processes with "
                 f"cache_values=True. "
@@ -581,7 +588,9 @@ class SliceSampler(Sampler):
                 f"which will cause synchronization issues."
             )
         state = super().__getstate__()
-        state["_cache"] = {}
+        # Explicit boundaries are constructor inputs. A worker cannot
+        # reconstruct them from a dataset without reading the entire archive.
+        state["_cache"] = {} if static is None else {"static-stop-and-length": static}
         return state
 
     def extend(self, index: torch.Tensor) -> None:
@@ -798,7 +807,20 @@ class SliceSampler(Sampler):
 
     def _get_stop_and_length(self, storage, fallback=True):
         if self.cache_values and "static-stop-and-length" in self._cache:
+            if isinstance(storage, DatasetStorage) and self._static_shape != (
+                len(storage),
+            ):
+                raise ValueError(
+                    f"Expected one boundary per dataset row with shape ({len(storage)},), "
+                    f"got {tuple(self._static_shape)}."
+                )
             return self._cache.get("static-stop-and-length")
+
+        if isinstance(storage, DatasetStorage):
+            raise ValueError(
+                "SliceSampler requires explicit boundaries for DatasetStorage. "
+                "Provide static ends or trajectories with cache_values=True."
+            )
 
         if getattr(self, "_traj_key_auto", False):
             self._resolve_traj_key(storage)
@@ -924,6 +946,8 @@ class SliceSampler(Sampler):
             return 0
         seq_length, _ = self._adjusted_batch_size(batch_size)
         if self.fragmented:
+            if isinstance(storage, DatasetStorage):
+                raise ValueError("DatasetStorage does not support fragmented sampling.")
             if getattr(self, "_traj_key_auto", False):
                 self._resolve_traj_key(storage)
             if not self._fetch_traj or self.traj_key is None:
@@ -986,6 +1010,8 @@ class SliceSampler(Sampler):
     def _sample_fragmented(
         self, storage: Storage, batch_size: int
     ) -> tuple[tuple[torch.Tensor, ...], dict[str, Any]]:
+        if isinstance(storage, DatasetStorage):
+            raise ValueError("DatasetStorage does not support fragmented sampling.")
         if len(storage) == 0:
             raise RuntimeError("Cannot sample from an empty storage.")
         if getattr(self, "_traj_key_auto", False):

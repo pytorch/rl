@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from tensordict import is_tensor_collection, TensorDict
 from tensordict.utils import NestedKey
-from torchrl.data.replay_buffers.storages import Storage
+from torchrl.data.replay_buffers.storages import DatasetStorage, Storage
 
 _EMPTY_STORAGE_ERROR = "Cannot sample from an empty storage."
 
@@ -193,6 +193,10 @@ class PromptGroupSampler(Sampler):
         return [tuple(value) if isinstance(value, list) else value for value in values]
 
     def _maybe_build_index(self, storage: Storage) -> None:
+        if isinstance(storage, DatasetStorage):
+            raise ValueError(
+                "PromptGroupSampler would scan all rows of DatasetStorage."
+            )
         length = len(storage)
         if (
             self.cache_groups

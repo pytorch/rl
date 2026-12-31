@@ -40,14 +40,20 @@ from tensordict import (
     tensorclass,
     TensorDict,
     TensorDictBase,
+    UnbatchedTensor,
 )
 from torch import multiprocessing as mp
 from torch.utils._pytree import tree_flatten, tree_map
+from torch.utils.data import Dataset
 from torchrl.data import (
     CompressedListStorage,
+    DatasetStorage,
+    HERReplayBuffer,
+    PromptGroupSampler,
     RateLimitedReplayBuffer,
     ReplayBuffer,
     Sequence,
+    StalenessAwareSampler,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
 )
@@ -67,6 +73,254 @@ from torchrl.data.replay_buffers.storages import (
 from torchrl.data.replay_buffers.utils import tree_iter
 from torchrl.data.replay_buffers.writers import RoundRobinWriter
 from torchrl.testing import capture_log_records, get_default_devices, make_tc
+
+
+class TestDatasetStorage:
+    def test_mount_and_sample(self):
+        rows = TensorDict({"x": torch.arange(5)}, [5])
+        reads = []
+
+        class Rows(Dataset):
+            def __len__(self):
+                return len(rows)
+
+            def __getitem__(self, i):
+                reads.append(i)
+                return rows[i]
+
+        rb = TensorDictReplayBuffer.from_dataset(Rows())
+        assert len(rb) == 5
+        with pytest.raises(RuntimeError, match="writing"):
+            rb.extend(rows)
+        with pytest.raises(RuntimeError, match="read-only"):
+            rb.set_("x", torch.zeros(5))
+        assert not reads
+        assert rb.write_count == 0
+
+        sample = rb.sample(8)
+        assert reads == sample["index"].tolist()
+        assert torch.equal(sample["x"], sample["index"])
+        sample.zero_()
+        rb[-1].zero_()
+        assert torch.equal(rows["x"], torch.arange(5))
+
+    @pytest.mark.parametrize("factory", [False, True])
+    def test_explicit_storage_rejects_mutable_writer(self, factory):
+        storage = DatasetStorage(TensorDict({"x": torch.arange(5)}, [5]))
+        rb = TensorDictReplayBuffer(storage=(lambda: storage) if factory else storage)
+        with pytest.raises(TypeError, match="ImmutableDatasetWriter"):
+            rb.set_writer(RoundRobinWriter())
+        with pytest.raises(RuntimeError, match="writing"):
+            rb.add(TensorDict({"x": 7}, []))
+        assert rb.write_count == 0
+
+    @pytest.mark.parametrize("collated", [False, True])
+    def test_batched_read(self, collated):
+        rows = TensorDict({"x": torch.arange(5)}, [5])
+
+        class Rows(Dataset):
+            def __len__(self):
+                return len(rows)
+
+            def __getitems__(self, indices):
+                if collated:
+                    return rows[indices]
+                return [rows[i] for i in indices]
+
+        storage = DatasetStorage(Rows())
+        batch = storage[torch.tensor([3, 0, 3])]
+        batch["x"][0] = -1
+        assert batch["x"].tolist() == [-1, 0, 3]
+        assert storage[1:5:2]["x"].tolist() == [1, 3]
+
+    def test_owned_batch(self):
+        class Rows(Dataset):
+            def __len__(self):
+                return 10
+
+            def read_batch(self, index):
+                assert index.dtype == torch.long and index.device.type == "cpu"
+                self.batch = TensorDict({"x": index.square()}, [index.numel()])
+                return self.batch
+
+        dataset = Rows()
+        batch = DatasetStorage(dataset)[torch.tensor([3, 5, 3], dtype=torch.int32)]
+        assert batch["x"].data_ptr() == dataset.batch["x"].data_ptr()
+        batch["x"][0] = -1
+        assert batch["x"].tolist() == [-1, 25, 9]
+
+    def test_tensordict_gather_is_independent(self):
+        rows = TensorDict({"x": torch.arange(4)}, [4])
+        batch = DatasetStorage(rows)[torch.tensor([[1, 1], [0, 3]])]
+        batch["x"][0, 0] = -1
+        assert batch["x"].tolist() == [[-1, 1], [0, 3]]
+        assert rows["x"].tolist() == [0, 1, 2, 3]
+
+    @pytest.mark.parametrize("as_list", [False, True])
+    def test_transform_preserves_shared_leaves(self, as_list):
+        rows = TensorDict(
+            {
+                "x": torch.arange(4),
+                ("meta", "calibration"): UnbatchedTensor(torch.ones(2)),
+                "notes": NonTensorData({"value": [1]}),
+            },
+            [4],
+        )
+
+        def transform(batch):
+            batch["meta", "calibration"].zero_()
+            batch[0]["notes"]["value"][0] = 2
+            return batch
+
+        rb = ReplayBuffer.from_dataset(
+            list(rows) if as_list else rows, transform=transform
+        )
+        sample = rb.sample(3)
+        assert not sample["meta", "calibration"].any()
+        assert sample[0]["notes"]["value"] == [2]
+        assert rows["meta", "calibration"].all()
+        assert rows[0]["notes"]["value"] == [1]
+
+    def test_precollated_view_is_independent(self):
+        rows = TensorDict({"x": torch.arange(4)}, [4])
+
+        class Rows(Dataset):
+            def __len__(self):
+                return len(rows)
+
+            def __getitems__(self, indices):
+                return rows[indices[0] : indices[-1] + 1]
+
+        batch = DatasetStorage(Rows())[1:3]
+        batch.zero_()
+        assert rows["x"].tolist() == [0, 1, 2, 3]
+
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_heterogeneous_rows(self, lazy):
+        rows = [
+            TensorDict({"x": torch.ones(2), "aux": 7}, []),
+            TensorDict({"x": torch.ones(3)}, []),
+        ]
+        storage = DatasetStorage(
+            LazyStackedTensorDict.lazy_stack(rows) if lazy else rows
+        )
+        batch = storage[[0, 1, 0]]
+        assert batch[0]["aux"] == 7
+        assert "aux" not in batch[1].keys()
+        assert batch[1]["x"].tolist() == [1, 1, 1]
+        batch[0].zero_()
+        assert batch[2]["aux"] == rows[0]["aux"] == 7
+
+    def test_index_bounds(self):
+        class Rows(Dataset):
+            def __len__(self):
+                return 4
+
+            def __getitem__(self, i):
+                return TensorDict({"x": i}, [])
+
+        storage = DatasetStorage(Rows())
+        assert storage[-1]["x"] == 3
+        assert storage[[[-1, 0], [-4, -1]]]["x"].tolist() == [[3, 0], [0, 3]]
+        for index in (4, [4], [-5], [0, 4], slice(1, 1)):
+            with pytest.raises(IndexError):
+                storage[index]
+
+    @pytest.mark.parametrize("layout", ["flat", "batch_time"])
+    def test_slice_read_once(self, layout):
+        class Rows(Dataset):
+            calls = 0
+
+            def __len__(self):
+                return 4
+
+            def read_batch(self, index):
+                self.calls += 1
+                return TensorDict(
+                    {
+                        "x": index.clone(),
+                        "read": torch.full_like(index, self.calls),
+                        "is_init": (index == 1).unsqueeze(-1),
+                        ("next", "done"): (index == 2).unsqueeze(-1),
+                    },
+                    [index.numel()],
+                )
+
+        rows = Rows()
+        sampler = SliceSampler(
+            slice_len=4,
+            ends=torch.tensor([False, False, False, True]),
+            cache_values=True,
+            output_layout=layout,
+        )
+        rb = TensorDictReplayBuffer.from_dataset(rows, sampler=sampler)
+        for draw in (1, 2):
+            sample = rb.sample(4)
+            assert sample["x"].flatten().tolist() == [0, 1, 2, 3]
+            assert sample["read"].eq(draw).all()
+            assert sample["is_init"].flatten().tolist() == [True, True, False, False]
+            assert sample["next", "done"].flatten().tolist() == [
+                False,
+                False,
+                True,
+                layout == "flat",
+            ]
+            assert rows.calls == draw
+
+    @pytest.mark.parametrize(
+        "options, message",
+        [
+            ({}, "explicit boundaries"),
+            ({"fragmented": True, "traj_key": "episode"}, "fragmented"),
+            ({"ends": torch.ones(3, dtype=torch.bool)}, "one boundary"),
+            ({"ends": torch.ones(4, 1, dtype=torch.bool)}, "one boundary"),
+            ({"trajectories": torch.zeros(6, dtype=torch.long)}, "one boundary"),
+        ],
+    )
+    def test_invalid_slice_sampler_does_not_read(self, options, message):
+        class Rows(Dataset):
+            def __len__(self):
+                return 4
+
+            def __getitem__(self, i):
+                pytest.fail("Unexpected dataset read")
+
+        sampler = SliceSampler(slice_len=2, cache_values=True, **options)
+        rb = ReplayBuffer.from_dataset(Rows(), sampler=sampler)
+        with pytest.raises(ValueError, match=message):
+            rb.can_sample(4)
+        with pytest.raises(ValueError, match=message):
+            rb.sample(4)
+
+    def test_lazy_gather_is_independent(self):
+        rows = LazyStackedTensorDict.lazy_stack(
+            [TensorDict({"x": i}, []) for i in range(3)]
+        )
+        batch = DatasetStorage(rows)[[2, 0, 2]]
+        batch[0].zero_()
+        assert batch["x"].tolist() == [0, 0, 2]
+        assert rows["x"].tolist() == [0, 1, 2]
+
+    def test_reserved_index(self):
+        rb = ReplayBuffer.from_dataset([TensorDict({"index": 42}, [])])
+        with pytest.raises(ValueError, match="Rename dataset fields"):
+            rb.sample(1)
+
+    def test_full_scan_samplers(self):
+        class Rows(Dataset):
+            def __len__(self):
+                return 8
+
+            def __getitem__(self, i):
+                pytest.fail("Unexpected dataset read")
+
+        for rb in (
+            ReplayBuffer.from_dataset(Rows(), sampler=PromptGroupSampler(num_groups=1)),
+            ReplayBuffer.from_dataset(Rows(), sampler=StalenessAwareSampler()),
+            HERReplayBuffer.from_dataset(Rows(), reward_fn=lambda td: td["reward"]),
+        ):
+            with pytest.raises(ValueError, match="scan all rows"):
+                rb.sample(2)
 
 
 class TestStorages:

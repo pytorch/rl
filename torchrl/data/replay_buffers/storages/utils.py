@@ -10,6 +10,7 @@ from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 
 from torchrl._utils import implement_for
 
+from .dataset import DatasetStorage
 from .ensemble import StorageEnsemble
 from .list import CompressedListStorage, LazyStackStorage, ListStorage
 from .store import StoreStorage
@@ -64,7 +65,9 @@ def _collate_id(x):
 
 
 def _get_default_collate(storage, _is_tensordict=False):
-    if isinstance(storage, (LazyStackStorage, TensorStorage, StoreStorage)):
+    if isinstance(
+        storage, (DatasetStorage, LazyStackStorage, TensorStorage, StoreStorage)
+    ):
         return _collate_id
     elif isinstance(storage, CompressedListStorage):
         return lazy_stack

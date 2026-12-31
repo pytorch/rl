@@ -67,10 +67,12 @@ from torchrl.data.replay_buffers.samplers import (
     PrioritizedSampler,
     RandomSampler,
     Sampler,
+    SliceSampler,
 )
 from torchrl.data.replay_buffers.samplers._trajectory import _FragmentedTrajectoryIndex
 from torchrl.data.replay_buffers.storages import (
     _get_default_collate,
+    DatasetStorage,
     ListStorage,
     Storage,
     StorageEnsemble,
@@ -82,7 +84,11 @@ from torchrl.data.replay_buffers.utils import (
     INT_CLASSES,
     pin_memory_output,
 )
-from torchrl.data.replay_buffers.writers import RoundRobinWriter, Writer
+from torchrl.data.replay_buffers.writers import (
+    ImmutableDatasetWriter,
+    RoundRobinWriter,
+    Writer,
+)
 from torchrl.envs.transforms.transforms import _InvertTransform, Compose, Transform
 
 T = TypeVar("T")
@@ -752,7 +758,15 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         already contains data, the priority trees are properly populated with default
         priorities for all existing entries.
         """
-        if isinstance(self._sampler, PrioritizedSampler) and len(self._storage) > 0:
+        sampler = self._sampler
+        # With sync=False the learner has its own tree. A read-only snapshot
+        # has no later inserts to initialize its priorities.
+        if (
+            self._storage.read_only
+            and getattr(self, "_prioritized_sampler", None) is not None
+        ):
+            sampler = self._prioritized_sampler
+        if isinstance(sampler, PrioritizedSampler) and len(self._storage) > 0:
             # Set default priorities for all existing data
             device = getattr(self._storage, "device", None)
             if device == "auto":
@@ -760,13 +774,11 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             indices = torch.arange(len(self._storage), dtype=torch.long, device=device)
             default_priorities = torch.full(
                 (len(self._storage),),
-                self._sampler.default_priority,
+                sampler.default_priority,
                 dtype=torch.float,
                 device=device,
             )
-            self._sampler.update_priority(
-                indices, default_priorities, storage=self._storage
-            )
+            sampler.update_priority(indices, default_priorities, storage=self._storage)
 
     def _maybe_make_storage(
         self, storage: Storage | Callable[[], Storage] | None, compilable
@@ -845,11 +857,15 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 "write_at(index, data) method."
             )
 
+    _default_writer = RoundRobinWriter
+
     def _maybe_make_writer(
         self, writer: Writer | Callable[[], Writer] | None
     ) -> Writer:
         if writer is None:
-            return RoundRobinWriter()
+            if self._storage.read_only:
+                return ImmutableDatasetWriter()
+            return self._default_writer(compilable=self._init_compilable)
         elif isinstance(writer, Writer):
             return writer
         elif callable(writer):
@@ -1032,6 +1048,8 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         """
         prev_storage = self._storage
+        if storage.read_only:
+            self._writer.register_storage(storage)
         self._storage = storage
         self._validate_consuming_sampler()
         self._get_collate_fn(collate_fn)
@@ -1043,8 +1061,8 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
     def set_writer(self, writer: Writer):
         """Sets a new writer in the replay buffer and returns the previous writer."""
         prev_writer = self._writer
+        writer.register_storage(self._storage)
         self._writer = writer
-        self._writer.register_storage(self._storage)
         return prev_writer
 
     @_maybe_delay_init
@@ -1779,8 +1797,15 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         return data
 
+    def _check_writable(self) -> None:
+        # Field updates below mutate a full storage view. On a dataset this
+        # would fetch the whole archive and silently modify a temporary batch.
+        if self._storage.read_only:
+            raise RuntimeError(f"{type(self._storage).__name__} is read-only.")
+
     @_maybe_delay_init
     def __setitem__(self, index, value) -> None:
+        self._check_writable()
         if isinstance(index, str) or (isinstance(index, tuple) and unravel_key(index)):
             self[:][index] = value
             return
@@ -1858,6 +1883,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
 
         """
         index = _to_numpy(index)
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].set_at_(key, value, index)
             self._storage._bump_mutation_revision()
@@ -1875,6 +1901,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self
 
         """
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].set_(key, value)
             self._storage._bump_mutation_revision()
@@ -1895,6 +1922,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self
 
         """
+        self._check_writable()
         with self._replay_lock:
             self._storage[:].update_(
                 input_dict_or_td,
@@ -2460,7 +2488,14 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
     def _sample(self, batch_size: int) -> tuple[Any, dict]:
         is_comp = is_compiling()
         nc = contextlib.nullcontext()
-        with self._replay_lock if not is_comp else nc, self._write_lock if not is_comp else nc:
+        reuse = isinstance(self._storage, DatasetStorage) and isinstance(
+            self._sampler, SliceSampler
+        )
+        with (
+            self._replay_lock if not is_comp else nc,
+            self._write_lock if not is_comp else nc,
+            self._storage._reuse_slice_read() if reuse else nc,
+        ):
             index, info = self._sampler.sample(self._storage, batch_size)
             if self._sample_unit is not None:
                 index, info = self._sample_unit.expand(index, info, self._storage)
@@ -2830,6 +2865,31 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self._prefetch and len(self._prefetch_queue)
         ):
             yield self.sample()
+
+    @classmethod
+    def from_dataset(
+        cls,
+        dataset: Dataset[TensorDictBase] | Sequence[TensorDictBase] | TensorDictBase,
+        **kwargs: Any,
+    ) -> Self:
+        """Sample a fixed map-style dataset without copying it into replay.
+
+        Args:
+            dataset (torch.utils.data.Dataset, Sequence[TensorDictBase] or TensorDictBase):
+                a fixed sequence of unbatched TensorDict rows. Rename any
+                ``index`` and ``index_generation`` fields before mounting. For
+                example, use ``LeRobotDatasetAdapter(key_map={"index": "source_index"})``
+                when importing native LeRobot frames.
+
+        Keyword Args:
+            **kwargs: other replay buffer arguments, such as ``sampler``,
+                ``batch_size`` and ``transform``. The buffer selects an
+                immutable writer for this storage.
+
+        Returns:
+            A read-only buffer backed by :class:`~torchrl.data.DatasetStorage`.
+        """
+        return cls(storage=DatasetStorage(dataset), **kwargs)
 
     def as_dataset(self, *, num_batches: int | None = None) -> ReplayBufferDataset:
         """Returns a :class:`torch.utils.data.IterableDataset` streaming batches from this buffer.

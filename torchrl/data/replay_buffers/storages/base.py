@@ -38,6 +38,8 @@ class Storage:
     """
 
     ndim = 1
+    #: Read-only storage requires an immutable writer and rejects field updates.
+    read_only: bool = False
     max_size: int
     supports_conditional_update: bool = False
     _default_checkpointer: StorageCheckpointerBase = StorageCheckpointerBase
