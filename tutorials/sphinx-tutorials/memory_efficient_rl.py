@@ -57,7 +57,7 @@ from tensordict.nn import TensorDictModule
 from torchrl.collectors import Collector
 from torchrl.data import LazyMemmapStorage, LazyTensorStorage, ReplayBuffer
 from torchrl.data.replay_buffers.samplers import SliceSampler
-from torchrl.envs import GymEnv, TransformedEnv
+from torchrl.envs import GymEnv, StepCounter, TransformedEnv
 from torchrl.envs.transforms import NextObservationDelta, NextStateReconstructor
 from torchrl.objectives.value import GAE
 
@@ -115,8 +115,9 @@ torch.manual_seed(0)
 # Let's measure this directly on a tiny CartPole rollout.
 
 env_maker = lambda: GymEnv("CartPole-v1")  # noqa: E731
+compact_env_maker = lambda: TransformedEnv(env_maker(), StepCounter())  # noqa: E731
 collector = Collector(
-    create_env_fn=env_maker,
+    create_env_fn=compact_env_maker,
     frames_per_batch=200,
     total_frames=200,
 )
@@ -187,7 +188,7 @@ print(
 # or distributed backend.
 
 compact_collector = Collector(
-    create_env_fn=env_maker,
+    create_env_fn=compact_env_maker,
     frames_per_batch=200,
     total_frames=200,
     compact_obs=True,
@@ -206,6 +207,10 @@ print("Keys dropped from the rollout:")
 print(set(data.keys(True, True)) - set(compact_data.keys(True, True)))
 
 ######################################################################
+# All three collectors in this comparison use ``StepCounter``, so the
+# marker overhead is included in each measurement. The compact collector
+# drops the next step count as well as the next observation.
+#
 # The collector queries ``env._observation_keys_step_mdp`` and
 # ``env._state_keys_step_mdp`` to discover *which* keys are duplicated,
 # so nested obs (``("agents", "pos")``, dict-shaped vision obs, …) are
@@ -218,26 +223,24 @@ print(set(data.keys(True, True)) - set(compact_data.keys(True, True)))
 # Many losses *do* read ``("next", obs)`` (notably GAE / TD). The
 # consumer-side counterpart of ``compact_obs`` is
 # :class:`~torchrl.envs.transforms.NextStateReconstructor`. The rule is
-# simple: for each sampled position ``i``, the canonical next is
-# position ``i + 1`` of the same batch *iff* it belongs to the same
-# trajectory and the trajectory hasn't ended; otherwise the slot is
+# simple: position ``i + 1`` supplies the next observation only when it
+# is the temporal successor of position ``i``; otherwise the slot is
 # filled with ``NaN`` (configurable).
 #
-# "Same trajectory" is decided from a trajectory id (default
-# ``("collector", "traj_ids")``, which
-# :class:`~torchrl.collectors.Collector` populates by default)
-# and ``("next", "done")``. The transform is sampler-agnostic — it does
-# not require :class:`~torchrl.data.SliceSampler` — but
-# :class:`~torchrl.data.SliceSampler` is the natural pairing because
-# adjacent positions inside a slice are also adjacent in trajectory
-# time. (These are the same trajectory markers every boundary-aware
-# component relies on — see
-# :ref:`Trajectory boundaries <ref_traj_boundaries>`.)
+# The default trajectory ID and ``("next", "done")`` checks suffice when
+# the input is known to be consecutive within each trajectory, such as a
+# contiguous rollout. :class:`~torchrl.data.SliceSampler` returns consecutive
+# positions within each slice, but can join disjoint or repeated slices of the
+# same trajectory with no ``done`` at the splice. The default checks cannot
+# detect that discontinuity. The :class:`~torchrl.envs.transforms.StepCounter`
+# in ``compact_env_maker`` adds the root ``"step_count"`` marker; passing it
+# below also requires consecutive counts. Keep this marker in replay data.
+# See :ref:`Trajectory boundaries <ref_traj_boundaries>` for the other markers.
 
 rb = ReplayBuffer(
     storage=LazyTensorStorage(200),
     sampler=SliceSampler(slice_len=20, traj_key=("collector", "traj_ids")),
-    transform=NextStateReconstructor(),
+    transform=NextStateReconstructor(step_count_key="step_count"),
     batch_size=40,
 )
 rb.extend(compact_data)
@@ -252,14 +255,19 @@ print(
 )
 
 ######################################################################
-# The NaN entries land exactly where the *real* next observation is no
-# longer reconstructable — slice boundaries that coincide with
-# trajectory ends. We can see them by looking at the rows where the
-# trajectory id changes (or where the trajectory ended):
+# The NaN entries mark positions whose next observation cannot be
+# reconstructed from the following row: a trajectory end, a discontinuity
+# between slices, or the last row in the sample.
 
 traj = sample[("collector", "traj_ids")]
 done = sample[("next", "done")].squeeze(-1)
-boundary = torch.cat([(traj[1:] != traj[:-1]), torch.tensor([True])]) | done
+steps = sample["step_count"].squeeze(-1)
+boundary = (
+    torch.cat(
+        [(traj[1:] != traj[:-1]) | (steps[1:] != steps[:-1] + 1), torch.tensor([True])]
+    )
+    | done
+)
 print(
     "rows with NaN next-obs:                ",
     torch.isnan(sample[("next", "observation")])
@@ -268,7 +276,7 @@ print(
     .tolist(),
 )
 print(
-    "rows flagged as trajectory boundaries: ",
+    "rows flagged as unavailable next-obs: ",
     boundary.nonzero(as_tuple=True)[0].tolist(),
 )
 
@@ -277,8 +285,8 @@ print(
 # ------------------------------------------------------
 #
 # ``compact_obs`` + :class:`~torchrl.envs.transforms.NextStateReconstructor`
-# is *lossless within a trajectory* but loses information at trajectory
-# boundaries (the NaN positions above). For tasks that bootstrap on
+# reconstructs consecutive sampled steps but loses information at the
+# unavailable positions above. For tasks that bootstrap on
 # truncated transitions, or for users who'd rather not propagate ``NaN``
 # at all,
 # :class:`~torchrl.envs.transforms.NextObservationDelta` provides a
@@ -293,7 +301,7 @@ print(
 # ``("next", obs) = obs + ("next", "delta", obs)`` at sample time.
 
 env_maker_delta = lambda: TransformedEnv(  # noqa: E731
-    GymEnv("CartPole-v1"), NextObservationDelta()
+    compact_env_maker(), NextObservationDelta()
 )
 delta_collector = Collector(
     create_env_fn=env_maker_delta,
@@ -352,9 +360,9 @@ print(
 
 ######################################################################
 # Compare with the compact-obs path above: there, the same sample
-# carried ``NaN`` at every position whose ``i + 1`` left the trajectory
-# (slice boundaries, ``done`` flags). With the delta path the
-# reconstructed next observation is finite *everywhere*, including the
+# carried ``NaN`` wherever the next row failed the configured checks
+# (including discontinuous slice splices and ``done`` flags). With the delta
+# path the reconstructed next observation is finite *everywhere*, including the
 # trajectory ends — at the cost of storing a half-precision delta per
 # step instead of nothing.
 #
@@ -404,8 +412,10 @@ print(
 # :meth:`~torchrl.objectives.value.ValueEstimatorBase._sanitize_next_obs_nan`
 # — substituting the corresponding root observation at every NaN
 # position. At *terminated* steps the substitute is masked out
-# downstream by ``(1 - done)``; at *truncated-only* steps it acts as
-# an approximate bootstrap ``V(obs[t]) ≈ V(real_next_obs)``.
+# downstream; at *truncated-only* steps and nonterminal slice boundaries
+# it acts as an approximate bootstrap ``V(obs[t]) ≈ V(real_next_obs)``.
+# Numerical safety does not make these bootstraps exact: use a
+# boundary-preserving representation when the true next observation is needed.
 #
 # The upshot: ``compact_obs`` + ``NextStateReconstructor`` + GAE / TD
 # is numerically safe out of the box.
@@ -560,7 +570,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     rb_mmap = ReplayBuffer(
         storage=LazyMemmapStorage(max_size=1_000, scratch_dir=tmpdir),
         sampler=SliceSampler(slice_len=20, traj_key=("collector", "traj_ids")),
-        transform=NextStateReconstructor(),
+        transform=NextStateReconstructor(step_count_key="step_count"),
         batch_size=40,
     )
     rb_mmap.extend(compact_data)
@@ -710,7 +720,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 # .. code-block:: python
 #
 #     collector = Collector(
-#         create_env_fn=env_maker,
+#         create_env_fn=compact_env_maker,  # includes StepCounter
 #         policy=policy,
 #         frames_per_batch=1024,
 #         total_frames=1_000_000,
@@ -723,7 +733,9 @@ with tempfile.TemporaryDirectory() as tmpdir:
 #             slice_len=64,
 #             traj_key=("collector", "traj_ids"),
 #         ),
-#         transform=NextStateReconstructor(),     # rehydrate ('next', obs)
+#         transform=NextStateReconstructor(
+#             step_count_key="step_count",  # detect slice discontinuities
+#         ),
 #         batch_size=8 * 64,
 #     )
 #     loss = ClipPPOLoss(actor=actor, critic=critic)
@@ -783,7 +795,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 #   footprint of rollouts and replay buffers.
 # * :class:`~torchrl.envs.transforms.NextStateReconstructor` rebuilds
 #   it on the consumer side, with ``NaN`` at the (genuinely missing)
-#   trajectory ends.
+#   trajectory ends and sampled discontinuities when the step marker is used.
 # * :class:`~torchrl.envs.transforms.NextObservationDelta` offers an
 #   alternative: store ``("next", obs)`` as a low-precision delta
 #   (smaller saving but boundary-preserving and ``NaN``-free).

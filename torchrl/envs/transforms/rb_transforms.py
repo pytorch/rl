@@ -190,44 +190,28 @@ class NextStateReconstructor(Transform):
     bit-for-bit identical to the root keys at ``t + 1`` within the same
     trajectory; this transform rebuilds them on the consumer side.
 
-    **Core rule.** For each registered root key ``k`` and each position ``i``
-    of the flat sampled batch:
+    **Core rule.** For each registered root key ``k``, the transform copies
+    ``data[k][i + 1]`` to ``data[("next", k)][i]`` when the configured
+    markers consider the two positions consecutive. Otherwise it writes
+    ``fill_value`` (``NaN`` by default), including at the last batch position.
 
-    - if position ``i + 1`` is in the batch *and* belongs to the same
-      trajectory as position ``i``, write
-      ``data[("next", k)][i] = data[k][i + 1]``;
-    - otherwise write ``data[("next", k)][i] = fill_value`` (``NaN`` by
-      default).
+    By default, the checks require matching trajectory IDs
+    (``("collector", "traj_ids")``) and a false ``("next", "done")`` at
+    position ``i``. These checks do not prove temporal adjacency: a
+    :class:`~torchrl.data.replay_buffers.samplers.SliceSampler` can concatenate
+    disjoint or repeated slices from the same trajectory with no ``done`` at
+    the splice. The default transform would then silently copy the wrong
+    observation. Set ``step_count_key="step_count"`` when the environment has
+    a :class:`~torchrl.envs.transforms.StepCounter`: the additional check
+    requires the count to increase by one across each pair.
 
-    "Same trajectory" is decided from a trajectory id key in the sample,
-    by default ``("collector", "traj_ids")`` — the key that
-    :class:`~torchrl.collectors.Collector` populates when
-    ``track_traj_ids=True`` (the default). The semantics fall out cleanly for
-    every common sampler:
-
-    - :class:`~torchrl.data.replay_buffers.samplers.SliceSampler` with
-      ``traj_key``: positions inside a slice mirror to the next position;
-      slice boundaries differ in trajectory id and become ``NaN``.
-    - A full rollout sampled as one contiguous batch: every transition inside
-      a trajectory is reconstructed; trajectory ends become ``NaN``.
-    - :class:`~torchrl.data.replay_buffers.samplers.RandomSampler` and similar:
-      adjacent batch positions almost never share a trajectory id, so the
-      result is mostly ``NaN``. This is correct — the next observation is
-      genuinely not available in the sampled batch — and it makes the
-      mis-use loud rather than silent.
-
-    The trajectory-id check alone is *not* enough: a sampler is allowed to
-    place two slices of the *same* trajectory back-to-back in one batch
-    (e.g. :class:`~torchrl.data.replay_buffers.samplers.SliceSampler` sampling
-    with replacement when there are fewer trajectories than slices). In that
-    case the two positions across the splice would share a trajectory id
-    without being consecutive in time. The transform therefore also consults
-    ``("next", "done")`` (if present): when ``done[i]`` is ``True`` the
-    trajectory ended at step ``i``, so position ``i + 1`` is never the next
-    step of trajectory ``traj_id[i]`` no matter what.
-
-    An additional, stricter ``step_count_key`` cross-check is available for
-    setups where neither ``traj_id`` nor ``done`` are bulletproof — see below.
+    The default checks suffice when the input is already known to be
+    consecutive within each trajectory, such as a contiguous rollout. A
+    random sampler generally does not preserve adjacency; use a step counter
+    to detect nonconsecutive positions, though most next observations will
+    then be unavailable. The final position is always filled; with the
+    default done check, positions marked ``done`` are filled too. At other
+    sample boundaries the successor must be the next batch position.
 
     Args:
         keys (sequence of NestedKey, optional): the root keys whose
@@ -239,9 +223,8 @@ class NextStateReconstructor(Transform):
     Keyword Args:
         traj_key (NestedKey, optional): key carrying the trajectory id used
             to detect boundaries. Defaults to ``("collector", "traj_ids")``.
-            Set to ``None`` to skip the trajectory check and treat the entire
-            sampled batch as one trajectory (only the very last position is
-            then filled with ``fill_value``).
+            Set to ``None`` to skip the trajectory check. Other configured
+            checks still apply.
         done_key (NestedKey, optional): key whose ``True`` entries indicate
             that the trajectory terminated at position ``i``, so position
             ``i + 1`` is not the next step. Defaults to ``("next", "done")``.
@@ -249,9 +232,10 @@ class NextStateReconstructor(Transform):
         step_count_key (NestedKey, optional): if not ``None``, also require
             ``data[step_count_key][i + 1] == data[step_count_key][i] + 1`` to
             consider position ``i + 1`` as the canonical next step. The
-            collector populates ``("collector", "step_count")`` only when a
-            :class:`~torchrl.envs.transforms.StepCounter` is in the env
-            transform chain. Defaults to ``None``.
+            :class:`~torchrl.envs.transforms.StepCounter` writes the root key
+            ``"step_count"`` by default. Configure the environment with this
+            transform before collection and retain the marker in replay.
+            Defaults to ``None``.
         fill_value (float, optional): value written wherever the next
             observation is not available. Defaults to ``float("nan")``. For
             integer-typed observation keys, NaN cannot be represented; pass
@@ -261,32 +245,26 @@ class NextStateReconstructor(Transform):
             missing from the sampled batch, raise. If ``False``, silently
             drop that check.
 
-    Example:
-        >>> import torch
-        >>> from tensordict import TensorDict
+    Examples:
+        >>> from torchrl.collectors import Collector
         >>> from torchrl.data import ReplayBuffer, LazyTensorStorage
         >>> from torchrl.data.replay_buffers.samplers import SliceSampler
-        >>> from torchrl.envs.transforms.rb_transforms import (
-        ...     NextStateReconstructor,
-        ... )
+        >>> from torchrl.envs import PendulumEnv, StepCounter, TransformedEnv
+        >>> from torchrl.envs.transforms import NextStateReconstructor
+        >>> env = TransformedEnv(PendulumEnv(), StepCounter())
+        >>> collector = Collector(env, frames_per_batch=32, total_frames=32,
+        ...                       compact_obs=True)
+        >>> data = next(iter(collector))
+        >>> collector.shutdown()
         >>> rb = ReplayBuffer(
-        ...     storage=LazyTensorStorage(100),
-        ...     sampler=SliceSampler(
-        ...         slice_len=4, traj_key=("collector", "traj_ids"),
-        ...     ),
-        ...     transform=NextStateReconstructor(),
+        ...     storage=LazyTensorStorage(32),
+        ...     sampler=SliceSampler(slice_len=4, traj_key=("collector", "traj_ids")),
+        ...     transform=NextStateReconstructor(keys=["th", "thdot"],
+        ...                                      step_count_key="step_count"),
         ...     batch_size=8,
         ... )
-        >>> # populate `rb` with a collector configured with `compact_obs=True`
-        >>> # so that ``("next", "observation")`` is absent from storage:
-        >>> data = TensorDict({
-        ...     "observation": torch.arange(8, dtype=torch.float32).view(8, 1),
-        ...     ("next", "reward"): torch.zeros(8, 1),
-        ...     ("next", "done"): torch.tensor([[False]] * 7 + [[True]]),
-        ...     ("collector", "traj_ids"): torch.tensor([0, 0, 0, 0, 1, 1, 1, 1]),
-        ... }, batch_size=[8])
-        >>> rb.extend(data)
-        >>> sample = rb.sample()  # ('next', 'observation') is reconstructed
+        >>> _ = rb.extend(data)
+        >>> sample = rb.sample()  # ('next', 'th') and ('next', 'thdot') restored
 
     .. seealso::
 
