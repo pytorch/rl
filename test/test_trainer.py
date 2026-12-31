@@ -39,7 +39,7 @@ from tensordict.nn import (
     TensorDictModule,
     TensorDictSequential,
 )
-from torchrl.checkpoint import Checkpoint, CheckpointRotation
+from torchrl.checkpoint import Checkpoint, CheckpointError, CheckpointRotation
 from torchrl.collectors import BaseCollector, Collector
 from torchrl.data import (
     Bounded,
@@ -1804,6 +1804,24 @@ class TestTrainerCheckpointComponents:
 
         torch.testing.assert_close(optimizer.state_dict(), expected_state)
 
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_resume_warns_when_reusing_optimizer_state(self, empty):
+        model = nn.Linear(2, 1)
+        optimizer = torch.optim.Adam(model.parameters())
+        trainer = mocking_trainer(
+            optimizer=optimizer, optimization_stepper=DefaultOptimizationStepper()
+        )
+        state = mocking_trainer(optimizer=None).state_dict()
+        if empty:
+            state["optimizer"] = {}
+
+        model(torch.ones(2)).sum().backward()
+        optimizer.step()
+        expected = deepcopy(optimizer.state_dict())
+        with pytest.warns(UserWarning, match="keep the existing optimizer state"):
+            trainer.load_state_dict(state)
+        torch.testing.assert_close(optimizer.state_dict(), expected)
+
     def test_optimizer_hook_roundtrips_optimizer_state(self):
         model = nn.Linear(2, 1)
         optimizer = torch.optim.Adam(model.parameters(), lr=0.25)
@@ -2340,6 +2358,48 @@ class TestOptimizationStepper:
         assert stepper.calls == 3
         assert trainer.optim_steps_per_batch == 1
         assert trainer.num_epochs == 2
+
+    @pytest.mark.parametrize("unified", [False, True])
+    def test_resume_without_stepper_state(self, tmp_path, monkeypatch, unified):
+        monkeypatch.setenv("CKPT_BACKEND", "torch")
+        path = tmp_path / "trainer"
+
+        def make_trainer(stepper):
+            loss = TensorDictModule(nn.Linear(2, 1), ["x"], ["loss"], inplace=False)
+            return Trainer(
+                collector=MockingCollector(),
+                total_frames=10,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                optimizer=torch.optim.Adam(loss.parameters()),
+                optimization_stepper=stepper,
+                checkpoint=Checkpoint() if unified else None,
+                save_trainer_file=path,
+            )
+
+        source = make_trainer(None)
+        source.collected_frames = 5
+        source.optim_steps(TensorDict({"x": torch.tensor([1.0, 0.0])}, []))
+        source.save_trainer(force_save=True)
+
+        resumed = make_trainer(DefaultOptimizationStepper(compile={"backend": "eager"}))
+        resumed.load_from_file(path)
+        assert resumed.collected_frames == source.collected_frames
+        batch = TensorDict({"x": torch.tensor([0.0, 1.0])}, [])
+        source.optim_steps(batch)
+        resumed.optim_steps(batch)
+        torch.testing.assert_close(
+            resumed.loss_module.state_dict(), source.loss_module.state_dict()
+        )
+        torch.testing.assert_close(
+            resumed.optimizer.state_dict(), source.optimizer.state_dict()
+        )
+
+        with pytest.raises(
+            CheckpointError if unified else KeyError, match="optimization_stepper"
+        ):
+            make_trainer(_CountingStepper()).load_from_file(path)
 
     def test_stepper_checkpoint_roundtrip(self, tmp_path):
         """Stepper state survives save/load via Trainer checkpointing."""

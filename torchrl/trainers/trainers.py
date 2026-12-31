@@ -1438,16 +1438,34 @@ class Trainer:
         model_state_dict = state_dict["loss_module"]
         collector_state_dict = state_dict["collector"]
 
-        self.loss_module.load_state_dict(model_state_dict)
-        self.collector.load_state_dict(collector_state_dict)
         optimizer = self._checkpoint_optimizer()
         optimizer_state_dict = state_dict.get("optimizer")
+        if (
+            not optimizer_state_dict
+            and isinstance(optimizer, optim.Optimizer)
+            and optimizer.state
+        ):
+            warnings.warn(
+                "The trainer will keep the existing optimizer state because "
+                "the checkpoint has none.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        self.loss_module.load_state_dict(model_state_dict)
+        self.collector.load_state_dict(collector_state_dict)
         if optimizer is not None and optimizer_state_dict:
             optimizer.load_state_dict(optimizer_state_dict)
         for key, item in self._modules.items():
             if key == "optimizer":
                 continue
-            item.load_state_dict(state_dict[key])
+            if (
+                key == "optimization_stepper"
+                and type(item) is DefaultOptimizationStepper
+            ):
+                item.load_state_dict(state_dict.get(key, {}))
+            else:
+                item.load_state_dict(state_dict[key])
 
         self.collected_frames = state_dict["state"]["collected_frames"]
         self._last_log = state_dict["state"]["_last_log"]
@@ -1688,10 +1706,16 @@ class Trainer:
                 "tensor_load_kwargs": kwargs,
                 "strict": strict,
             }
-            registered = set(checkpoint.components)
-            load_rng = (
-                "rng" in registered and "rng" in Checkpoint.manifest(file)["components"]
-            )
+            components = checkpoint.components
+            registered = set(components)
+            saved = Checkpoint.manifest(file)["components"]
+            stepper_key = "trainer_module.optimization_stepper"
+            stepper = components.get(stepper_key)
+            if type(stepper) is DefaultOptimizationStepper and stepper_key not in saved:
+                # Older trainers saved only the optimizer. Reset any cached graph.
+                stepper.load_state_dict({})
+                registered.remove(stepper_key)
+            load_rng = "rng" in registered and "rng" in saved
             registered.discard("rng")
             if self.learner_backend == "ray":
                 # Service owners must be restored before learner actors create
