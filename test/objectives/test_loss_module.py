@@ -40,10 +40,15 @@ from torchrl.modules.tensordict_module.actors import (
 from torchrl.objectives import (
     A2CLoss,
     ClipPPOLoss,
+    CQLLoss,
+    CrossQLoss,
     DDPGLoss,
     DQNLoss,
+    IQLLoss,
     PPOLoss,
+    REDQLoss,
     SACLoss,
+    TD3BCLoss,
     TD3Loss,
 )
 from torchrl.objectives.common import add_random_module, AUTO_LOSS_MASK_KEYS, LossModule
@@ -364,6 +369,108 @@ def test_hard_update_period(interval):
         if (targets == loss.value_network_params.data).all():
             copied_at.append(step)
     assert copied_at == list(range(interval, 7, interval))
+
+
+@pytest.mark.skipif(
+    not _has_functorch,
+    reason=f"no vmap allowed without functorch, error: {FUNCTORCH_ERR}",
+)
+@pytest.mark.parametrize("use_kwargs", [False, True])
+@pytest.mark.parametrize(
+    "loss_cls,kwargs",
+    [
+        (CQLLoss, {}),
+        (CQLLoss, {"max_q_backup": True}),
+        (CrossQLoss, {}),
+        (DDPGLoss, {}),
+        (IQLLoss, {}),
+        (REDQLoss, {}),
+        (SACLoss, {}),
+        (TD3BCLoss, {}),
+        (TD3Loss, {}),
+    ],
+)
+def test_critic_only_inputs(loss_cls, kwargs, use_kwargs):
+    """The critic can read entries that the actor does not, such as privileged observations."""
+    batch, obs_dim, state_dim, action_dim = 5, 3, 2, 4
+    spec = Bounded(-torch.ones(action_dim), torch.ones(action_dim))
+    deterministic = loss_cls in (DDPGLoss, TD3BCLoss, TD3Loss)
+
+    class Actor(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(obs_dim, action_dim * (2 - deterministic))
+            self.split = nn.Identity() if deterministic else NormalParamExtractor()
+
+        def forward(self, observation, state=None):
+            return self.split(self.linear(observation))
+
+    class Critic(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(obs_dim + state_dim + action_dim, 1)
+
+        def forward(self, *inputs):
+            return self.linear(torch.cat(inputs, -1))
+
+    actor_net, critic_net = Actor(), Critic()
+    value_net = nn.Linear(state_dim, 1)
+
+    def compute_loss(actor_in_keys):
+        out_keys = ["action"] if deterministic else ["loc", "scale"]
+        actor = TensorDictModule(actor_net, in_keys=actor_in_keys, out_keys=out_keys)
+        if not deterministic:
+            actor = ProbabilisticActor(
+                actor,
+                in_keys=["loc", "scale"],
+                spec=spec,
+                distribution_class=TanhNormal,
+                return_log_prob=True,
+            )
+        critic = ValueOperator(critic_net, in_keys=["observation", "state", "action"])
+        args = {**kwargs}
+        if loss_cls in (TD3BCLoss, TD3Loss):
+            args["action_spec"] = spec
+        elif loss_cls is IQLLoss:
+            args["value_network"] = ValueOperator(value_net, in_keys=["state"])
+        torch.manual_seed(1)
+        loss_fn = loss_cls(actor, critic, **args)
+        for params in (loss_fn.parameters(), loss_fn.buffers()):
+            for param in params:
+                if param.is_floating_point() and param.ndim:
+                    param.data.fill_(0.1)
+        if not use_kwargs:
+            return loss_fn(td.copy()).to_dict()
+        flat = td.flatten_keys("_")
+        loss_fn.out_keys = [key for key in loss_fn.out_keys if key.startswith("loss_")]
+        out = loss_fn(**{key: flat[key] for key in flat.keys()})
+        return dict(zip(loss_fn.out_keys, out))
+
+    torch.manual_seed(0)
+    td = TensorDict(
+        {
+            "observation": torch.randn(batch, obs_dim),
+            "state": torch.randn(batch, state_dim),
+            "action": spec.rand((batch,)),
+            "next": {
+                "observation": torch.randn(batch, obs_dim),
+                "state": torch.randn(batch, state_dim),
+                "reward": torch.randn(batch, 1),
+                "done": torch.zeros(batch, 1, dtype=torch.bool),
+                "terminated": torch.zeros(batch, 1, dtype=torch.bool),
+            },
+        },
+        [batch],
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        loss = compute_loss(["observation"])
+        # same networks, but the actor is also given the entry (and ignores it)
+        expected = compute_loss(["observation", "state"])
+    losses = [key for key in loss.keys() if key.startswith("loss_")]
+    assert losses
+    for key in losses:
+        torch.testing.assert_close(loss[key], expected[key])
 
 
 @pytest.mark.skipif(

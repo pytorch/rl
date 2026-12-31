@@ -25,6 +25,7 @@ from torchrl.modules.distributions.utils import (
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
+    _critic_only_keys,
     _vmap_func,
     dispatch_value_estimator,
     distance_loss,
@@ -519,6 +520,10 @@ class CrossQLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
         self._in_keys = list(set(keys))

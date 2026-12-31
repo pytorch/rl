@@ -16,6 +16,7 @@ from torchrl.envs.utils import step_mdp
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
+    _critic_only_keys,
     _vmap_func,
     dispatch_value_estimator,
     distance_loss,
@@ -368,6 +369,10 @@ class TD3BCLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
         self._in_keys = list(set(keys))
@@ -408,7 +413,9 @@ class TD3BCLoss(LossModule):
         """
         weights = self._maybe_get_priority_weight(tensordict)
         tensordict_actor_grad = tensordict.select(
-            *self.actor_network.in_keys, strict=False
+            *self.actor_network.in_keys,
+            *_critic_only_keys(self.actor_network, self.qvalue_network),
+            strict=False,
         )
         with self.actor_network_params.to_module(
             self.actor_network, preserve_module_state=False
@@ -476,7 +483,9 @@ class TD3BCLoss(LossModule):
 
         with torch.no_grad():
             next_td_actor = step_mdp(tensordict).select(
-                *self.actor_network.in_keys, strict=False
+                *self.actor_network.in_keys,
+                *_critic_only_keys(self.actor_network, self.qvalue_network),
+                strict=False,
             )  # next_observation ->
             with self.target_actor_network_params.to_module(
                 self.actor_network, preserve_module_state=False

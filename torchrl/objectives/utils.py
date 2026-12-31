@@ -340,6 +340,14 @@ def _mse_loss(v1: Tensor, v2: Tensor) -> Tensor:
     return F.mse_loss(v1, v2, reduction="none")
 
 
+def _critic_only_keys(
+    actor_network: TensorDictModule, qvalue_network: TensorDictModule
+) -> list[NestedKey]:
+    """Returns the critic inputs that the actor neither reads nor writes."""
+    actor_keys = {*actor_network.in_keys, *actor_network.out_keys}
+    return [key for key in qvalue_network.in_keys if key not in actor_keys]
+
+
 def distance_loss(
     v1: TensorLike,
     v2: TensorLike,

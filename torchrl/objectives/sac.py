@@ -31,6 +31,7 @@ from torchrl.modules.tensordict_module.actors import ActorCriticWrapper
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
+    _critic_only_keys,
     _GAMMA_LMBDA_DEPREC_ERROR,
     _select_action_value,
     _vmap_func,
@@ -630,6 +631,10 @@ class SACLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
         if self._version == 1:
@@ -1352,6 +1357,10 @@ class DiscreteSACLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
         self._in_keys = list(set(keys))

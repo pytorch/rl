@@ -27,6 +27,7 @@ from torchrl.modules.tensordict_module.common import ensure_tensordict_compatibl
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
+    _critic_only_keys,
     _GAMMA_LMBDA_DEPREC_ERROR,
     _select_action_value,
     _vmap_func,
@@ -529,6 +530,10 @@ class CQLLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
 
@@ -684,10 +689,18 @@ class CQLLoss(LossModule):
         )
         return actor_loss, metadata
 
+    def _state_keys(self) -> list[NestedKey]:
+        """Keys that describe the state for the actor and the critic."""
+        keys = [
+            *self.actor_network.in_keys,
+            *_critic_only_keys(self.actor_network, self.qvalue_network),
+        ]
+        return [unravel_key(key) for key in keys]
+
     def _get_policy_actions(self, data, actor_params, num_actions=10):
         batch_size = data.batch_size
         batch_size = list(batch_size[:-1]) + [batch_size[-1] * num_actions]
-        in_keys = [unravel_key(key) for key in self.actor_network.in_keys]
+        in_keys = self._state_keys()
 
         def filter_and_repeat(name, x):
             if name in in_keys:
@@ -704,9 +717,7 @@ class CQLLoss(LossModule):
             tensordict.set(self.tensor_keys.action, action)
 
         return (
-            tensordict.select(
-                *self.actor_network.in_keys, self.tensor_keys.action, strict=False
-            ),
+            tensordict.select(*in_keys, self.tensor_keys.action, strict=False),
             sample_log_prob,
         )
 
@@ -860,13 +871,11 @@ class CQLLoss(LossModule):
         )
         # select and stack input params
         # q value random action
-        tensordict_q_random = tensordict.select(
-            *self.actor_network.in_keys, strict=False
-        )
+        in_keys = self._state_keys()
+        tensordict_q_random = tensordict.select(*in_keys, strict=False)
 
         batch_size = tensordict_q_random.batch_size
         batch_size = list(batch_size[:-1]) + [batch_size[-1] * self.num_random]
-        in_keys = [unravel_key(key) for key in self.actor_network.in_keys]
 
         def filter_and_repeat(name, x):
             if name in in_keys:
