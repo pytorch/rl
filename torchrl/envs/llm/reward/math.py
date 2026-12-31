@@ -17,6 +17,8 @@ from torchrl.envs.common import EnvBase
 
 _has_math_verify = importlib.util.find_spec("math_verify") is not None
 
+_LATEX_DELIMITERS = re.compile(r"(?<!\\)\$|\\\(|\\\[|\\boxed")
+
 
 class MATHRewardParser(Transform):
     r"""Reward parser for the MATH (competition mathematics) dataset.
@@ -276,15 +278,19 @@ class MATHRewardParser(Transform):
         """Compare two mathematical answers.
 
         Uses ``math-verify`` for symbolic equivalence when available,
-        otherwise falls back to normalised string comparison.
+        otherwise (or when either answer cannot be parsed) falls back to
+        normalised string comparison.
         """
         if _has_math_verify:
             from math_verify import parse, verify
 
             try:
-                parsed_pred = parse(predicted)
-                parsed_ref = parse(reference)
-                return bool(verify(parsed_ref, parsed_pred))
+                parsed_pred = parse(_delimit_latex(predicted))
+                parsed_ref = parse(_delimit_latex(reference))
+                # parse returns an empty list for text it cannot read, and
+                # verify counts that as a mismatch: compare the strings instead.
+                if parsed_pred and parsed_ref:
+                    return bool(verify(parsed_ref, parsed_pred))
             except Exception:
                 pass
         return _normalize_math(predicted) == _normalize_math(reference)
@@ -322,6 +328,11 @@ class MATHRewardParser(Transform):
                 depth -= 1
             end += 1
         return text[idx : end - 1].strip()
+
+
+def _delimit_latex(s: str) -> str:
+    """Wrap *s* in ``$...$`` unless it has delimiters: math-verify skips bare LaTeX."""
+    return s if _LATEX_DELIMITERS.search(s) else f"${s}$"
 
 
 def _normalize_math(s: str) -> str:
