@@ -19,7 +19,7 @@ apt-get upgrade -y
 apt-get install -y vim git wget cmake curl
 
 apt-get install -y libglfw3 libosmesa6 libglew-dev libosmesa6-dev
-apt-get install -y libglvnd0 libgl1 libglx0 libglx-mesa0 libegl1 libgles2
+apt-get install -y libglvnd0 libgl1 libglx0 libglx-mesa0 libegl1 libgles2 libglib2.0-0
 apt-get install -y g++ gcc patchelf
 
 this_dir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
@@ -106,11 +106,10 @@ uv pip install \
   transformers \
   "minari[hdf5,create]"
 
+python -c "import cv2"
+
 # Install gymnasium with atari and mujoco support
 uv pip install "gymnasium[atari,mujoco]>=1.1.0"
-
-uv pip uninstall opencv-python
-uv pip install opencv-python-headless
 
 # ============================================================================================ #
 # ================================ PyTorch & TorchRL ========================================= #
