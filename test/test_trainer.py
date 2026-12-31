@@ -2708,6 +2708,33 @@ class TestDefaultOptimizationStepper:
             torch.testing.assert_close(first[key], saved[key])
         return fast
 
+    @pytest.mark.parametrize("compile", [False, {"backend": "eager"}])
+    @pytest.mark.parametrize(
+        "dtype,magnitude,by_norm,limit,expected_grad",
+        [
+            (torch.float16, 512.0, True, None, 512.0),
+            (torch.float16, 512.0, False, 5.0, 5.0),
+            (torch.float16, 512.0, True, 256.0, 1.0),
+            (torch.float32, 2.0**60, True, 256.0, 1.0),
+        ],
+    )
+    def test_large_gradients(
+        self, compile, dtype, magnitude, by_norm, limit, expected_grad
+    ):
+        module = TensorDictModule(
+            nn.Linear(65536, 1, bias=False, dtype=dtype), ["x"], ["loss"]
+        )
+        optimizer = torch.optim.SGD(module.parameters(), lr=0.1)
+        compute = DefaultOptimizationStepper(compile=compile).make_forward_backward(
+            module, optimizer, clip_grad_norm=by_norm, clip_norm=limit
+        )
+        metrics = compute(
+            TensorDict({"x": torch.full((65536,), magnitude, dtype=dtype)}, [])
+        )
+        torch.testing.assert_close(metrics["grad_norm"], torch.tensor(256 * magnitude))
+        grad = module.module.weight.grad
+        torch.testing.assert_close(grad, torch.full_like(grad, expected_grad))
+
     def test_eager_grad_norm_uses_default_dtype(self):
         trainer = self._trainer("cpu")
         trainer.loss_module.double()
@@ -2808,6 +2835,20 @@ class TestDefaultOptimizationStepper:
             module.count = module.count.clone()
             with pytest.raises(RuntimeError, match="parameters or buffers changed"):
                 compute(batch)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_capture_expanded_buffer_and_grad_layout(self):
+        trainer = self._trainer("cuda", cudagraph=True, warmup_steps=2)
+        module = trainer.loss_module
+        module.register_buffer("expanded", torch.ones(1, device="cuda").expand(4))
+        batch = TensorDict({("agent", "x"): torch.ones(4, 2, device="cuda")}, [4])
+        trainer.optimization_stepper.step(trainer, batch)
+        torch.testing.assert_close(module.count, module.count.new_ones(()))
+        torch.testing.assert_close(module.expanded, torch.ones_like(module.expanded))
+        module.actor_network.weight.grad.t_()
+        with pytest.raises(RuntimeError, match="gradient buffers changed"):
+            trainer.optimization_stepper.step(trainer, batch)
 
     def test_capture_requirements(self):
         with pytest.raises(ValueError, match="warmup_steps"):

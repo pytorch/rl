@@ -1190,8 +1190,9 @@ def test_ppo_speed(
         benchmark(loss, td)
 
 
+@pytest.mark.parametrize("compile", [False, True])
 @pytest.mark.parametrize("cudagraph", [False, True])
-def test_ppo_optimization_step(benchmark, cudagraph):
+def test_ppo_optimization_step(benchmark, cudagraph, compile):
     """Measure a warmed PPO minibatch update, including Adam and gradient clipping."""
     if cudagraph and not torch.cuda.is_available():
         pytest.skip("needs CUDA")
@@ -1241,7 +1242,7 @@ def test_ppo_optimization_step(benchmark, cudagraph):
         actor(data)
         critic(data)
     data = data.exclude("loc", "scale")
-    stepper = DefaultOptimizationStepper(cudagraph=cudagraph)
+    stepper = DefaultOptimizationStepper(compile=compile, cudagraph=cudagraph)
     optimizer = torch.optim.Adam(loss.parameters(), lr=3e-4)
     compute = stepper.make_forward_backward(loss, optimizer, clip_norm=1.0)
 

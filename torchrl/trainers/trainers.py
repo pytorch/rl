@@ -328,7 +328,12 @@ def _prepare_optimization_step(
 
     rng = GlobalRNGState()
     rng_state = rng.state_dict()
-    buffers = [(buf, buf.detach().clone()) for buf in loss_module.buffers()]
+    buffers = []
+    for buf in loss_module.buffers():
+        # Expanded axes alias one element. Save and restore it only once.
+        if 0 in buf.stride():
+            buf = buf[tuple(slice(1) if s == 0 else slice(None) for s in buf.stride())]
+        buffers.append((buf, buf.detach().clone()))
     try:
         for _ in range(warmup_steps):
             try:
@@ -337,10 +342,12 @@ def _prepare_optimization_step(
                 # Captured backward kernels accumulate into these exact grad buffers.
                 optimizer.zero_grad(set_to_none=False)
     finally:
-        with torch.no_grad():
-            for buffer, saved in buffers:
-                buffer.copy_(saved)
-        rng.load_state_dict(rng_state)
+        try:
+            with torch.no_grad():
+                for buffer, saved in buffers:
+                    buffer.copy_(saved)
+        finally:
+            rng.load_state_dict(rng_state)
     return forward_backward
 
 
@@ -369,7 +376,8 @@ class DefaultOptimizationStepper(OptimizationStepper):
 
     Eager trainer updates keep the default device and floating dtype for
     ``grad_norm``. Compiled, captured and standalone updates return the norm
-    on the gradient device without converting it to a Python scalar.
+    on the gradient device without converting it to a Python scalar. Norms of
+    half and bfloat16 gradients are reported in at least float32.
 
     Use :meth:`make_forward_backward` to control the optimizer from a custom loop.
     See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
@@ -462,18 +470,46 @@ class DefaultOptimizationStepper(OptimizationStepper):
         return device, batch.batch_size, leaves
 
     @staticmethod
+    def _grad_norm(grads: list[torch.Tensor]) -> torch.Tensor:
+        if not grads or any(
+            g.device != grads[0].device or not g.is_floating_point() for g in grads
+        ):
+            return nn.utils.get_total_norm(grads)
+
+        device = grads[0].device.type
+        dtypes = {g.dtype for g in grads}
+        if (
+            device == "cpu"
+            and dtypes == {torch.float32}
+            and not torch.compiler.is_compiling()
+        ):
+            # CPU promotion allocates a double copy. Retry only at range limits.
+            norm = nn.utils.get_total_norm(grads)
+            if 0 < norm.item() < math.inf:
+                return norm
+
+        # The sum of squares may overflow even when the final norm is finite.
+        # CUDA can widen the reduction without copying entire gradients.
+        wide = device in ("cpu", "cuda") and dtypes != {torch.float16}
+        dtype = torch.float64 if wide or torch.float64 in dtypes else torch.float32
+        norms = torch._foreach_norm(grads, dtype=dtype)
+        total = torch.linalg.vector_norm(torch.stack(norms))
+        return total if torch.float64 in dtypes else total.float()
+
+    @staticmethod
     def _compute_and_clip_grad_norm(
         params: list[nn.Parameter],
         clip_grad_norm: bool,
         clip_norm: float | None,
     ) -> torch.Tensor:
-        if clip_grad_norm and clip_norm is not None:
-            gn = nn.utils.clip_grad_norm_(params, clip_norm)
-        else:
-            gn = sum([p.grad.pow(2).sum() for p in params if p.grad is not None]).sqrt()
-            if clip_norm is not None:
+        grads = [p.grad for p in params if p.grad is not None]
+        total_norm = DefaultOptimizationStepper._grad_norm(grads)
+        if clip_norm is not None:
+            if clip_grad_norm:
+                nn.utils.clip_grads_with_norm_(params, clip_norm, total_norm)
+            else:
                 nn.utils.clip_grad_value_(params, clip_norm)
-        return gn.detach()
+        return total_norm.detach()
 
     def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
         if trainer.optimizer is None:
@@ -548,7 +584,9 @@ class DefaultOptimizationStepper(OptimizationStepper):
     @staticmethod
     def _gradient_storage(params: list[nn.Parameter]) -> tuple:
         return tuple(
-            (id(p.grad), p.grad.data_ptr()) if p.grad is not None else None
+            (id(g), g.data_ptr(), g.shape, g.stride(), g.dtype)
+            if (g := p.grad) is not None
+            else None
             for p in params
         )
 
@@ -557,7 +595,7 @@ class DefaultOptimizationStepper(OptimizationStepper):
         # A graph keeps the original addresses even if a registered tensor
         # is replaced or its storage is reassigned after capture.
         return tuple(
-            (id(t), t.data_ptr(), t.shape, t.stride(), t.requires_grad)
+            (id(t), t.data_ptr(), t.shape, t.stride(), t.dtype, t.requires_grad)
             for t in itertools.chain(module.parameters(), module.buffers())
         )
 
