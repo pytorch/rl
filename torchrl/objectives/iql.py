@@ -19,6 +19,7 @@ from torchrl.data.tensor_specs import TensorSpec
 from torchrl.data.utils import _find_action_space
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
+    _critic_only_keys,
     _GAMMA_LMBDA_DEPREC_ERROR,
     _pseudo_vmap,
     _vmap_func,
@@ -419,6 +420,10 @@ class IQLLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.value_network)
+            ],
             *self.qvalue_network.in_keys,
             *self.value_network.in_keys,
         ]
@@ -582,7 +587,7 @@ class IQLLoss(LossModule):
             selected, target_params=self.target_value_network_params
         ).squeeze(-1)
         tensordict_expand = self._vmap_qvalue_networkN0(
-            selected.select(*self.qvalue_network.in_keys, strict=False),
+            tensordict.select(*self.qvalue_network.in_keys, strict=False),
             self.qvalue_network_params,
         )
         pred_val = tensordict_expand.get(self.tensor_keys.state_action_value).squeeze(

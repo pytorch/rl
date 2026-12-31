@@ -22,6 +22,7 @@ from torchrl.modules.distributions.utils import rsample_and_log_prob
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
+    _critic_only_keys,
     _GAMMA_LMBDA_DEPREC_ERROR,
     _vmap_func,
     dispatch_value_estimator,
@@ -466,6 +467,10 @@ class REDQLoss(LossModule):
             ("next", self.tensor_keys.terminated),
             *self.actor_network.in_keys,
             *[("next", key) for key in self.actor_network.in_keys],
+            *[
+                ("next", key)
+                for key in _critic_only_keys(self.actor_network, self.qvalue_network)
+            ],
             *self.qvalue_network.in_keys,
         ]
         self._in_keys = list(set(keys))
@@ -498,7 +503,10 @@ class REDQLoss(LossModule):
 
     @dispatch
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
-        obs_keys = self.actor_network.in_keys
+        obs_keys = [
+            *self.actor_network.in_keys,
+            *_critic_only_keys(self.actor_network, self.qvalue_network),
+        ]
         tensordict_select = tensordict.select(
             "next",
             *obs_keys,
@@ -522,7 +530,7 @@ class REDQLoss(LossModule):
             *obs_keys, strict=False
         )  # to avoid overwriting keys
         next_td_actor = step_mdp(tensordict_select).select(
-            *self.actor_network.in_keys, strict=False
+            *obs_keys, strict=False
         )  # next_observation ->
         tensordict_actor = torch.stack([tensordict_actor_grad, next_td_actor], 0)
 
