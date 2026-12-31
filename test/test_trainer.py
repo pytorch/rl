@@ -58,6 +58,7 @@ from torchrl.data import (
 from torchrl.envs import (
     Compose,
     GymEnv,
+    ParallelEnv,
     RenameTransform,
     RewardScaling,
     SerialEnv,
@@ -87,9 +88,15 @@ from torchrl.objectives import (
     SoftUpdate,
     TdMpc2Loss,
 )
+from torchrl.record import CSVLogger, VideoRecorder
 from torchrl.record.loggers.common import PrefixLogger
 from torchrl.testing import PONG_VERSIONED
-from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv, CountingEnv
+from torchrl.testing.mocking_classes import (
+    AddPixelsTransform,
+    ContinuousActionVecMockEnv,
+    CountingEnv,
+    CountingEnvCountPolicy,
+)
 from torchrl.trainers import EvaluatorHook, LogValidationReward, Trainer
 from torchrl.trainers._execution import _Learner
 from torchrl.trainers.algorithms import FQLTrainer
@@ -1902,6 +1909,79 @@ def test_recorder_episodes_nonterminating(batched):
     assert result[("next", "done")].sum() == (2 if batched else 0)
     assert result["r_evaluation"] == 1.0
     assert result["total_r_evaluation"] == (2.5 if batched else 3.0)
+
+
+def _make_validation_recorder(env, *, record_interval=1):
+    return LogValidationReward(
+        record_interval=record_interval,
+        record_frames=3,
+        policy_exploration=CountingEnvCountPolicy(env.action_spec),
+        environment=env,
+        suffix="validation",
+    )
+
+
+def test_recorder_direct_transform(tmp_path):
+    class RecordingEnv(CountingEnv):
+        def _step(self, td):
+            data = super()._step(td)
+            data["pixels"] = data["observation"].expand(3, 8, 8)
+            self.transform(data)
+            return data.exclude("pixels")
+
+    env = RecordingEnv()
+    env.transform = VideoRecorder(
+        CSVLogger("eval", log_dir=str(tmp_path)), tag="custom", skip=1, make_grid=False
+    )
+    recorder = _make_validation_recorder(env)
+    recorder(None)
+    video = tmp_path / "eval" / "videos" / "custom_validation_0.pt"
+    frames = torch.load(video, weights_only=True)
+    assert frames[0, :, 0, 0, 0].tolist() == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "make_env",
+    [
+        CountingEnv,
+        pytest.param(partial(SerialEnv, 2, CountingEnv), id="serial"),
+        pytest.param(partial(ParallelEnv, 2, CountingEnv), id="parallel"),
+    ],
+)
+def test_recorder_env_without_transforms(make_env):
+    recorder = _make_validation_recorder(make_env(), record_interval=2)
+    result = recorder(None)
+    assert result["r_evaluation"] == 0
+    assert result["total_r_evaluation"] == 0
+    assert recorder(None) is None  # Skipping must not close the environment twice.
+    assert recorder(None) == result
+
+
+@pytest.mark.parametrize(
+    "env_cls",
+    [
+        SerialEnv,
+        ParallelEnv,
+        pytest.param(partial(ParallelEnv, use_buffers=False), id="parallel-direct"),
+    ],
+)
+def test_recorder_worker_videos(env_cls, tmp_path):
+    def make_env(tag):
+        logger = CSVLogger("eval", log_dir=str(tmp_path))
+        video = VideoRecorder(logger, tag=tag, skip=1, make_grid=False)
+        return TransformedEnv(CountingEnv(), Compose(AddPixelsTransform(), video))
+
+    tags = ("a", "b")
+    env = env_cls(len(tags), [partial(make_env, tag) for tag in tags])
+    recorder = _make_validation_recorder(env)
+    recorder(None)
+    for tag in tags:
+        video = tmp_path / "eval" / "videos" / f"{tag}_validation_0.pt"
+        frames = torch.load(video, weights_only=True)
+        # One reset frame and three steps per worker.
+        torch.testing.assert_close(
+            frames, torch.zeros(1, 4, 3, 8, 8, dtype=torch.uint8)
+        )
 
 
 @pytest.mark.parametrize(

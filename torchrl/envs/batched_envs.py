@@ -1613,6 +1613,11 @@ class SerialEnv(BatchedEnvBase):
         for idx, env in enumerate(self._envs):
             env.load_state_dict(state_dict[f"worker{idx}"], **kwargs)
 
+    @_check_start
+    def _dump_transform(self, **kwargs: Any) -> None:
+        for env in self._envs:
+            env._dump_transform(**kwargs)
+
     def _shutdown_workers(self) -> None:
         if not self.is_closed:
             for env in self._envs:
@@ -3208,6 +3213,11 @@ class ParallelEnv(BatchedEnvBase, metaclass=_PEnvMeta):
                 out.update(self._non_tensor_cache)
         self._sync_w2m()
         return out
+
+    @_check_start
+    def _dump_transform(self, **kwargs: Any) -> None:
+        # Only the workers know whether they have a transform to dump.
+        _dispatch_caller_parallel("_dump_transform", self)(**kwargs)
 
     @_check_start
     def _shutdown_workers(self) -> None:

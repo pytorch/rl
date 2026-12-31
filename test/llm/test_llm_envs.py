@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import importlib.util
 import json
 import os
@@ -549,6 +550,14 @@ By embracing such metaphors, we're encouraged to look beyond the obvious and app
 
 class TestMATHRewardParser:
     """Unit tests for the MATH reward parser (no model/dataset required)."""
+
+    @pytest.mark.parametrize(
+        "reference, predicted", [("$2<x<5$", "$(2,5)$"), ("$(2,5)$", "$2<x<5$")]
+    )
+    def test_math_verify_uses_reference_as_gold(self, reference, predicted):
+        verifier = pytest.importorskip("math_verify")
+        expected = verifier.verify(verifier.parse(reference), verifier.parse(predicted))
+        assert MATHRewardParser.answers_match(predicted, reference) == expected
 
     def test_extract_boxed_simple(self):
         assert MATHRewardParser.extract_boxed(r"The answer is $\boxed{42}$.") == "42"
@@ -1374,12 +1383,16 @@ class TestChatEnvIntegration:
         envs.VLLM_HOST_IP = "0.0.0.0" or "127.0.0.1"
 
         try:
-            model = LLM("Qwen/Qwen2.5-0.5B")
+            model = LLM("Qwen/Qwen2.5-0.5B", gpu_memory_utilization=0.3)
             tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
             tokenizer.pad_token = tokenizer.eos_token
-            return model, tokenizer
         except Exception as e:
             pytest.skip(f"Failed to load vLLM model: {e}")
+
+        yield model, tokenizer
+        del model
+        gc.collect()
+        torch.cuda.empty_cache()
 
     @pytest.mark.skipif(not _has_vllm, reason="vllm not available")
     @pytest.mark.skipif(not _has_datasets, reason="datasets not available")

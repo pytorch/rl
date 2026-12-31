@@ -404,7 +404,9 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
             )
         if self.assistant_only:
             # Get the assistant mask
-            mask = tensordict.get(("masks", "all_assistant_mask"))
+            mask = tensordict.get(
+                ("masks", "all_assistant_mask"), None, as_list=not self.pad_output
+            )
             # mask will often be None - fall back on prompt / response separation
             if mask is None:
                 if self.pad_output:
@@ -866,10 +868,9 @@ class RetrieveLogProb(Transform):
         return next_tensordict
 
     def transform_observation_spec(self, observation_spec: Composite) -> Composite:
-        # Add kl to observation spec
-        observation_spec["kl_penalty"] = Unbounded(
+        observation_spec[self.log_probs_full_key] = Unbounded(
             device=observation_spec.device,
-            shape=observation_spec.shape,
+            shape=(*observation_spec.shape, -1),
         )
         return observation_spec
 

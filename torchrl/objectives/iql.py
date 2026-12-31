@@ -571,7 +571,11 @@ class IQLLoss(LossModule):
     def qvalue_loss(self, tensordict: TensorDictBase) -> tuple[Tensor, dict]:
         obs_keys = self.actor_network.in_keys
         selected = tensordict.select(
-            "next", *obs_keys, self.tensor_keys.action, strict=False
+            "next",
+            *obs_keys,
+            self.tensor_keys.action,
+            self.value_estimator.tensor_keys.steps_to_next_obs,
+            strict=False,
         )
 
         target_value = self.value_estimator.value_estimate(
@@ -1045,7 +1049,11 @@ class DiscreteIQLLoss(IQLLoss):
     def qvalue_loss(self, tensordict: TensorDictBase) -> tuple[Tensor, dict]:
         obs_keys = self.actor_network.in_keys
         next_td = tensordict.select(
-            "next", *obs_keys, self.tensor_keys.action, strict=False
+            "next",
+            *obs_keys,
+            self.tensor_keys.action,
+            self.value_estimator.tensor_keys.steps_to_next_obs,
+            strict=False,
         )
         with torch.no_grad():
             target_value = self.value_estimator.value_estimate(

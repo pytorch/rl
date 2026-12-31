@@ -15,6 +15,13 @@ import argparse
 import pytest
 import torch
 from tensordict import TensorDict
+from torchrl.data import (
+    HERReplayBuffer,
+    LazyMemmapStorage,
+    LazyStackStorage,
+    LazyTensorStorage,
+    SamplerWithoutReplacement,
+)
 
 
 class TestHERReplayBuffer:
@@ -311,6 +318,47 @@ class TestHERReplayBuffer:
         rb.sample()
         assert rb._last_cache_key != key1
 
+    @pytest.mark.parametrize("restore", [None, "before_write", "after_write"])
+    def test_sample_after_overwriting_full_storage(self, restore):
+        from torchrl.data import (
+            HERReplayBuffer,
+            LazyTensorStorage,
+            SamplerWithoutReplacement,
+        )
+
+        def make_buffer():
+            return HERReplayBuffer(
+                reward_fn=self._sparse_reward_fn,
+                storage=LazyTensorStorage(4),
+                sampler=SamplerWithoutReplacement(shuffle=False),
+                batch_size=4,
+                her_ratio=1.0,
+                strategy="final",
+            )
+
+        def round_trip(rb):
+            restored = make_buffer()
+            restored.load_state_dict(rb.state_dict())
+            return restored
+
+        rb = make_buffer()
+        data = self._make_goal_env_data(4)
+        rb.extend(data[:2])
+        rb.extend(data[2:])
+        rb.sample()
+        if restore == "before_write":
+            rb = round_trip(rb)
+
+        # Replace one episode by two without changing the storage length.
+        data["next", "done"][1] = True
+        rb.extend(data)
+        if restore == "after_write":
+            rb = round_trip(rb)
+
+        torch.testing.assert_close(
+            rb.sample()["desired_goal"], data["next", "achieved_goal"][[1, 1, 3, 3]]
+        )
+
     # ------------------------------------------------------------------
     # HindsightStrategy enum
     # ------------------------------------------------------------------
@@ -497,19 +545,20 @@ class TestHERReplayBuffer:
     # nested goal keys
     # ------------------------------------------------------------------
 
-    def test_nested_goal_key(self):
-        """goal_key and achieved_goal_key can be nested tuples."""
-        from torchrl.data import HERReplayBuffer, LazyTensorStorage
-
+    @pytest.mark.parametrize(
+        "storage_cls", [LazyTensorStorage, LazyMemmapStorage, LazyStackStorage]
+    )
+    def test_nested_goal_key(self, storage_cls):
+        """Relabel nested goals from the episode end and keep each row's pixels."""
         n = 10
         done = torch.zeros(n, 1, dtype=torch.bool)
-        done[-1] = True
+        done[4::5] = True
         data = TensorDict(
             {
                 "obs": {
                     "desired_goal": torch.randn(n, 3),
-                    "achieved_goal": torch.randn(n, 3),
-                    "pixels": torch.randn(n, 4),
+                    "achieved_goal": torch.arange(n * 3, dtype=torch.float).view(n, 3),
+                    "pixels": torch.arange(n, dtype=torch.uint8).view(n, 1, 1),
                 },
                 "action": torch.randn(n, 2),
                 "next": {
@@ -524,17 +573,23 @@ class TestHERReplayBuffer:
             batch_size=[n],
         )
         rb = HERReplayBuffer(
-            reward_fn=lambda td: torch.zeros(*td.batch_size, 1),
-            storage=LazyTensorStorage(100),
+            reward_fn=lambda td: td["obs", "desired_goal"][:, :1],
+            storage=storage_cls(100),
+            sampler=SamplerWithoutReplacement(),
             batch_size=n,
             her_ratio=1.0,
+            strategy="final",
             goal_key=("obs", "desired_goal"),
             achieved_goal_key=("obs", "achieved_goal"),
         )
         rb.extend(data)
-        # Should not raise
         batch = rb.sample()
-        assert batch.batch_size == torch.Size([n])
+        idx = batch["index"]
+        expected = data["obs", "achieved_goal"][idx // 5 * 5 + 4]
+        torch.testing.assert_close(batch["obs", "desired_goal"], expected)
+        torch.testing.assert_close(batch["next", "obs", "desired_goal"], expected)
+        torch.testing.assert_close(batch["next", "reward"], expected[:, :1])
+        torch.testing.assert_close(batch["obs", "pixels"], data["obs", "pixels"][idx])
 
 
 if __name__ == "__main__":

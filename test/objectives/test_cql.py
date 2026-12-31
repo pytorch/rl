@@ -1106,6 +1106,26 @@ class TestDiscreteCQL(LossModuleTestBase):
         loss_fn2 = DiscreteCQLLoss(actor, loss_function="l2", delay_value=delay_value)
         loss_fn2.load_state_dict(sd)
 
+    def test_dcql_target_network(self, gamma=0.9):
+        torch.manual_seed(self.seed)
+        actor = self._create_mock_actor(action_spec_type="one_hot")
+        td = self._create_mock_data_dcql(action_spec_type="one_hot")
+        loss_fn = DiscreteCQLLoss(actor, loss_function="l2", delay_value=True)
+        loss_fn.make_value_estimator(gamma=gamma)
+        updater = SoftUpdate(loss_fn, eps=0.5)
+        target_value = loss_fn(td.clone())["target_value"]
+
+        # Raising the online Q-values must not move the TD target...
+        with torch.no_grad():
+            loss_fn.value_network_params["module", "0", "module", "bias"].add_(10.0)
+        torch.testing.assert_close(loss_fn(td.clone())["target_value"], target_value)
+
+        # ... until the target network is updated (halfway, since eps=0.5)
+        updater.step()
+        torch.testing.assert_close(
+            loss_fn(td.clone())["target_value"], target_value + gamma * 5.0
+        )
+
     @pytest.mark.parametrize("n", range(1, 4))
     @pytest.mark.parametrize("delay_value", (False, True))
     @pytest.mark.parametrize("device", get_default_devices())

@@ -1321,7 +1321,7 @@ class DiscreteCQLLoss(LossModule):
 
         # calculate target value
         target_value = self.value_estimator.value_estimate(
-            td_copy, params=self._cached_detached_target_value_params
+            td_copy, target_params=self._cached_detached_target_value_params
         ).squeeze(-1)
 
         td_error = (pred_val_index - target_value).pow(2)

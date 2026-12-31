@@ -284,7 +284,7 @@ class MATHRewardParser(Transform):
             try:
                 parsed_pred = parse(predicted)
                 parsed_ref = parse(reference)
-                return bool(verify(parsed_pred, parsed_ref))
+                return bool(verify(parsed_ref, parsed_pred))
             except Exception:
                 pass
         return _normalize_math(predicted) == _normalize_math(reference)

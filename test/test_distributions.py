@@ -11,6 +11,7 @@ import sys
 import warnings
 from functools import partial
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -24,6 +25,7 @@ from tensordict.nn import (
 )
 from torch import autograd, nn
 from torch.utils._pytree import tree_map
+from torchrl.data import OneHot
 from torchrl.modules import (
     IndependentNormal,
     OneHotCategorical,
@@ -156,6 +158,40 @@ def _map_all(*tensors_or_other, device):
 
 
 class TestTanhNormal:
+    def test_numpy_scalar_bounds_preserve_dtype(self):
+        dist = TanhNormal(torch.zeros(3), 0.5, low=np.float64(-2), high=np.float64(3))
+        assert dist.low.dtype == dist.high.dtype == torch.float64
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    @pytest.mark.parametrize("update", [False, True])
+    def test_cuda_graph_scalar_parameters(self, update):
+        loc = torch.zeros(8, 3, device="cuda")
+
+        def sample():
+            if update:
+                dist = TanhNormal(loc, 0.5, low=-2.0, high=3.0)
+                dist.update(loc, 0.75)
+            else:
+                dist = TanhNormal(loc, torch.ones_like(loc))
+            return dist.rsample_and_log_prob()
+
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            sample()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            actual = sample()
+        for seed in (1, 2):
+            loc.fill_(0.2 * seed)
+            torch.manual_seed(seed)
+            expected = sample()
+            torch.manual_seed(seed)
+            graph.replay()
+            torch.testing.assert_close(actual, expected)
+
     @pytest.mark.parametrize(
         "low", [-torch.ones(3), -1, 3 * torch.tensor([-1.0, -2.0, -0.5]), -0.1]
     )
@@ -383,6 +419,25 @@ class TestTanhNormal:
         assert abs(empirical_mode - mode).max() < 0.1, abs(empirical_mode - mode).max()
         assert mode.shape == loc.shape
         assert (mode.std(0).max() < 0.1).all(), mode.std(0)
+
+    @pytest.mark.parametrize("low, high", [(-1.0, 1.0), (-2.0, 3.0), (5.0, 10.0)])
+    def test_tanhnormal_tanh_loc_bounds(self, low, high):
+        # tanh_loc squashes the pre-tanh location; the bounds must not shift it
+        upscale = 5.0
+        loc = torch.tensor([-8.0, -0.5, 0.0, 0.5, 8.0], dtype=torch.double)
+        scale = torch.full_like(loc, 0.1)
+        dist = TanhNormal(
+            loc, scale, upscale=upscale, low=low, high=high, tanh_loc=True
+        )
+        expected = torch.tensor(
+            [
+                low
+                + (high - low) * (1 + math.tanh(upscale * math.tanh(x / upscale))) / 2
+                for x in loc.tolist()
+            ],
+            dtype=torch.double,
+        )
+        torch.testing.assert_close(dist.deterministic_sample, expected)
 
     @pytest.mark.parametrize("event_dims", [0, 1, 2])
     def test_tanhnormal_event_dims(self, event_dims):
@@ -1164,8 +1219,30 @@ class TestOneHotCategorical:
         s_b[s_b.detach().bool()].sum().backward()
         assert logits.grad is not None and logits.grad.norm() > 0
 
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("dist_cls", [OneHotCategorical, OneHotOrdinal])
+    def test_log_prob_spec_sample(self, dist_cls, device):
+        dist = dist_cls(torch.randn(4, 3, device=device))
+        action = OneHot(3, device=device).rand((4,))
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
 
 class TestMaskedOneHotCategorical:
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("sparse", [True, False])
+    def test_log_prob_spec_sample(self, sparse, device):
+        logits = torch.randn(4, 3, device=device)
+        mask = torch.tensor([True, False, True], device=device).expand(4, 3)
+        if sparse:
+            indices = torch.tensor([0, 2], device=device).expand(4, 2)
+            dist = MaskedOneHotCategorical(logits=logits, indices=indices)
+        else:
+            dist = MaskedOneHotCategorical(logits=logits, mask=mask)
+        action = OneHot(3, shape=(4, 3), device=device, mask=mask).rand()
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("batch_shape", [(), (2,), (2, 3)])
     @pytest.mark.parametrize("use_probs", [False, True])

@@ -18,6 +18,8 @@ from _rb_common import _has_gym, _has_h5py, _has_tv
 from tensordict import (
     assert_allclose_td,
     is_tensor_collection,
+    NonTensorData,
+    PersistentTensorDict,
     tensorclass,
     TensorDict,
     TensorDictBase,
@@ -37,6 +39,7 @@ from torchrl.data import (
     ReplayBufferEnsemble,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
+    TensorStorageCheckpointer,
 )
 from torchrl.data.replay_buffers.checkpointers import H5StorageCheckpointer
 from torchrl.data.replay_buffers.samplers import (
@@ -1749,6 +1752,9 @@ class TestCheckpointers:
             assert rb.writer._cursor == rb_test._writer._cursor
 
 
+_H5_NUMBER_WARNING = "The h5 backend of PersistentTensorDict reads:FutureWarning"
+
+
 @pytest.mark.parametrize("storage_type", [LazyMemmapStorage, LazyTensorStorage])
 @pytest.mark.parametrize(
     "checkpointer",
@@ -1757,7 +1763,10 @@ class TestCheckpointers:
         NestedStorageCheckpointer,
         pytest.param(
             H5StorageCheckpointer,
-            marks=pytest.mark.skipif(not _has_h5py, reason="h5py required"),
+            marks=[
+                pytest.mark.skipif(not _has_h5py, reason="h5py required"),
+                pytest.mark.filterwarnings(f"error:{_H5_NUMBER_WARNING}"),
+            ],
         ),
     ],
 )
@@ -1865,6 +1874,35 @@ def test_checkpoint_empty_with_save_hook_only(storage_type, tmpdir):
     batch = TestCheckpointRoundTrip._ted_batch(5, done=False, offset=100)
     rb_test.extend(batch)
     assert_allclose_td(rb_test[:], batch)
+
+
+@pytest.mark.skipif(not _has_h5py, reason="h5py required")
+def test_h5_checkpoint_numpy_length_resaves_as_json(tmpdir):
+    """A compilable storage loaded from an H5 checkpoint can be saved with JSON metadata.
+
+    h5 can read the length back as a NumPy int, which JSON cannot hold.
+    """
+    kCapacity = 10
+    kStoredSteps = 4
+    rb = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
+    rb.storage.checkpointer = H5StorageCheckpointer()
+    rb.extend(TestCheckpointRoundTrip._ted_batch(kStoredSteps, done=False)[0])
+    h5_path = str(tmpdir / "buffer.h5")
+    rb.storage.dumps(h5_path)
+    data = PersistentTensorDict.from_h5(h5_path, mode="r+")
+    data["_len"] = NonTensorData(np.int64(kStoredSteps))
+    data.close()
+
+    rb_loaded = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
+    rb_loaded.storage.checkpointer = H5StorageCheckpointer()
+    rb_loaded.storage.loads(h5_path)
+    rb_loaded.storage.checkpointer = TensorStorageCheckpointer()
+    rb_loaded.storage.dumps(tmpdir / "json")
+
+    rb_json = ReplayBuffer(storage=LazyTensorStorage(kCapacity, compilable=True))
+    rb_json.storage.loads(tmpdir / "json")
+    assert len(rb_json) == kStoredSteps
+    assert_allclose_td(rb_json[:], rb[:])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -3971,6 +3972,40 @@ class TestReplayBufferExport:
         rows = rb.export(Exporter())
         assert completed.query()
         assert rows[0]["obs"].item() == 9
+
+    @pytest.mark.parametrize("device_type, synced", [("tpu", True), ("cpu", False)])
+    def test_tpu_syncs_around_export(self, monkeypatch, device_type, synced):
+        """Export waits for TPU devices before and after reading."""
+        events = []
+        monkeypatch.setattr(torch.accelerator, "synchronize", events.append)
+        monkeypatch.setattr(
+            torch,
+            "tpu",
+            Mock(
+                synchronize=Mock(
+                    side_effect=AssertionError("use torch.accelerator.synchronize")
+                )
+            ),
+            raising=False,
+        )
+
+        class Exporter(_ReplayRowsExporter):
+            def to_external(self, dataset):
+                events.append("export")
+                return super().to_external(dataset)
+
+        rb = ReplayBuffer(storage=LazyTensorStorage(1))
+        rb.extend(TensorDict({"obs": torch.ones(1)}, [1]))
+        device = None
+        if device_type == "tpu":
+            # torch.device("tpu") requires torch_tpu to rename PrivateUse1.
+            device = Mock(type="tpu", index=0)
+            monkeypatch.setattr(rb.storage, "_content_devices", lambda: {device})
+
+        rows = rb.export(Exporter())
+
+        assert [row["obs"].item() for row in rows] == [1]
+        assert events == ([device, "export", device] if synced else ["export"])
 
     @pytest.mark.parametrize(
         "storage_type", [ListStorage, LazyTensorStorage, LazyMemmapStorage]
