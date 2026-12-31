@@ -236,10 +236,10 @@ class PPOLoss(LossModule):
         clip_value (float, optional): Clip the prediction to within this distance
             of the stored value and use the larger of the clipped and unclipped
             losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
-            In eager mode, ``value_clip_fraction`` appears only while clipping
-            is active. Compiled and captured graphs need fixed output keys,
-            so they include the metric only if clipping was enabled at
-            construction. It reports zero while clipping is paused.
+            By default, ``value_clip_fraction`` appears while clipping is active.
+            Compiled and captured graphs use the threshold set at construction
+            or restored from a checkpoint to decide whether to include the
+            metric. If included, it reports zero while clipping is paused.
             For scheduled clipping, full-graph compilation and CUDA graph
             replay require stored values even during pauses. With stored
             values, each compiled or captured critic head uses the common
@@ -716,6 +716,16 @@ class PPOLoss(LossModule):
     @in_keys.setter
     def in_keys(self, values):
         self._in_keys = values
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs) -> None:
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        clip = self.clip_value
+        if (
+            prefix + "clip_value" in state_dict
+            and isinstance(clip, torch.Tensor)
+            and not clip.is_meta
+        ):
+            self._graph_clip_fraction = bool(clip)
 
     def _reports_clip_fraction(self) -> bool:
         clip = self.clip_value
@@ -1405,10 +1415,10 @@ class ClipPPOLoss(PPOLoss):
             unclipped losses. Use ``True`` to reuse a scalar ``clip_epsilon``.
             If ``clip_epsilon`` is a tuple, specify the threshold as a float.
             Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
-            In eager mode, ``value_clip_fraction`` appears only while clipping
-            is active. Compiled and captured graphs need fixed output keys,
-            so they include the metric only if clipping was enabled at
-            construction. It reports zero while clipping is paused.
+            By default, ``value_clip_fraction`` appears while clipping is active.
+            Compiled and captured graphs use the threshold set at construction
+            or restored from a checkpoint to decide whether to include the
+            metric. If included, it reports zero while clipping is paused.
             See :class:`~torchrl.objectives.PPOLoss` for the input and
             precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
@@ -1834,10 +1844,10 @@ class KLPENPPOLoss(PPOLoss):
         clip_value (float, optional): Clip the prediction to within this distance
             of the stored value and use the larger of the clipped and unclipped
             losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
-            In eager mode, ``value_clip_fraction`` appears only while clipping
-            is active. Compiled and captured graphs need fixed output keys,
-            so they include the metric only if clipping was enabled at
-            construction. It reports zero while clipping is paused.
+            By default, ``value_clip_fraction`` appears while clipping is active.
+            Compiled and captured graphs use the threshold set at construction
+            or restored from a checkpoint to decide whether to include the
+            metric. If included, it reports zero while clipping is paused.
             See :class:`~torchrl.objectives.PPOLoss` for the input and
             precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under

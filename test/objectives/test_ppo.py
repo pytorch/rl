@@ -2252,6 +2252,29 @@ class TestPPOValueClipSchedule:
             if initial and not threshold:
                 assert actual["value_clip_fraction"].item() == 0.0
 
+    @pytest.mark.parametrize("loss_cls", [PPOLoss, ClipPPOLoss, KLPENPPOLoss])
+    @pytest.mark.parametrize("initial, restored", [(0.0, 0.2), (0.2, 0.0)])
+    def test_compiled_dispatch_after_restore(self, loss_cls, initial, restored):
+        torch.compiler.reset()
+        torch.manual_seed(53)
+        actor, critic = TestPPO()._create_mock_actor_value()
+        loss = loss_cls(actor, critic, clip_value=initial, entropy_bonus=False)
+        state = loss.state_dict()
+        state["clip_value"] = torch.tensor(restored)
+        loss.load_state_dict(state)
+        batch = TestPPO()._create_mock_data_ppo(batch=32)
+        if loss_cls is not KLPENPPOLoss:
+            batch = batch.exclude("loc", "scale")
+
+        expected = loss(batch)
+        compiled = torch.compile(loss, backend="eager")
+        outputs = compiled(**batch.flatten_keys("_").to_dict())
+        metrics = dict(zip(compiled.out_keys, outputs, strict=True))
+        assert ("value_clip_fraction" in metrics) == bool(restored)
+        for key in ("loss_critic", "value_clip_fraction", "ESS"):
+            if key in expected.keys():
+                torch.testing.assert_close(metrics[key], expected[key])
+
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
