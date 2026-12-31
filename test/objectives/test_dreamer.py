@@ -21,6 +21,7 @@ from torch import nn
 from torchrl.data import Unbounded
 from torchrl.envs.model_based.dreamer import DreamerEnv
 from torchrl.envs.transforms import TensorDictPrimer, TransformedEnv
+from torchrl.envs.utils import step_mdp
 from torchrl.modules import SafeSequential, WorldModel, WorldModelWrapper
 from torchrl.modules.distributions.continuous import TanhNormal
 from torchrl.modules.models.model_based import (
@@ -441,6 +442,141 @@ class TestDreamer(LossModuleTestBase):
         if grad_is_zero:
             raise ValueError("Gradients are zero")
         loss_module.zero_grad()
+
+    def _make_lambda_target_loss(self, device, estimator, **hyperparams):
+        loss_module = DreamerActorLoss(
+            self._create_actor_model(10, 5).to(device),
+            self._create_value_model(10, 5).to(device),
+            self._create_mb_env(10, 5).to(device),
+            imagination_horizon=3,
+        )
+        loss_module.make_value_estimator(estimator, gamma=1.0, **hyperparams)
+        return loss_module
+
+    @pytest.mark.parametrize(
+        "estimator,hyperparams,expected",
+        [
+            (ValueEstimators.TDLambda, {"lmbda": 0.5}, [20.25, 28.5, 33.0]),
+            (
+                ValueEstimators.TDLambda,
+                {"lmbda": 0.5, "vectorized": False},
+                [20.25, 28.5, 33.0],
+            ),
+            (ValueEstimators.TD0, {}, [11.0, 22.0, 33.0]),
+            (ValueEstimators.TD1, {}, [36.0, 35.0, 33.0]),
+        ],
+    )
+    def test_dreamer_lambda_target(self, device, estimator, hyperparams, expected):
+        """``[batch, T, 1]`` targets follow the estimator over T.
+
+        Rewards ``[1, 2, 3]`` and next values ``[10, 20, 30]`` with
+        ``gamma=1``. Before the fix every estimator returned the one-step
+        target ``r + gamma * V'`` (``[11, 22, 33]``), because the trailing
+        singleton dim was taken as time. The second row (zero reward, unit
+        value) has the same targets for every estimator, so it catches returns
+        mixed across the batch.
+        """
+        loss_module = self._make_lambda_target_loss(device, estimator, **hyperparams)
+        reward = torch.tensor(
+            [[[1.0], [2.0], [3.0]], [[0.0], [0.0], [0.0]]], device=device
+        )
+        value = torch.tensor(
+            [[[10.0], [20.0], [30.0]], [[1.0], [1.0], [1.0]]], device=device
+        )
+        torch.testing.assert_close(
+            loss_module.lambda_target(reward, value),
+            torch.tensor([expected, [1.0, 1.0, 1.0]], device=device).unsqueeze(-1),
+        )
+
+    def test_dreamer_lambda_target_other_layouts(self, device):
+        """Layouts outside ``[batch, T, 1]`` without ``time_dim`` keep their results.
+
+        A flat ``[batch, T]`` reward, a time-major ``[T, batch, 1]`` input with
+        ``time_dim=0``, a ``[batch, T, 1]`` input with explicit ``time_dim=-2``,
+        and a multi-batch ``[B1, B2, T, 1]`` input all compute returns along the
+        time axis.
+        """
+        reward = torch.tensor([1.0, 2.0, 3.0], device=device)
+        value = torch.tensor([10.0, 20.0, 30.0], device=device)
+        targets = torch.tensor([20.25, 28.5, 33.0], device=device)
+        loss_module = self._make_lambda_target_loss(
+            device, ValueEstimators.TDLambda, lmbda=0.5
+        )
+        torch.testing.assert_close(
+            loss_module.lambda_target(reward[None], value[None]), targets[None]
+        )
+        # Flat [batch, T=1] keeps dim -1 as time and does not mix across batch.
+        torch.testing.assert_close(
+            loss_module.lambda_target(
+                torch.tensor([[1.0], [2.0]], device=device),
+                torch.tensor([[10.0], [20.0]], device=device),
+            ),
+            torch.tensor([[11.0], [22.0]], device=device),
+        )
+        # Multi-batch [B1, B2, T, 1] uses dim -2 as time without cross-batch mixing.
+        zeros = torch.zeros_like(reward)
+        ones = torch.ones_like(value)
+        batch_reward = torch.stack(
+            [torch.stack([reward, zeros]), torch.stack([zeros, reward])]
+        ).unsqueeze(-1)
+        batch_value = torch.stack(
+            [torch.stack([value, ones]), torch.stack([ones, value])]
+        ).unsqueeze(-1)
+        batch_expected = torch.stack(
+            [torch.stack([targets, ones]), torch.stack([ones, targets])]
+        ).unsqueeze(-1)
+        torch.testing.assert_close(
+            loss_module.lambda_target(batch_reward, batch_value),
+            batch_expected,
+        )
+        time_major_loss = self._make_lambda_target_loss(
+            device, ValueEstimators.TDLambda, lmbda=0.5, time_dim=0
+        )
+        torch.testing.assert_close(
+            time_major_loss.lambda_target(reward[:, None, None], value[:, None, None]),
+            targets[:, None, None],
+        )
+        explicit_time_dim_loss = self._make_lambda_target_loss(
+            device, ValueEstimators.TDLambda, lmbda=0.5, time_dim=-2
+        )
+        torch.testing.assert_close(
+            explicit_time_dim_loss.lambda_target(
+                reward[None, :, None], value[None, :, None]
+            ),
+            targets[None, :, None],
+        )
+
+    def test_dreamer_actor_forward_lambda_target(self, device):
+        """``DreamerActorLoss.forward`` writes multi-step TD(lambda) targets."""
+        gamma, lmbda = 0.9, 0.8
+        tensordict = self._create_actor_data(2, 3, 10, 5).to(device)
+        mb_env = self._create_mb_env(10, 5).to(device)
+        actor_model = self._create_actor_model(10, 5).to(device)
+        value_model = self._create_value_model(10, 5).to(device)
+        loss_module = DreamerActorLoss(
+            actor_model,
+            value_model,
+            mb_env,
+            imagination_horizon=4,
+        )
+        loss_module.make_value_estimator(
+            ValueEstimators.TDLambda, gamma=gamma, lmbda=lmbda
+        )
+        _, fake_data = loss_module(tensordict.reshape(-1))
+        reward = fake_data["next", "reward"]
+        with torch.no_grad():
+            next_value = value_model(step_mdp(fake_data, keep_other=True))[
+                "state_value"
+            ]
+
+        g = reward[:, -1] + gamma * next_value[:, -1]
+        expected = [g]
+        for t in range(reward.shape[1] - 2, -1, -1):
+            g = reward[:, t] + gamma * ((1 - lmbda) * next_value[:, t] + lmbda * g)
+            expected.append(g)
+        expected = torch.stack(expected[::-1], dim=1)
+
+        torch.testing.assert_close(fake_data["lambda_target"], expected)
 
     @pytest.mark.parametrize("discount_loss", [True, False])
     def test_dreamer_value(self, device, discount_loss):
