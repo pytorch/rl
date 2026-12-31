@@ -23,38 +23,6 @@ lib_dir="${env_dir}/lib"
 
 conda deactivate && conda activate ./env
 
-# Keep both selections in sync. A renamed NCCL test must fail collection.
-nccl_tests=(
-    test/llm/test_llm_updaters.py::TestVLLMUpdaterV2WithAsyncVLLM::test_weight_update_interface
-    test/llm/test_vllm.py::TestAsyncVLLMIntegration::test_weight_updates_with_transformer
-)
-selection=(test/llm)
-case "${1:-all}" in
-    single-gpu)
-        for test_id in "${nccl_tests[@]}"; do
-            selection+=("--deselect=${test_id}")
-        done
-        ;;
-    nccl)
-        selection=("${nccl_tests[@]}")
-        # NCCL ranks must use distinct physical devices. Ray's local actor
-        # sees GPU 1 as cuda:0, while the trainer sees GPU 0 as cuda:0.
-        export NCCL_DEBUG=WARN
-        # Unlike ray.init(), the CLI requires a pre-existing token. Share a
-        # private file with the driver and workers without logging the token.
-        RAY_AUTH_TOKEN_PATH=$(mktemp)
-        export RAY_AUTH_TOKEN_PATH
-        trap 'rm -f -- "$RAY_AUTH_TOKEN_PATH"' EXIT
-        python -c 'import secrets; print(secrets.token_hex(32), end="")' > "$RAY_AUTH_TOKEN_PATH"
-        CUDA_VISIBLE_DEVICES=1 ray start --head --num-gpus=1 --include-dashboard=false --disable-usage-stats
-        trap 'ray stop || true; rm -f -- "$RAY_AUTH_TOKEN_PATH"' EXIT
-        export RAY_ADDRESS=auto
-        export CUDA_VISIBLE_DEVICES=0
-        ;;
-    all) ;;
-    *) echo "Unknown vLLM shard: $1" >&2; exit 1 ;;
-esac
-
 # JSON report for flaky test tracking
 json_report_dir="${RUNNER_ARTIFACT_DIR:-${root_dir}}"
 json_report_args="--json-report --json-report-file=${json_report_dir}/test-results-llm.json --json-report-indent=2"
@@ -67,7 +35,7 @@ json_report_args="--json-report --json-report-file=${json_report_dir}/test-resul
 # Note: Removed --isolate (too slow - each test in subprocess adds huge overhead)
 # Note: Removed --error-for-skips as many LLM tests use pytest.skip for optional dependencies
 # Note: Removed --exitfirst to run all tests and collect all failures
-pytest "${selection[@]}" ${json_report_args} -vvv --instafail --durations 600 --capture no --timeout=300 \
+pytest test/llm ${json_report_args} -vvv --instafail --durations 600 --capture no --timeout=300 \
     --runslow \
     --ignore=test/llm/libs/test_mlgym.py \
     --ignore=test/llm/test_sglang.py \
