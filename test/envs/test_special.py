@@ -1186,7 +1186,6 @@ class TestAsyncEnvPool:
     def test_worker_affinity_error_shuts_down_workers(
         self, make_envs, monkeypatch, envs_per_worker
     ):
-        # Bypass parent validation to force the OS call to fail in the workers.
         monkeypatch.setattr(
             "torchrl.envs.async_envs._validate_cpu_affinity",
             lambda mask, **kwargs: mask,
@@ -1199,7 +1198,6 @@ class TestAsyncEnvPool:
             start(process)
             processes.append(process)
             if len(processes) == num_workers:
-                # The parent must see the reported error even after the worker exits.
                 process.join(timeout=30)
                 assert process.exitcode is not None
 
@@ -1223,7 +1221,6 @@ class TestAsyncEnvPool:
         cpu = min(os.sched_getaffinity(0))
         process = multiprocessing.Process
         gate = multiprocessing.Event()
-        # The first worker never reports affinity before the second factory fails.
         slow_worker = process(target=gate.wait, args=(30,))
 
         def make_process(*args, **kwargs):

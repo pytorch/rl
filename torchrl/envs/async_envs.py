@@ -1114,13 +1114,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             raise
 
     def _wait_for_worker_affinity(self) -> None:
-        # A worker reports affinity errors on its own output queue and exits.
-        # A pool-wide liveness check can hide that report behind a generic exit.
         pending = set(range(self.num_workers))
         while pending:
             for i in tuple(pending):
-                # Normal process exit flushes the queue. Check for exit *before*
-                # reading so we never miss a final message racing with the read.
                 exited = self.threads[i].exitcode is not None
                 try:
                     status, payload = self.output_queue[i].get(timeout=0.1)
@@ -1250,13 +1246,11 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             failed = False
             if self._worker_liveness_timer.elapsed() >= 0.1:
                 self._worker_liveness_timer.start()
-                # Pending workers report exits through their own affinity queues.
                 failed = any(
                     process.exitcode is not None
                     and (pending_affinity is None or i not in pending_affinity)
                     for i, process in enumerate(self.threads)
                 )
-            # Read after observing exits so a final factory error takes priority.
             try:
                 env_index, error = self._error_queue.get_nowait()
             except queue.Empty:
