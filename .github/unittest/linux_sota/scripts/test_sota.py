@@ -16,8 +16,10 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 from tensordict import TensorDict
-from tensordict.nn import composite_lp_aggregate
+from tensordict.nn import composite_lp_aggregate, TensorDictModule
 from torchrl.checkpoint import Checkpoint, resolve_checkpoint_path
+from torchrl.envs import RenameTransform, ToyVLAEnv, TransformedEnv
+from torchrl.envs.utils import ExplorationType, set_exploration_type
 
 # Check that we're using the new behavior
 assert (
@@ -811,6 +813,177 @@ def test_hil_serl_resume_rejects_replaced_classifier(tmp_path):
     assert "classifier file differs from the checkpoint" in result.stderr
 
 
+@pytest.mark.parametrize("terminal_only, expected", [(False, 3), (True, 5)])
+def test_hil_serl_temporal_confirmation_resets_and_matches_demos(
+    terminal_only, expected
+):
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.env.observation_key = ["observation", "state"]
+    cfg.env.max_steps = 5
+    cfg.reward.terminal_only = terminal_only
+    cfg.reward.confirmation_steps = 3
+    cfg.demos.cut = "classifier"
+    classifier = recipe.SuccessClassifier(4, threshold=0.0)
+    env = recipe.make_env(
+        cfg,
+        classifier,
+        env_factory=lambda: ToyVLAEnv(action_dim=2, state_dim=4, success_steps=20),
+    )
+    try:
+        env.rollout(2)
+        trajectory = env.rollout(6)
+        assert trajectory["next", "reward"].flatten().tolist() == [0] * (
+            expected - 1
+        ) + [1]
+        assert trajectory["next", "terminated"].flatten().tolist() == [False] * (
+            expected - 1
+        ) + [True]
+        demo = recipe.make_demos(cfg, classifier, episodes=trajectory, env=env)
+        torch.testing.assert_close(demo["next", "reward"], trajectory["next", "reward"])
+    finally:
+        env.close()
+    cfg.reward_model.refit_every = 2
+    with pytest.raises(ValueError, match="Frame-wise"):
+        recipe.make_demos(cfg, classifier, episodes=trajectory)
+
+
+def test_hil_serl_lift_verification_rejects_unmatched_motion():
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.demos.cut = "classifier"
+    cfg.reward.confirmation_steps = 2
+    cfg.reward.verify_lift = True
+    classifier = recipe.SuccessClassifier(19, threshold=0.0)
+    x = torch.zeros(8, 19)
+    x[1:, 2] = 0.03
+    x[3:, 12] = 0.02
+    x[4, 7] = 0.1
+    episode = TensorDict(
+        {
+            "observation": x,
+            "action": torch.zeros(8, 7),
+            ("next", "observation"): x,
+            ("next", "success"): torch.ones(8, 1, dtype=torch.bool),
+        },
+        [8],
+    )
+    result = recipe.make_demos(cfg, classifier, episodes=episode)
+    assert result["next", "reward"].flatten().tolist() == [0] * 6 + [1]
+    assert result["next", "terminated"].flatten().tolist() == [False] * 6 + [True]
+    cfg.reward.terminal_only = True
+    cfg.env.max_steps = len(x)
+    x[-1, 2] = 0
+    dropped = recipe.make_demos(cfg, classifier, episodes=episode)
+    assert not dropped["next", "reward"].any()
+    assert dropped["next", "truncated"][-1].item()
+
+
+def test_hil_serl_trusted_demos_keep_supplied_rewards():
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.demos.trust_success = True
+    classifier = recipe.SuccessClassifier(4, threshold=0.0)
+    episode = TensorDict(
+        {
+            "observation": torch.zeros(2, 4),
+            "action": torch.zeros(2, 2),
+            ("next", "observation"): torch.zeros(2, 4),
+            ("next", "success"): torch.tensor([[False], [True]]),
+        },
+        [2],
+    )
+    demos = recipe.make_demos(cfg, classifier, episodes=episode)
+    assert demos["next", "reward"].flatten().tolist() == [0.0, 1.0]
+    assert demos["next", "terminated"].flatten().tolist() == [False, True]
+    assert demos["label", "checked"].all()
+    assert ("next", "reward") not in episode.keys(True)
+    cfg.demos.cut = "classifier"
+    with pytest.raises(ValueError, match="demos.cut=simulator"):
+        recipe.make_demos(cfg, classifier, episodes=episode)
+
+
+def test_hil_serl_custom_environment_and_demos(tmp_path):
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.env.observation_key = ["observation", "state"]
+    cfg.env.action_key = "command"
+    cfg.env.success_key = "reached"
+    cfg.intervention.enabled = False
+
+    def factory():
+        return TransformedEnv(
+            ToyVLAEnv(action_dim=2, state_dim=4, success_steps=2),
+            RenameTransform(["success"], ["reached"], ["action"], ["command"]),
+        )
+
+    env = recipe.make_env(cfg, env_factory=factory)
+    try:
+        actor = TensorDictModule(lambda obs: obs[..., 2:], ["observation"], ["action"])
+        trajectory = env.rollout(5, policy=recipe.make_policy(actor, cfg))
+        torch.testing.assert_close(
+            trajectory["next", "reward"], torch.tensor([[0.0], [1.0]])
+        )
+        torch.testing.assert_close(
+            trajectory["next", "observation"][:, :2], trajectory["action"]
+        )
+        assert not trajectory["intervention"].any()
+        demo = recipe.make_demos(cfg, episodes=trajectory, env=env)
+        torch.testing.assert_close(demo["next", "reward"], trajectory["next", "reward"])
+        cfg.demos.format = "tensordict"
+        cfg.demos.path = str(tmp_path / "episodes")
+        demo.select(
+            "observation", "action", ("next", "observation"), ("next", "success")
+        ).memmap(cfg.demos.path)
+        restored = recipe.make_demos(cfg, env=env)
+        torch.testing.assert_close(restored["action"], trajectory["action"])
+        trajectory["action"][0, 0] = 2
+        with pytest.raises(ValueError, match="outside"):
+            recipe.make_demos(cfg, episodes=trajectory, env=env)
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("fmt,suffix", [("torch_export", ".pt2"), ("onnx", ".onnx")])
+def test_hil_serl_export_deterministic_actor(tmp_path, fmt, suffix):
+    if fmt == "onnx":
+        pytest.importorskip("onnxscript")
+        runtime = pytest.importorskip("onnxruntime")
+    directory, recipe = _recipe_utils("hil_serl")
+    cfg = OmegaConf.load(directory / "config.yaml")
+    cfg.env.factory = {
+        "_target_": "torchrl.envs.ToyVLAEnv",
+        "action_dim": 2,
+        "state_dim": 4,
+        "success_steps": 2,
+    }
+    cfg.env.observation_key = ["observation", "state"]
+    env = recipe.make_env(cfg)
+    try:
+        actor, _ = recipe.make_sac_agent(cfg, env, "cpu")
+        path = tmp_path / ("policy" + suffix)
+        with torch.no_grad(), set_exploration_type(ExplorationType.DETERMINISTIC):
+            obs = env.reset()["observation"]
+            expected = actor(TensorDict(observation=obs, batch_size=[]))["action"]
+        recipe._export_actor(actor, env, "cpu", path, fmt)
+        if fmt == "onnx":
+            session = runtime.InferenceSession(
+                str(path), providers=["CPUExecutionProvider"]
+            )
+            action = torch.from_numpy(
+                session.run(["action"], {"observation": obs.numpy()})[0]
+            )
+        else:
+            action = torch.export.load(path).module()(observation=obs)
+        torch.testing.assert_close(action, expected, atol=1e-5, rtol=1e-5)
+        specs = json.loads(path.with_suffix(suffix + ".json").read_text())
+        assert specs["observation"]["shape"] == [4]
+        assert specs["action"]["low"] == [-1.0, -1.0]
+        assert actor.training
+    finally:
+        env.close()
+
+
 def test_hil_serl_async_collector_seed():
     directory, recipe = _recipe_utils("hil_serl")
     cfg = OmegaConf.load(directory / "config.yaml")
@@ -861,6 +1034,123 @@ def test_hil_serl_recorded_transition(tmp_path):
         )
     finally:
         replay_env.close()
+
+
+@pytest.mark.parametrize(
+    ("key", "invalid"),
+    [
+        ("obs/object", torch.full((2, 10), torch.nan)),
+        ("next_obs/robot0_eef_pos", torch.zeros(2, 4)),
+        ("actions", torch.zeros(1, 7)),
+        ("actions", torch.full((2, 7), 1.01)),
+        ("actions", torch.full((2, 7), torch.nan)),
+        ("rewards", torch.tensor([1.0, -1.0])),
+        ("rewards", torch.tensor([1.0, torch.nan])),
+    ],
+)
+def test_hil_serl_rejects_invalid_demos(tmp_path, key, invalid):
+    h5py = pytest.importorskip("h5py")
+    _, recipe = _recipe_utils("hil_serl")
+    path = tmp_path / "invalid.hdf5"
+    with h5py.File(path, "w") as f:
+        demo = f.create_group("data/demo_0")
+        for name, width in zip(recipe.DEMO_OBS_KEYS, (10, 3, 4, 2)):
+            for group in ("obs", "next_obs"):
+                demo[f"{group}/{name}"] = torch.zeros(2, width).numpy()
+        demo["actions"] = torch.zeros(2, 7).numpy()
+        demo["rewards"] = [1.0, 0.0]
+        del demo[key]
+        demo[key] = invalid.numpy()
+    with pytest.raises(ValueError, match=key):
+        recipe.load_demos(path, 1)
+
+
+def test_hil_serl_evaluation_distinguishes_early_claims_and_drops():
+    _, recipe = _recipe_utils("hil_serl")
+    # An early claim before a sustained lift and drop, a short lift at
+    # the horizon, a missed lift, and a false claim without a lift.
+    truth = torch.tensor(
+        [[0] + [1] * 10 + [0], [0] * 3 + [1] * 9, [0] * 11 + [1], [0] * 12],
+        dtype=torch.bool,
+    )
+    predicted = truth.clone()
+    predicted[0, 0] = True
+    predicted[2, -1] = False
+    predicted[3, -1] = True
+    episodes = TensorDict(
+        {
+            ("next", "success"): truth.unsqueeze(-1),
+            ("next", "observation"): predicted.unsqueeze(-1),
+        },
+        [4, 12],
+    )
+
+    class RecordedClaims:
+        in_key = "observation"
+
+        def __call__(self, observation):
+            return observation.float(), observation
+
+    rollouts = iter(episodes)
+    env = SimpleNamespace(rollout=lambda *args, **kwargs: next(rollouts))
+    result = recipe.evaluate(env, None, 4, 12, classifier=RecordedClaims())
+    assert result.to_dict() == pytest.approx(
+        {
+            "success": 0.75,
+            "length": 7.5,
+            "predicted_success": 0.75,
+            "success_at_first_claim": 0.25,
+            "premature_termination": 0.5,
+            "sustained_success": 0.25,
+            "terminal_success": 0.5,
+            "lost_after_claim": 0.0,
+        }
+    )
+
+
+def test_hil_serl_interruption_skips_final_evaluation(tmp_path):
+    directory, _ = _recipe_utils("hil_serl")
+    # Interrupt the real trainer after setup so its shutdown hooks run.
+    script = """
+import runpy
+from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
+train = OfflineToOnlineTrainer.train
+
+def interrupt(batch):
+    raise KeyboardInterrupt("interrupted batch")
+
+def interrupted_train(self):
+    self.register_op("batch_process", interrupt)
+    train(self)
+
+OfflineToOnlineTrainer.train = interrupted_train
+runpy.run_path("hil_serl.py", run_name="__main__")
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            "method=oracle",
+            "network.device=cpu",
+            "compile.compile=false",
+            "env.max_steps=2",
+            "demos.num_demos=1",
+            "collector.total_frames=2",
+            "collector.frames_per_batch=2",
+            "replay.demo_capacity=8",
+            "replay.online_capacity=8",
+            "logger.final_eval_episodes=1",
+            f"logger.log_dir={tmp_path}",
+            f"hydra.run.dir={tmp_path}/hydra",
+        ],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "interrupted batch" in result.stderr
+    assert not list(tmp_path.rglob("final/success.csv"))
 
 
 def test_hil_serl_demo_boundaries(tmp_path):
