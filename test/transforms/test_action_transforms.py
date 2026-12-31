@@ -525,6 +525,28 @@ class TestActionDiscretizer(TransformBase):
         expected = low + (td["action_disc"] + offset) * (high - low) / num_intervals
         torch.testing.assert_close(td["action"], expected)
 
+    def test_random_sampling_batched(self):
+        # each env of a batch must draw its own position within the interval
+        torch.manual_seed(0)
+        num_intervals = 4
+        env = TransformedEnv(
+            SerialEnv(8, ContinuousActionVecMockEnv),
+            ActionDiscretizer(
+                num_intervals=num_intervals,
+                sampling=ActionDiscretizer.SamplingStrategy.RANDOM,
+                out_action_key="action_disc",
+            ),
+        )
+        td = env.reset()
+        td["action_disc"] = env.full_action_spec["action_disc"].zero()
+        td = env.step(td)
+        action = td["action"]
+        low = env.base_env.action_spec.low
+        high = env.base_env.action_spec.high
+        assert (action >= low).all()
+        assert (action <= low + (high - low) / num_intervals).all()
+        assert not (action[1:] == action[0]).any(0).any()
+
     def test_transform_model(self):
         pytest.skip("Tested elsewhere")
 
