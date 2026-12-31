@@ -818,15 +818,20 @@ class KLAdaptiveLR:
 
 
 class hold_out_net(_context_manager):
-    """Context manager to hold a network out of a computational graph."""
+    """Context manager to hold a network out of a computational graph.
+
+    Parameters that are already frozen when entering the context stay frozen after
+    exiting it.
+    """
 
     def __init__(self, network: nn.Module) -> None:
         self.network = network
+        self._held_out = []
+        self.mode = False
         for p in network.parameters():
-            self.mode = p.requires_grad
-            break
-        else:
-            self.mode = True
+            if p.requires_grad:
+                self.mode = True
+                break
 
     def __enter__(self) -> None:
         if self.mode:
@@ -834,14 +839,18 @@ class hold_out_net(_context_manager):
                 self._params = TensorDict.from_module(self.network)
                 self._params.data.to_module(self.network, preserve_module_state=False)
             else:
-                self.network.requires_grad_(False)
+                held_out = [p for p in self.network.parameters() if p.requires_grad]
+                for p in held_out:
+                    p.requires_grad_(False)
+                self._held_out.append(held_out)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         if self.mode:
             if is_dynamo_compiling():
                 self._params.to_module(self.network, preserve_module_state=False)
             else:
-                self.network.requires_grad_()
+                for p in self._held_out.pop():
+                    p.requires_grad_()
 
 
 class hold_out_params(_context_manager):

@@ -169,6 +169,22 @@ def test_hold_out():
         pass
 
 
+@pytest.mark.parametrize("frozen_layer", [0, 1])
+def test_hold_out_partially_frozen(frozen_layer):
+    net = nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    net[frozen_layer].requires_grad_(False)
+    x = torch.randn(1, 3)
+
+    with hold_out_net(net):
+        assert not net(x).requires_grad
+        with hold_out_net(net):
+            assert not net(x).requires_grad
+        assert not net(x).requires_grad
+
+    assert all(not p.requires_grad for p in net[frozen_layer].parameters())
+    assert all(p.requires_grad for p in net[1 - frozen_layer].parameters())
+
+
 @pytest.mark.parametrize("mode", ["hard", "soft"])
 @pytest.mark.parametrize("value_network_update_interval", [100, 1000])
 @pytest.mark.parametrize("device", get_default_devices())
