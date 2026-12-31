@@ -296,7 +296,6 @@ class RoundRobinWriter(Writer):
         return index
 
     def _set_batch(self, index, data, start, capacity):
-        # The contiguous path checks storage identity, which Dynamo cannot trace.
         if (
             not self._compilable
             and not self._storage._compilable
