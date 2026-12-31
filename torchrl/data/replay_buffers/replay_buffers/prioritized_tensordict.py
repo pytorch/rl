@@ -46,10 +46,13 @@ else:
 
 
 from .base import _maybe_delay_init, _storage_index, ReplayBuffer
+from .prioritized import _AsyncPriorityCheckpointMixin
 from .tensordict import TensorDictReplayBuffer
 
 
-class TensorDictPrioritizedReplayBuffer(TensorDictReplayBuffer):
+class TensorDictPrioritizedReplayBuffer(
+    _AsyncPriorityCheckpointMixin, TensorDictReplayBuffer
+):
     """TensorDict-specific wrapper around the :class:`~torchrl.data.PrioritizedReplayBuffer` class.
 
     This class returns tensordicts with a new key ``"index"`` that represents

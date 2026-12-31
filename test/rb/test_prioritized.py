@@ -14,6 +14,7 @@ import torch
 from tensordict import assert_allclose_td, is_tensorclass, TensorDict
 
 from torchrl.data import (
+    PrioritizedReplayBuffer,
     ReplayBuffer,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
@@ -648,6 +649,35 @@ def test_prb_alpha_change_from_zero_warns():
     assert float(sampler._sum_tree[0]) == pytest.approx(
         (3.0 + sampler._eps) ** 0.5, rel=1e-4
     )
+
+
+@pytest.mark.parametrize(
+    "rb_type", [PrioritizedReplayBuffer, TensorDictPrioritizedReplayBuffer]
+)
+@pytest.mark.parametrize("to_disk", [False, True])
+def test_async_prioritized_rb_checkpoint_keeps_priorities(rb_type, to_disk, tmp_path):
+    def make_rb():
+        return rb_type(
+            alpha=1.0,
+            beta=1.0,
+            storage=LazyTensorStorage(4),
+            batch_size=32,
+            sync=False,
+        )
+
+    rb = make_rb()
+    rb.extend(TensorDict({"obs": torch.arange(4)}, [4]))
+    rb.sample()
+    rb.update_priority(torch.arange(4), torch.tensor([0.0, 0.0, 0.0, 1.0]))
+
+    restored = make_rb()
+    if to_disk:
+        rb.dumps(tmp_path)
+        restored.loads(tmp_path)
+    else:
+        restored.load_state_dict(rb.state_dict())
+    # Only the last transition has a non-negligible priority.
+    assert (restored.sample()["obs"] == 3).all()
 
 
 if __name__ == "__main__":
