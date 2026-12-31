@@ -354,20 +354,16 @@ class MaskedCategorical(D.Categorical):
         if not self._sparse_mask:
             if self.use_cross_entropy:
                 logits = self.logits
-                if logits.ndim > 2:
-                    # Bring channels in 2nd dim
-                    logits = logits.permute(0, -1, *range(1, logits.ndim - 1))
-                original_value_shape = None
-                if logits.ndim == 1 and value.ndim >= 1:
-                    if value.ndim >= 2:
-                        original_value_shape = value.shape
-                        value = value.flatten()
-                    logits = logits.unsqueeze(0).expand(value.shape + logits.shape)
+                # Broadcast the value against the batch shape, as
+                # torch.distributions.Categorical does: it may carry sample
+                # dimensions.
+                shape = torch.broadcast_shapes(value.shape, logits.shape[:-1])
+                logits = logits.expand(*shape, self._num_events)
                 result = -torch.nn.functional.cross_entropy(
-                    logits, value, reduction="none"
-                )
-                if original_value_shape is not None:
-                    result = result.unflatten(0, original_value_shape)
+                    logits.reshape(-1, self._num_events),
+                    value.expand(shape).reshape(-1),
+                    reduction="none",
+                ).reshape(shape)
             else:
                 result = super().log_prob(value)
             result = torch.where(torch.isfinite(result), result, self.neg_inf)

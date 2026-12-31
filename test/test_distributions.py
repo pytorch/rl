@@ -1117,6 +1117,22 @@ class TestMaskedCategorical:
         lp1 = cat.log_prob(action)
         torch.testing.assert_close(lp0, lp1)
 
+    @pytest.mark.parametrize("batch_shape", [(3,), (2, 3)])
+    @pytest.mark.parametrize("sample_shape", [(7,), (2, 7)])
+    def test_crossentropy_sample_shape(self, batch_shape, sample_shape) -> None:
+        """A dense mask scores values that carry sample dimensions."""
+        torch.manual_seed(0)
+        logits = torch.randn(*batch_shape, 5)
+        mask = torch.tensor([True, False, True, True, False]).expand(*batch_shape, 5)
+        dist = MaskedCategorical(logits=logits, mask=mask, use_cross_entropy=True)
+        reference = torch.distributions.Categorical(
+            logits=logits.masked_fill(~mask, float("-inf"))
+        )
+        value = reference.sample(sample_shape)
+        log_prob = dist.log_prob(value)
+        assert log_prob.shape == torch.Size(sample_shape + batch_shape)
+        torch.testing.assert_close(log_prob, reference.log_prob(value))
+
     @pytest.mark.parametrize("sparse", [True, False])
     def test_log_prob_no_deprecated_reduce_kwarg(self, sparse: bool) -> None:
         # Non-regression test: MaskedCategorical.log_prob with use_cross_entropy=True
