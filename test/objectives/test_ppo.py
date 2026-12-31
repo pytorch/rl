@@ -2240,11 +2240,13 @@ class TestPPOValueClipSchedule:
             loss.clip_value = threshold
             eager = loss(batch)
             assert ("value_clip_fraction" in eager.keys()) == bool(threshold)
+            outputs = loss(**kwargs)
             assert ("value_clip_fraction" in loss.out_keys) == bool(threshold)
-            assert len(loss(**kwargs)) == len(loss.out_keys)
+            assert len(outputs) == len(loss.out_keys)
             actual = compiled(batch)
             assert ("value_clip_fraction" in actual.keys()) == bool(initial)
             outputs = compiled(**kwargs)
+            assert compiled.out_keys == declared
             assert len(outputs) == len(declared)
             for key, value in zip(declared, outputs):
                 torch.testing.assert_close(value, actual[key])
@@ -2266,14 +2268,25 @@ class TestPPOValueClipSchedule:
         if loss_cls is not KLPENPPOLoss:
             batch = batch.exclude("loc", "scale")
 
-        expected = loss(batch)
         compiled = torch.compile(loss, backend="eager")
-        outputs = compiled(**batch.flatten_keys("_").to_dict())
-        metrics = dict(zip(compiled.out_keys, outputs, strict=True))
-        assert ("value_clip_fraction" in metrics) == bool(restored)
-        for key in ("loss_critic", "value_clip_fraction", "ESS"):
-            if key in expected.keys():
-                torch.testing.assert_close(metrics[key], expected[key])
+        kwargs = batch.flatten_keys("_").to_dict()
+        for threshold in (restored, initial, restored):
+            loss.clip_value = threshold
+            outputs = compiled(**kwargs)
+            expected = loss(batch)
+            metrics = dict(zip(compiled.out_keys, outputs, strict=True))
+            assert ("value_clip_fraction" in metrics) == bool(restored)
+            torch.testing.assert_close(metrics["loss_critic"], expected["loss_critic"])
+            if loss_cls is ClipPPOLoss:
+                torch.testing.assert_close(metrics["ESS"], expected["ESS"])
+            if restored:
+                fraction = metrics["value_clip_fraction"]
+                if threshold:
+                    torch.testing.assert_close(
+                        fraction, expected["value_clip_fraction"]
+                    )
+                else:
+                    assert fraction.item() == 0.0
 
 
 @pytest.mark.gpu

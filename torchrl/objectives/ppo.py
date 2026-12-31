@@ -8,6 +8,7 @@ import contextlib
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import wraps
 
 import torch
 from tensordict import (
@@ -55,6 +56,20 @@ from torchrl.objectives.utils import (
     distance_loss,
     ValueEstimators,
 )
+
+
+def _ppo_dispatch(forward):
+    dispatched = dispatch(forward)
+
+    @wraps(dispatched)
+    def wrapper(self, *args, **kwargs):
+        # torch.compile shares out_keys with the original loss. Only tuple
+        # calls need to record which set of keys labels their outputs.
+        if not args or not is_tensor_collection(args[0]):
+            self._compiled_dispatch = is_dynamo_compiling()
+        return dispatched(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _check_advantage_broadcast(
@@ -240,6 +255,8 @@ class PPOLoss(LossModule):
             Compiled and captured graphs use the threshold set at construction
             or restored from a checkpoint to decide whether to include the
             metric. If included, it reports zero while clipping is paused.
+            For tuple outputs, read ``out_keys`` after the call. TensorDict
+            calls leave the tuple keys unchanged.
             For scheduled clipping, full-graph compilation and CUDA graph
             replay require stored values even during pauses. With stored
             values, each compiled or captured critic head uses the common
@@ -672,6 +689,7 @@ class PPOLoss(LossModule):
         self.register_coeff_buffer("clip_value", clip_value, device=device)
         # Replay can change the threshold, but cannot add or remove outputs.
         self._graph_clip_fraction = bool(clip_value)
+        self._compiled_dispatch = False
         if max_importance_ratio is not None and max_importance_ratio <= 0:
             raise ValueError(
                 f"max_importance_ratio must be > 0, got {max_importance_ratio}."
@@ -730,7 +748,8 @@ class PPOLoss(LossModule):
     def _reports_clip_fraction(self) -> bool:
         clip = self.clip_value
         if isinstance(clip, torch.Tensor) and (
-            is_dynamo_compiling()
+            self._compiled_dispatch
+            or is_dynamo_compiling()
             or (clip.is_cuda and torch.cuda.is_current_stream_capturing())
         ):
             return self._graph_clip_fraction
@@ -1174,7 +1193,7 @@ class PPOLoss(LossModule):
             self.advantage_norm.update(value_target)
         return advantage / self.advantage_norm.scale()
 
-    @dispatch
+    @_ppo_dispatch
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         tensordict = tensordict.clone(False)
         advantage = tensordict.get(self.tensor_keys.advantage, None)
@@ -1657,7 +1676,7 @@ class ClipPPOLoss(PPOLoss):
     def out_keys(self, values):
         self._out_keys = values
 
-    @dispatch
+    @_ppo_dispatch
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         tensordict = tensordict.clone(False)
         advantage = tensordict.get(
@@ -2042,7 +2061,7 @@ class KLPENPPOLoss(PPOLoss):
     def out_keys(self, values):
         self._out_keys = values
 
-    @dispatch
+    @_ppo_dispatch
     def forward(self, tensordict: TensorDictBase) -> TensorDict:
         tensordict_copy = tensordict.copy()
         if self.delay_actor:
