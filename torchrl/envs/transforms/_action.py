@@ -508,11 +508,14 @@ class ActionDiscretizer(Transform):
 
     def transform_input_spec(self, input_spec):
         try:
-            action_spec = self.parent.full_action_spec_unbatched[self.in_keys_inv[0]]
+            batch_size = input_spec.shape
+            action_spec = input_spec["full_action_spec", self.in_keys_inv[0]]
             if not isinstance(action_spec, Bounded):
                 raise TypeError(
                     f"action spec type {type(action_spec)} is not supported. The action spec type must be Bounded."
                 )
+            if batch_size:
+                action_spec = action_spec[(0,) * len(batch_size)]
 
             n_act = action_spec.shape
             if not n_act:
@@ -592,12 +595,15 @@ class ActionDiscretizer(Transform):
                 cls = Categorical if self.categorical else OneHot
                 action_spec = cls(n=int(nvec), shape=shape, device=action_spec.device)
 
-            batch_size = self.parent.batch_size
             if batch_size:
                 action_spec = action_spec.expand(batch_size + action_spec.shape)
             input_spec["full_action_spec", self.out_keys_inv[0]] = action_spec
 
             if self.out_keys_inv[0] != self.in_keys_inv[0]:
+                if input_spec["full_state_spec"] is None:
+                    input_spec["full_state_spec"] = Composite(
+                        shape=input_spec.shape, device=input_spec.device
+                    )
                 input_spec["full_state_spec", self.in_keys_inv[0]] = input_spec[
                     "full_action_spec", self.in_keys_inv[0]
                 ].clone()
