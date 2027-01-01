@@ -44,6 +44,8 @@ fi
 # smoke test
 python -c "import functorch"
 
+python .github/unittest/helpers/install_runtime_deps.py
+
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
     pip install git+https://github.com/pytorch/tensordict
@@ -53,3 +55,4 @@ fi
 
 printf "* Installing torchrl\n"
 python -m pip install -e . --no-build-isolation --no-deps
+python -c "import torchrl"

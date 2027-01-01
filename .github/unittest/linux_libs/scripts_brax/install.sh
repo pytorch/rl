@@ -43,6 +43,8 @@ else
   exit 1
 fi
 
+python .github/unittest/helpers/install_runtime_deps.py
+
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
   pip install git+https://github.com/pytorch/tensordict.git --progress-bar off

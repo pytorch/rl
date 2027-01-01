@@ -50,6 +50,8 @@ fi
 
 pip3 install pillow
 
+python .github/unittest/helpers/install_runtime_deps.py
+
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
   pip3 install git+https://github.com/pytorch/tensordict.git

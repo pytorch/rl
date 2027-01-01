@@ -90,6 +90,31 @@ def _expected_dist_version(base_version: str) -> str:
     return f"{base_version}+g{_git(['rev-parse', '--short', 'HEAD'])}"
 
 
+def test_ci_runtime_dependencies(tmp_path: Path):
+    helper = _ROOT / ".github/unittest/helpers/install_runtime_deps.py"
+    spec = importlib.util.spec_from_file_location("install_runtime_deps", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        """[project]
+dependencies = [
+    "Torch>=2.11", "tensordict>=0.15,<0.17",
+    "pyvers>=0.2.3", "hoptorch>=0.1.4",
+    "torchvision[video]; sys_platform == 'linux'",
+]
+[project.optional-dependencies]
+dev = ["pytest"]
+"""
+    )
+    assert module.runtime_dependencies(pyproject) == [
+        "pyvers>=0.2.3",
+        "hoptorch>=0.1.4",
+        "torchvision[video]; sys_platform == 'linux'",
+    ]
+
+
 def test_build_extension_owns_cxx_standard_or_uses_alias():
     spec = importlib.util.spec_from_file_location("torchrl_setup", _ROOT / "setup.py")
     setup_module = importlib.util.module_from_spec(spec)
@@ -252,3 +277,7 @@ print(json.dumps(out))
         # If some hard dependency is missing, import can fail. The packaging version
         # should still be correct.
         assert "dist_version" in info
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, *sys.argv[1:]]))
