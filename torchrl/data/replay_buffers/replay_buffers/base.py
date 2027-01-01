@@ -2491,6 +2491,8 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             self._writer._empty(empty_write_count=empty_write_count)
             self._sampler._empty()
             self._storage._empty()
+            if self._transform is not None and hasattr(self._transform, "_empty"):
+                self._transform._empty()
         self._notify_replay_state_change()
 
     @_maybe_delay_init
