@@ -268,6 +268,7 @@ class DQNTrainer(Trainer):
                 )
             if greedy_module is not None:
                 weights_source = TensorDictSequential(weights_source, greedy_module)
+                self.register_op("setup", self._skip_restored_frames)
                 self.register_op("post_steps", self._step_greedy)
 
             policy_weights_getter = partial(TensorDict.from_module, weights_source)
@@ -311,12 +312,16 @@ class DQNTrainer(Trainer):
         if self.greedy_module is not None:
             self._greedy_last_frames = int(state_dict.get("greedy_last_frames", 0))
 
+    def _skip_restored_frames(self):
+        """Start counting from the restored frames, epsilon already accounts for them."""
+        self._greedy_last_frames = self.collected_frames
+
     def _step_greedy(self):
         """Advance epsilon-greedy annealing by the number of frames collected since last call."""
         delta = self.collected_frames - self._greedy_last_frames
         if delta > 0:
             self.greedy_module.step(delta)
-            self._greedy_last_frames = self.collected_frames
+        self._greedy_last_frames = self.collected_frames
 
     def _aggregate_agent_rewards(self, batch: TensorDictBase) -> TensorDictBase:
         for key, aggregated_key in (

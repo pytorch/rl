@@ -68,11 +68,13 @@ from torchrl.envs import (
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.modules import (
     AdditiveGaussianModule,
+    EGreedyModule,
     FlowMatchingPolicy,
     GRUModule,
     MLP,
     OneStepPolicy,
     ProbabilisticActor,
+    QValueActor,
     TanhNormal,
     TdMpc2Planner,
     ValueOperator,
@@ -96,6 +98,7 @@ from torchrl.testing.mocking_classes import (
     ContinuousActionVecMockEnv,
     CountingEnv,
     CountingEnvCountPolicy,
+    DiscreteActionVecMockEnv,
 )
 from torchrl.trainers import EvaluatorHook, LogValidationReward, Trainer
 from torchrl.trainers._execution import _Learner
@@ -2195,6 +2198,52 @@ def test_updateweights_checkpoint_counter(tmp_path, format):
     assert not restored.collector.called_update_policy_weights_
     restored._post_steps_hook()
     assert restored.collector.called_update_policy_weights_
+
+
+@pytest.mark.parametrize("unified", [True, False])
+def test_dqn_trainer_resume_epsilon(tmp_path, monkeypatch, unified):
+    monkeypatch.setenv("CKPT_BACKEND", "torch")
+    path = tmp_path / "trainer-checkpoint"
+
+    def make_trainer(total_frames):
+        env = DiscreteActionVecMockEnv()
+        actor = QValueActor(
+            nn.Linear(7, 7), in_keys=["observation"], spec=env.action_spec
+        )
+        greedy = EGreedyModule(
+            env.action_spec, eps_init=1.0, eps_end=0.1, annealing_num_steps=1000
+        )
+        loss = DQNLoss(actor, action_space=env.action_spec, delay_value=True)
+        return DQNTrainer(
+            collector=Collector(
+                env,
+                TensorDictSequential(actor, greedy),
+                frames_per_batch=50,
+                total_frames=total_frames,
+            ),
+            total_frames=total_frames,
+            frame_skip=1,
+            optim_steps_per_batch=1,
+            loss_module=loss,
+            optimizer=torch.optim.Adam(loss.parameters()),
+            replay_buffer=TensorDictReplayBuffer(
+                storage=LazyTensorStorage(400), batch_size=8
+            ),
+            target_net_updater=SoftUpdate(loss, tau=0.01),
+            greedy_module=greedy,
+            checkpoint=Checkpoint() if unified else None,
+            save_trainer_file=path,
+            progress_bar=False,
+            enable_logging=False,
+        )
+
+    make_trainer(200).train()
+    resumed = make_trainer(400)
+    resumed.load_from_file(path)
+    resumed.train()
+    assert resumed.collected_frames == 400
+    # 400 of the 1000 annealing steps, as in a run that was never interrupted
+    assert resumed.greedy_module.eps.item() == pytest.approx(1 - 0.9 * 0.4, abs=1e-4)
 
 
 class TestCountFrames:
