@@ -35,7 +35,7 @@ from torchrl.objectives.dreamer_v3 import (
 from torchrl.objectives.fql import FQLLoss
 from torchrl.objectives.gail import GAILLoss
 from torchrl.objectives.iql import DiscreteIQLLoss, IQLLoss
-from torchrl.objectives.multiagent import IPPOLoss, MAPPOLoss, QMixerLoss
+from torchrl.objectives.multiagent import COMALoss, IPPOLoss, MAPPOLoss, QMixerLoss
 from torchrl.objectives.pilco import ExponentialQuadraticCost
 from torchrl.objectives.ppo import ClipPPOLoss, KLPENPPOLoss, PPOLoss
 from torchrl.objectives.redq import REDQLoss
@@ -71,6 +71,7 @@ __all__ = [
     "FQLLoss",
     "DiffusionBCLoss",
     "ClipPPOLoss",
+    "COMALoss",
     "CrossQLoss",
     "DDPGLoss",
     "DQNLoss",
