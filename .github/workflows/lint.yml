@@ -30,14 +30,14 @@ jobs:
         set -euo pipefail
 
         echo '::group::Setup environment'
-        CONDA_PATH=$(which conda)
-        eval "$(${CONDA_PATH} shell.bash hook)"
-        conda create --name ci --quiet --yes python=3.11 pip
-        conda activate ci
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        export PATH="$HOME/.local/bin:$PATH"
+        uv venv --python 3.11 .venv-lint
+        source .venv-lint/bin/activate
         echo '::endgroup::'
         
         echo '::group::Install lint tools'
-        pip install --progress-bar=off pre-commit autoflake
+        uv pip install --no-progress pre-commit autoflake
         echo '::endgroup::'
         
         echo '::group::Lint Python source and configs'
