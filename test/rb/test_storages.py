@@ -487,12 +487,57 @@ class TestStorages:
         assert restored._len_value is None
         assert len(restored) == 0
 
+    def test_compilable_storage_eager_set_avoids_len_item_sync(self, monkeypatch):
+        storage = LazyTensorStorage(10, compilable=True)
+        data = torch.arange(4).unsqueeze(-1)
+        storage.set(torch.arange(4), data)
+        len_tensor_id = id(storage._len_value)
+
+        orig_item = torch.Tensor.item
+
+        def fail_on_len_item(self_tensor):
+            if id(self_tensor) == len_tensor_id:
+                raise AssertionError(
+                    "eager set() should not call .item() on _len_value"
+                )
+            return orig_item(self_tensor)
+
+        monkeypatch.setattr(torch.Tensor, "item", fail_on_len_item)
+        storage.set(torch.arange(4, 8), data)
+        storage.set(torch.arange(8, 10), data[:2])
+        assert id(storage._len_value) == len_tensor_id
+        monkeypatch.undo()
+        assert len(storage) == 10
+
+    def test_compilable_storage_load_state_dict_preserves_len(self):
+        src = LazyTensorStorage(20, ndim=2, compilable=True)
+        src.set(torch.arange(2), torch.zeros(2, 5, 3))
+        state = src.state_dict()
+        state["_len"] = 7
+
+        dst = LazyTensorStorage(20, ndim=2, compilable=True)
+        dst.load_state_dict(state)
+        assert len(dst) == 7
+        assert dst._total_shape_value is not None
+
     @pytest.mark.gpu
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
     def test_compilable_storage_device_auto_cuda_len_placement(self):
         storage = LazyTensorStorage(100, device="auto", compilable=True)
         storage.set(torch.arange(10), torch.zeros(10, 1, device="cuda"))
         assert storage._len_value.device.type == "cuda"
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_compilable_storage_load_state_dict_auto_cuda_device(self):
+        src = LazyTensorStorage(20, device="cuda:0", compilable=True)
+        src.set(torch.arange(5), torch.zeros(5, 3, device="cuda:0"))
+        dst = LazyTensorStorage(20, device="auto", compilable=True)
+        dst.load_state_dict(src.state_dict())
+        assert dst.device.type == "cuda"
+        assert dst._len_value.device.type == "cuda"
+        idx = torch.compile(lambda: dst._rand_given_ndim(4), fullgraph=True)()
+        assert idx.device.type == "cuda"
 
     @pytest.mark.parametrize("storage_type", [LazyMemmapStorage, LazyTensorStorage])
     def test_set_slice_cursor(self, storage_type):

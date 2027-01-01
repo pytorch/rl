@@ -697,10 +697,22 @@ class TensorStorage(Storage):
                 f"Objects of type {type(_storage)} are not supported by ListStorage.load_state_dict"
             )
         self.initialized = state_dict["initialized"]
-        self._len = state_dict["_len"]
-        self._bump_mutation_revision()
+        if self.initialized and self.device == "auto":
+            storage_device = getattr(self._storage, "device", None)
+            if storage_device is not None:
+                self.device = _make_ordinal_device(storage_device)
+        self._align_len_device()
         if self.initialized and not is_compiling():
             _ = self._total_shape
+        self._len = state_dict["_len"]
+        self._bump_mutation_revision()
+
+    def _align_len_device(self) -> None:
+        len_value = getattr(self, "_len_value", None)
+        if self._compilable and isinstance(len_value, torch.Tensor):
+            target = None if self.device == "auto" else self.device
+            if target is not None and len_value.device != torch.device(target):
+                self._len_value = len_value.to(target)
 
     @implement_for("torch", "2.3", compilable=True)
     def _set_tree_map(self, cursor, data, storage):
@@ -726,8 +738,14 @@ class TensorStorage(Storage):
         else:
             leaf = next(tree_iter(data))
             numel = leaf.shape[:ndim].numel()
-        if self._compilable and is_compiling():
-            self._len = (self._len + numel).clamp_max(self.max_size)
+        if self._compilable:
+            if is_compiling():
+                self._len = (self._len + numel).clamp_max(self.max_size)
+            else:
+                if getattr(self, "_len_value", None) is None:
+                    self._len = min(numel, self.max_size)
+                else:
+                    self._len_value.add_(numel).clamp_max_(self.max_size)
         else:
             self._len = min(self._len + numel, self.max_size)
 
@@ -1233,6 +1251,9 @@ class LazyTensorStorage(TensorStorage):
             self._wait_for_init()
 
         self.initialized = True
+        self._align_len_device()
+        if not is_compiling():
+            _ = self._total_shape
 
     def _init_standard(
         self,
@@ -1245,6 +1266,7 @@ class LazyTensorStorage(TensorStorage):
             torchrl_logger.debug("Creating a TensorStorage...")
         if self.device == "auto":
             self.device = data.device
+        self._align_len_device()
 
         def max_size_along_dim0(data_shape):
             if self.ndim > 1:
@@ -1324,6 +1346,7 @@ class LazyTensorStorage(TensorStorage):
                 f"({device}) cannot be honored and is reset to 'cpu'."
             )
         self.device = torch.device("cpu")
+        self._align_len_device()
 
     # Read blocks
     def get(self, indices: slice) -> TensorDictBase | torch.Tensor | Any:
@@ -1547,10 +1570,22 @@ class LazyMemmapStorage(LazyTensorStorage):
                 f"Objects of type {type(_storage)} are not supported by ListStorage.load_state_dict"
             )
         self.initialized = state_dict["initialized"]
-        self._len = state_dict["_len"]
-        self._bump_mutation_revision()
+        if self.initialized and self.device == "auto":
+            storage_device = getattr(self._storage, "device", None)
+            if storage_device is not None:
+                self.device = _make_ordinal_device(storage_device)
+        self._align_len_device()
         if self.initialized and not is_compiling():
             _ = self._total_shape
+        self._len = state_dict["_len"]
+        self._bump_mutation_revision()
+
+    def _align_len_device(self) -> None:
+        len_value = getattr(self, "_len_value", None)
+        if self._compilable and isinstance(len_value, torch.Tensor):
+            target = None if self.device == "auto" else self.device
+            if target is not None and len_value.device != torch.device(target):
+                self._len_value = len_value.to(target)
 
     def _init(
         self,
@@ -1572,6 +1607,9 @@ class LazyMemmapStorage(LazyTensorStorage):
             # Standard initialization
             self._wait_for_init()
         self.initialized = True
+        self._align_len_device()
+        if not is_compiling():
+            _ = self._total_shape
 
     def _init_coordinator(self, data: TensorDictBase | torch.Tensor | Any) -> None:
         return self._init_standard(data)
@@ -1580,6 +1618,7 @@ class LazyMemmapStorage(LazyTensorStorage):
         torchrl_logger.debug("Creating a MemmapStorage...")
         if self.device == "auto":
             self.device = data.device
+        self._align_len_device()
         if self.device.type != "cpu":
             raise RuntimeError("Support for Memmap device other than CPU is deprecated")
 
