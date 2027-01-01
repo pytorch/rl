@@ -2417,6 +2417,25 @@ class TestTD3BC(LossModuleTestBase):
             assert loss_actor == loss_val_td["loss_actor"]
             assert loss_qvalue == loss_val_td["loss_qvalue"]
 
+    @pytest.mark.parametrize("ignore_with", ["mask", "weight"])
+    def test_td3bc_actor_loss_ignores_invalid_steps(self, ignore_with):
+        # Masked or zero-weight steps must not leak in through bc_loss or lmbd.
+        torch.manual_seed(self.seed)
+        loss_fn = TD3BCLoss(
+            self._create_mock_actor(), self._create_mock_value(), bounds=(-1, 1)
+        )
+        td = self._create_mock_data_td3bc(batch=8).exclude("collector")
+        expected, expected_meta = loss_fn.actor_loss(td[:4])
+        valid = torch.arange(8) < 4
+        if ignore_with == "mask":
+            td["collector", "mask"] = valid.unsqueeze(-1)
+        else:
+            td["priority_weight"] = valid.float()
+        loss, meta = loss_fn.actor_loss(td)
+        torch.testing.assert_close(loss, expected)
+        for key in ("bc_loss", "lmbd"):
+            torch.testing.assert_close(meta[key], expected_meta[key])
+
     @pytest.mark.parametrize("reduction", [None, "none", "mean", "sum"])
     def test_td3bc_reduction(self, reduction):
         torch.manual_seed(self.seed)
