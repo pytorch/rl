@@ -1,0 +1,8 @@
+﻿.. currentmodule:: torchrl.trainers.reward_feedback
+
+
+QueryBudget
+===========
+
+.. autoclass:: QueryBudget
+    :members:

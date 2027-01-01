@@ -1,0 +1,8 @@
+﻿.. currentmodule:: torchrl.modules
+
+
+InterventionModule
+==================
+
+.. autoclass:: InterventionModule
+    :members:

@@ -1,0 +1,9 @@
+﻿.. currentmodule:: torchrl.envs
+
+
+FixedBatchedInference
+=====================
+
+.. autoclass:: FixedBatchedInference
+    :members:
+    :inherited-members:

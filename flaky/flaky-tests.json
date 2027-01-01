@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-12-31T06:18:16.051686+00:00",
+  "analysis_period": {
+    "start": "2026-12-27",
+    "end": "2026-12-31",
+    "runs_analyzed": 60
+  },
+  "summary": {
+    "total_tests": 33369,
+    "flaky_count": 1,
+    "new_flaky_count": 1,
+    "resolved_count": 0
+  },
+  "flaky_tests": [
+    {
+      "nodeid": ".github/unittest/examples/scripts/test_examples.py::test_example[replay-buffer-checkpoint]",
+      "executions": 22,
+      "failures": 6,
+      "failure_rate": 0.2727,
+      "flaky_score": 0.5455,
+      "passed": 16,
+      "failed": 6,
+      "error": 0,
+      "reruns": 0,
+      "avg_duration": 2.077,
+      "recent_failures": [
+        "2026-12-28T15:38:14Z",
+        "2026-12-28T17:37:25Z",
+        "2026-12-28T19:36:14Z",
+        "2026-12-28T23:31:05Z",
+        "2026-12-29T23:16:38Z"
+      ],
+      "first_seen_flaky": "2026-12-28T15:37:10Z",
+      "is_new": true
+    }
+  ],
+  "thresholds": {
+    "min_failure_rate": 0.05,
+    "max_failure_rate": 0.95,
+    "min_failures": 2,
+    "min_executions": 3
+  },
+  "workflows_analyzed": [
+    "test-linux.yml",
+    "test-linux-libs.yml",
+    "test-linux-habitat.yml",
+    "test-linux-llm.yml",
+    "test-linux-sota.yml",
+    "test-linux-tutorials.yml",
+    "test-linux-examples.yml"
+  ]
+}

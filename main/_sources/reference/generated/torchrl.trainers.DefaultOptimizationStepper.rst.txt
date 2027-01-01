@@ -1,0 +1,8 @@
+﻿.. currentmodule:: torchrl.trainers
+
+
+DefaultOptimizationStepper
+==========================
+
+.. autoclass:: DefaultOptimizationStepper
+    :members:

@@ -1,0 +1,634 @@
+{
+  "history": [
+    {
+      "date": "2026-10-03",
+      "flaky_count": 5732,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 32486
+    },
+    {
+      "date": "2026-10-04",
+      "flaky_count": 5765,
+      "new_flaky_count": 5765,
+      "resolved_count": 0,
+      "total_tests": 32488
+    },
+    {
+      "date": "2026-10-05",
+      "flaky_count": 3,
+      "new_flaky_count": 3,
+      "resolved_count": 0,
+      "total_tests": 107
+    },
+    {
+      "date": "2026-10-06",
+      "flaky_count": 5768,
+      "new_flaky_count": 36,
+      "resolved_count": 0,
+      "total_tests": 32498
+    },
+    {
+      "date": "2026-10-07",
+      "flaky_count": 5768,
+      "new_flaky_count": 36,
+      "resolved_count": 0,
+      "total_tests": 32499
+    },
+    {
+      "date": "2026-10-08",
+      "flaky_count": 5768,
+      "new_flaky_count": 36,
+      "resolved_count": 0,
+      "total_tests": 32507
+    },
+    {
+      "date": "2026-10-09",
+      "flaky_count": 5772,
+      "new_flaky_count": 40,
+      "resolved_count": 0,
+      "total_tests": 32507
+    },
+    {
+      "date": "2026-10-10",
+      "flaky_count": 5773,
+      "new_flaky_count": 41,
+      "resolved_count": 0,
+      "total_tests": 32507
+    },
+    {
+      "date": "2026-10-11",
+      "flaky_count": 5773,
+      "new_flaky_count": 5,
+      "resolved_count": 0,
+      "total_tests": 32507
+    },
+    {
+      "date": "2026-10-12",
+      "flaky_count": 5773,
+      "new_flaky_count": 5,
+      "resolved_count": 0,
+      "total_tests": 32507
+    },
+    {
+      "date": "2026-10-13",
+      "flaky_count": 5773,
+      "new_flaky_count": 5773,
+      "resolved_count": 0,
+      "total_tests": 32508
+    },
+    {
+      "date": "2026-10-14",
+      "flaky_count": 5772,
+      "new_flaky_count": 5772,
+      "resolved_count": 0,
+      "total_tests": 32528
+    },
+    {
+      "date": "2026-10-15",
+      "flaky_count": 5771,
+      "new_flaky_count": 5771,
+      "resolved_count": 0,
+      "total_tests": 32528
+    },
+    {
+      "date": "2026-10-16",
+      "flaky_count": 5735,
+      "new_flaky_count": 5735,
+      "resolved_count": 0,
+      "total_tests": 32551
+    },
+    {
+      "date": "2026-10-17",
+      "flaky_count": 5735,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32551
+    },
+    {
+      "date": "2026-10-18",
+      "flaky_count": 5735,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32551
+    },
+    {
+      "date": "2026-10-19",
+      "flaky_count": 5735,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32551
+    },
+    {
+      "date": "2026-10-20",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32737
+    },
+    {
+      "date": "2026-10-21",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32737
+    },
+    {
+      "date": "2026-10-22",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32760
+    },
+    {
+      "date": "2026-10-23",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32760
+    },
+    {
+      "date": "2026-10-24",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32760
+    },
+    {
+      "date": "2026-10-25",
+      "flaky_count": 5736,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32760
+    },
+    {
+      "date": "2026-10-26",
+      "flaky_count": 5780,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32765
+    },
+    {
+      "date": "2026-10-27",
+      "flaky_count": 5780,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 32765
+    },
+    {
+      "date": "2026-10-28",
+      "flaky_count": 5780,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 32821
+    },
+    {
+      "date": "2026-10-29",
+      "flaky_count": 96,
+      "new_flaky_count": 21,
+      "resolved_count": 0,
+      "total_tests": 32822
+    },
+    {
+      "date": "2026-10-30",
+      "flaky_count": 97,
+      "new_flaky_count": 23,
+      "resolved_count": 0,
+      "total_tests": 32832
+    },
+    {
+      "date": "2026-10-31",
+      "flaky_count": 78,
+      "new_flaky_count": 4,
+      "resolved_count": 0,
+      "total_tests": 32838
+    },
+    {
+      "date": "2026-11-01",
+      "flaky_count": 51,
+      "new_flaky_count": 7,
+      "resolved_count": 0,
+      "total_tests": 32875
+    },
+    {
+      "date": "2026-11-02",
+      "flaky_count": 7,
+      "new_flaky_count": 5,
+      "resolved_count": 0,
+      "total_tests": 32893
+    },
+    {
+      "date": "2026-11-03",
+      "flaky_count": 7,
+      "new_flaky_count": 7,
+      "resolved_count": 0,
+      "total_tests": 32896
+    },
+    {
+      "date": "2026-11-04",
+      "flaky_count": 5,
+      "new_flaky_count": 5,
+      "resolved_count": 0,
+      "total_tests": 32896
+    },
+    {
+      "date": "2026-11-05",
+      "flaky_count": 53,
+      "new_flaky_count": 53,
+      "resolved_count": 0,
+      "total_tests": 32892
+    },
+    {
+      "date": "2026-11-06",
+      "flaky_count": 53,
+      "new_flaky_count": 53,
+      "resolved_count": 0,
+      "total_tests": 32939
+    },
+    {
+      "date": "2026-11-07",
+      "flaky_count": 52,
+      "new_flaky_count": 52,
+      "resolved_count": 0,
+      "total_tests": 32939
+    },
+    {
+      "date": "2026-11-08",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32972
+    },
+    {
+      "date": "2026-11-09",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32972
+    },
+    {
+      "date": "2026-11-10",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32972
+    },
+    {
+      "date": "2026-11-11",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32972
+    },
+    {
+      "date": "2026-11-12",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 32972
+    },
+    {
+      "date": "2026-11-13",
+      "flaky_count": 2,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32982
+    },
+    {
+      "date": "2026-11-14",
+      "flaky_count": 2,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32982
+    },
+    {
+      "date": "2026-11-15",
+      "flaky_count": 2,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32982
+    },
+    {
+      "date": "2026-11-16",
+      "flaky_count": 2,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32982
+    },
+    {
+      "date": "2026-11-17",
+      "flaky_count": 3,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 32982
+    },
+    {
+      "date": "2026-11-18",
+      "flaky_count": 2,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 32988
+    },
+    {
+      "date": "2026-11-19",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33006
+    },
+    {
+      "date": "2026-11-20",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33012
+    },
+    {
+      "date": "2026-11-21",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33015
+    },
+    {
+      "date": "2026-11-22",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33040
+    },
+    {
+      "date": "2026-11-23",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33040
+    },
+    {
+      "date": "2026-11-24",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33040
+    },
+    {
+      "date": "2026-11-25",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 32990
+    },
+    {
+      "date": "2026-11-26",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33013
+    },
+    {
+      "date": "2026-11-27",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33013
+    },
+    {
+      "date": "2026-11-28",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33061
+    },
+    {
+      "date": "2026-11-29",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33061
+    },
+    {
+      "date": "2026-11-30",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33061
+    },
+    {
+      "date": "2026-12-01",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33066
+    },
+    {
+      "date": "2026-12-02",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33070
+    },
+    {
+      "date": "2026-12-03",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33070
+    },
+    {
+      "date": "2026-12-04",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33199
+    },
+    {
+      "date": "2026-12-05",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33199
+    },
+    {
+      "date": "2026-12-06",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33199
+    },
+    {
+      "date": "2026-12-07",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33210
+    },
+    {
+      "date": "2026-12-08",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33210
+    },
+    {
+      "date": "2026-12-09",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33210
+    },
+    {
+      "date": "2026-12-10",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33210
+    },
+    {
+      "date": "2026-12-11",
+      "flaky_count": 5,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33210
+    },
+    {
+      "date": "2026-12-12",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 0
+    },
+    {
+      "date": "2026-12-13",
+      "flaky_count": 4,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33214
+    },
+    {
+      "date": "2026-12-14",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33310
+    },
+    {
+      "date": "2026-12-15",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33353
+    },
+    {
+      "date": "2026-12-16",
+      "flaky_count": 13,
+      "new_flaky_count": 13,
+      "resolved_count": 0,
+      "total_tests": 33252
+    },
+    {
+      "date": "2026-12-17",
+      "flaky_count": 13,
+      "new_flaky_count": 13,
+      "resolved_count": 0,
+      "total_tests": 33252
+    },
+    {
+      "date": "2026-12-18",
+      "flaky_count": 13,
+      "new_flaky_count": 13,
+      "resolved_count": 0,
+      "total_tests": 33223
+    },
+    {
+      "date": "2026-12-19",
+      "flaky_count": 13,
+      "new_flaky_count": 13,
+      "resolved_count": 0,
+      "total_tests": 33273
+    },
+    {
+      "date": "2026-12-20",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33286
+    },
+    {
+      "date": "2026-12-21",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33300
+    },
+    {
+      "date": "2026-12-22",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33331
+    },
+    {
+      "date": "2026-12-23",
+      "flaky_count": 0,
+      "new_flaky_count": 0,
+      "resolved_count": 0,
+      "total_tests": 33337
+    },
+    {
+      "date": "2026-12-24",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33349
+    },
+    {
+      "date": "2026-12-25",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33349
+    },
+    {
+      "date": "2026-12-26",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33357
+    },
+    {
+      "date": "2026-12-27",
+      "flaky_count": 2,
+      "new_flaky_count": 2,
+      "resolved_count": 0,
+      "total_tests": 33357
+    },
+    {
+      "date": "2026-12-28",
+      "flaky_count": 12,
+      "new_flaky_count": 12,
+      "resolved_count": 0,
+      "total_tests": 33361
+    },
+    {
+      "date": "2026-12-29",
+      "flaky_count": 12,
+      "new_flaky_count": 12,
+      "resolved_count": 0,
+      "total_tests": 33365
+    },
+    {
+      "date": "2026-12-30",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33366
+    },
+    {
+      "date": "2026-12-31",
+      "flaky_count": 1,
+      "new_flaky_count": 1,
+      "resolved_count": 0,
+      "total_tests": 33369
+    }
+  ]
+}
