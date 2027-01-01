@@ -43,6 +43,8 @@ else
   exit 1
 fi
 
+python -m pip install "pyvers>=0.2.3"
+
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
   pip3 install git+https://github.com/pytorch/tensordict.git
