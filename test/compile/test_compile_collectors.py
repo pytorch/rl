@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import sys
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -303,6 +304,54 @@ class TestCompileRollout:
         actions = [batch["action"] for batch in collector]
         assert not torch.equal(actions[-2], actions[-1])
         assert (actions[-1] == 0).any() and (actions[-1] == 1).any()
+
+    def test_compile_rollout_init_random_frames_no_sync(
+        self, make_collector, monkeypatch
+    ):
+        """Compiled rollouts must not emit host syncs or non_blocking casts (random or policy steps)."""
+        graphs = []
+
+        def record_backend(gm, example_inputs):
+            graphs.append(gm)
+            return gm.forward
+
+        class Env(_MaskedResetCountingEnv):
+            def rand_action(self, td):
+                return td.set("action", torch.zeros_like(td["observation"]))
+
+        with monkeypatch.context() as m:
+            m.delattr(torch, "npu", raising=False)
+            m.setattr(torch.cuda, "is_available", lambda: False)
+            m.setattr(torch.backends.mps, "is_available", lambda: False)
+            m.setattr(
+                torch.accelerator,
+                "current_accelerator",
+                lambda: Mock(type="tpu", index=None),
+            )
+            collector = make_collector(
+                Env(device=None),
+                TensorDictModule(torch.ones_like, ["observation"], ["action"]),
+                policy_device="cpu",
+                storing_device="cpu",
+                env_device=None,
+                init_random_frames=2,
+                frames_per_batch=2,
+                compile_rollout={
+                    "backend": record_backend,
+                    "fullgraph": True,
+                    "warmup": 0,
+                },
+            )
+        iterator = iter(collector)
+        random_batch = next(iterator).clone()
+        policy_batch = next(iterator).clone()
+        assert random_batch["action"].flatten().tolist() == [0, 0]
+        assert policy_batch["action"].flatten().tolist() == [1, 1]
+        assert len(graphs) >= 2
+        for gm in graphs:
+            for node in gm.graph.nodes:
+                assert "synchronize" not in str(node.target), gm.code
+                assert not node.kwargs.get("non_blocking", False), gm.code
 
 
 class TestCompile:

@@ -8,6 +8,7 @@ import warnings
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from textwrap import indent
 from typing import Any, Literal
 
@@ -1030,9 +1031,9 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
 
     def _get_sync_fn(self, device: torch.device | None) -> Callable:
         """Get the appropriate synchronization function for a device."""
-        if device is not None and device.type != "cuda":
-            # When destination is not CUDA, we may need to sync to wait for
-            # async GPU→CPU transfers to complete before proceeding.
+        if device is not None and device.type not in ("cuda", "tpu"):
+            # When destination is not CUDA/TPU, we may need to sync to wait for
+            # async accelerator→CPU transfers to complete before proceeding.
             if torch.cuda.is_available():
                 # Return a safe wrapper that only syncs if CUDA was actually
                 # initialized.  This avoids "Cannot re-initialize CUDA in forked
@@ -1044,6 +1045,19 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             elif hasattr(torch, "npu") and torch.npu.is_available():
                 return torch.npu.synchronize
             elif device.type == "cpu":
+                acc = torch.accelerator.current_accelerator()
+                if acc is not None and acc.type == "tpu":
+                    # TODO(https://github.com/pytorch/pytorch/issues/211277):
+                    # Replace partial(..., 0) with torch.accelerator.synchronize
+                    # once PyTorch fixes torch.accelerator.synchronize() calling
+                    # _accelerator_getDeviceIndex() -> maybe_initialize_device()
+                    # before _accelerator_synchronizeDevice()'s lazy-init guard.
+                    # Passing 0 skips _accelerator_getDeviceIndex() so uninitialized
+                    # or forked processes return early as a no-op; this assumes
+                    # torch_tpu exposes a single device (index 0) per process (unlike
+                    # _make_ordinal_device, which queries current_device_index()).
+                    # torch.tpu.synchronize raises if called from outside of torch.
+                    return partial(torch.accelerator.synchronize, 0)
                 return _do_nothing
             else:
                 raise RuntimeError("Non supported device")
@@ -1251,6 +1265,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         elif self.env.device is not None:
             # Use the device of the env if none was provided
             self.env_device = self.env.device
+            self._sync_env = self._get_sync_fn(self.env_device)
 
         # Check if we need to cast to env device
         self._cast_to_env_device = self._cast_to_policy_device or (
@@ -1508,7 +1523,7 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             # since at least one data source has a device that is not clear.
             if self.storing_device:
                 self._final_rollout = self._final_rollout.to(
-                    self.storing_device, non_blocking=True
+                    self.storing_device, non_blocking=False
                 )
             else:
                 # erase all devices
@@ -1574,7 +1589,11 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
                 with torch.no_grad():
                     policy_input = self._carrier.copy()
                     if self.policy_device:
-                        policy_input = policy_input.to(self.policy_device)
+                        # Explicit non_blocking=False skips TensorDict._sync_all()
+                        # on non-CUDA targets (TensorDict.to defaults to None).
+                        policy_input = policy_input.to(
+                            self.policy_device, non_blocking=False
+                        )
                     if self.compiled_policy:
                         cudagraph_mark_step_begin()
                     elif self.cudagraphed_policy:
@@ -1635,7 +1654,11 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             with torch.no_grad():
                 policy_input = self._carrier.copy()
                 if self.policy_device:
-                    policy_input = policy_input.to(self.policy_device)
+                    # Explicit non_blocking=False skips TensorDict._sync_all()
+                    # on non-CUDA targets (TensorDict.to defaults to None).
+                    policy_input = policy_input.to(
+                        self.policy_device, non_blocking=False
+                    )
                 # we cast to policy device, we'll deal with the device later
                 policy_input_copy = policy_input.copy()
                 policy_input_clone = (
@@ -2149,12 +2172,15 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
             )
             self._carrier.set(("collector", "traj_ids"), traj_ids)
 
+    def _use_non_blocking(self, device: torch.device) -> bool:
+        return not self.no_cuda_sync or device.type in ("cuda", "tpu")
+
     def _to_rollout_device(self, carrier, device, sync):
         if self._compiled_rollout is not None:
             return carrier.to(device)
-        result = carrier.to(
-            device, non_blocking=not self.no_cuda_sync or device.type == "cuda"
-        )
+        if carrier.device == device:
+            return carrier
+        result = carrier.to(device, non_blocking=self._use_non_blocking(device))
         if not self.no_cuda_sync:
             sync()
         return result
@@ -2179,14 +2205,22 @@ class Collector(BaseCollector, metaclass=_CollectorMeta):
         if random_actions:
             self.env.rand_action(carrier)
             if self.policy_device is not None and self.policy_device != self.env_device:
+                compiled = self._compiled_rollout is not None
+                non_blocking = (
+                    False if compiled else self._use_non_blocking(self.policy_device)
+                )
                 carrier.apply(
-                    lambda name, value: value.to(self.policy_device, non_blocking=True)
+                    lambda name, value: value.to(
+                        self.policy_device, non_blocking=non_blocking
+                    )
                     if name in self._policy_output_keys
                     else value,
                     out=carrier,
                     named=True,
                     nested_keys=True,
                 )
+                if not compiled and not self.no_cuda_sync:
+                    self._sync_policy()
         else:
             policy_input = carrier
             if self._cast_to_policy_device and self.policy_device is not None:

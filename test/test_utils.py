@@ -992,6 +992,36 @@ def test_timeit_measures_intervals_below_wall_clock_resolution(monkeypatch):
     assert _utils.timeit._REG["short_mark"][1] >= 0.001
 
 
+def test_make_ordinal_device_tpu(monkeypatch):
+    """Unindexed TPU devices resolve via torch.accelerator.current_device_index()."""
+    real_device = torch.device
+
+    class _FakeTpuDevice:
+        def __init__(self, index=None):
+            self.type = "tpu"
+            self.index = index
+
+        def __eq__(self, other):
+            return (
+                getattr(other, "type", None) == self.type
+                and getattr(other, "index", None) == self.index
+            )
+
+    def _fake_device(dev, index=None):
+        if isinstance(dev, _FakeTpuDevice):
+            return dev if index is None else _FakeTpuDevice(index)
+        if dev == "tpu":
+            return _FakeTpuDevice(index)
+        return real_device(dev) if index is None else real_device(dev, index)
+
+    monkeypatch.setattr(torch, "device", _fake_device)
+    monkeypatch.setattr(torch.accelerator, "current_device_index", lambda: 1)
+
+    assert _utils._make_ordinal_device("tpu") == _FakeTpuDevice(1)
+    assert _utils._make_ordinal_device(_FakeTpuDevice(2)) == _FakeTpuDevice(2)
+    assert _utils._make_ordinal_device("cpu") == real_device("cpu")
+
+
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
     pytest.main([__file__, "--capture", "no", "--exitfirst"] + unknown)

@@ -1182,6 +1182,8 @@ def _make_ordinal_device(device: torch.device):
         return torch.device("cuda", index=torch.cuda.current_device())
     if device.type == "mps" and device.index is None:
         return torch.device("mps", index=0)
+    if device.type == "tpu" and device.index is None:
+        return torch.device("tpu", index=torch.accelerator.current_device_index())
     return device
 
 
