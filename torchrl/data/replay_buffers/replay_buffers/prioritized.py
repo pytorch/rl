@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable
 from multiprocessing.context import get_spawning_popen
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -52,7 +53,47 @@ else:
 from .base import _maybe_delay_init, _storage_index, ReplayBuffer
 
 
-class PrioritizedReplayBuffer(ReplayBuffer):
+class _AsyncPriorityCheckpointMixin:
+    """Adds the priorities of ``sync=False`` buffers to their checkpoints.
+
+    With ``sync=False`` the priorities live in ``_prioritized_sampler``, which the
+    base class does not know about.
+    """
+
+    def state_dict(self) -> dict[str, Any]:
+        state_dict = super().state_dict()
+        if self._prioritized_sampler is not None:
+            with self._replay_lock:
+                self._catch_up_prioritized_sampler()
+                sampler_state = self._prioritized_sampler.state_dict()
+            state_dict["_prioritized_sampler"] = sampler_state
+        return state_dict
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        super().load_state_dict(state_dict)
+        sampler_state = state_dict.get("_prioritized_sampler")
+        if self._prioritized_sampler is not None and sampler_state is not None:
+            with self._replay_lock:
+                self._prioritized_sampler.load_state_dict(sampler_state)
+                self._prioritized_sampler_write_count = int(self.write_count)
+
+    def dumps(self, path):
+        super().dumps(path)
+        if self._prioritized_sampler is not None:
+            with self._replay_lock:
+                self._catch_up_prioritized_sampler()
+                self._prioritized_sampler.dumps(Path(path) / "prioritized_sampler")
+
+    def loads(self, path):
+        super().loads(path)
+        sampler_path = Path(path) / "prioritized_sampler"
+        if self._prioritized_sampler is not None and sampler_path.exists():
+            with self._replay_lock:
+                self._prioritized_sampler.loads(sampler_path)
+                self._prioritized_sampler_write_count = int(self.write_count)
+
+
+class PrioritizedReplayBuffer(_AsyncPriorityCheckpointMixin, ReplayBuffer):
     """Prioritized replay buffer.
 
     All arguments are keyword-only arguments.
