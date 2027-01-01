@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from tensordict.utils import expand_right
 from torchrl.modules.planners.common import (
     _mask_post_done_reward,
     _planning_done_keys,
@@ -160,8 +161,9 @@ class CEMPlanner(MPCPlannerBase):
             self.planning_horizon,
             *self.action_spec.shape,
         )
-        TIME_DIM = len(self.action_spec.shape) - 3
-        K_DIM = len(self.action_spec.shape) - 4
+        # Actions and rewards share [*batch, candidates, time] as a prefix.
+        candidate_dim = len(batch_size)
+        time_dim = candidate_dim + 1
         expanded_original_tensordict = (
             tensordict.unsqueeze(-1)
             .expand(*batch_size, self.num_candidates)
@@ -211,22 +213,26 @@ class CEMPlanner(MPCPlannerBase):
                 optim_tensordict,
                 reward_key=self.reward_key,
                 done_key=_planning_done_keys(self.env),
-                time_dim=TIME_DIM,
-            ).sum(dim=TIME_DIM, keepdim=True)
-            _, top_k = sum_rewards.topk(self.top_k, dim=K_DIM)
-            top_k = top_k.expand(action_topk_shape)
-            best_actions = actions.gather(K_DIM, top_k)
+                time_dim=time_dim,
+            ).sum(dim=time_dim)
+            _, top_k = sum_rewards.topk(self.top_k, dim=candidate_dim)
+            best_actions = actions.gather(
+                candidate_dim, expand_right(top_k, action_topk_shape)
+            )
             container.set_(
-                ("stats", "_action_means"), best_actions.mean(dim=K_DIM, keepdim=True)
+                ("stats", "_action_means"),
+                best_actions.mean(dim=candidate_dim, keepdim=True),
             )
             container.set_(
                 ("stats", "_action_stds"),
                 best_actions.std(
-                    dim=K_DIM, keepdim=True, correction=0 if self.top_k == 1 else 1
+                    dim=candidate_dim,
+                    keepdim=True,
+                    correction=0 if self.top_k == 1 else 1,
                 ),
             )
         action_means = container.get(("stats", "_action_means"))
-        return action_means[..., 0, 0, :]
+        return action_means.select(time_dim, 0).squeeze(candidate_dim)
 
 
 class _PrecomputedActionsSequentialSetter:
@@ -235,9 +241,10 @@ class _PrecomputedActionsSequentialSetter:
         self.cmpt = 0
 
     def __call__(self, tensordict):
-        # checks that the step count is lower or equal to the horizon
-        if self.cmpt >= self.actions.shape[-2]:
+        # The rollout batch already includes the candidate dimension.
+        time_dim = tensordict.ndim
+        if self.cmpt >= self.actions.shape[time_dim]:
             raise ValueError("Precomputed actions sequence is too short")
-        tensordict = tensordict.set("action", self.actions[..., self.cmpt, :])
+        tensordict = tensordict.set("action", self.actions.select(time_dim, self.cmpt))
         self.cmpt += 1
         return tensordict

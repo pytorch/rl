@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from tensordict.utils import expand_right
 from torch import nn
 
 from torchrl.modules.planners.common import (
@@ -180,13 +181,9 @@ class MPPIPlanner(MPCPlannerBase):
             self.planning_horizon,
             *self.action_spec.shape,
         )
-        adv_topk_shape = (
-            *batch_size,
-            self.top_k,
-            1,
-            1,
-        )
-        K_DIM = len(self.action_spec.shape) - 4
+        # Actions and advantages share [*batch, candidates, time] as a prefix.
+        candidate_dim = len(batch_size)
+        time_dim = candidate_dim + 1
         expanded_original_tensordict = (
             tensordict.unsqueeze(-1)
             .expand(*batch_size, self.num_candidates)
@@ -237,33 +234,40 @@ class MPPIPlanner(MPCPlannerBase):
                     optim_tensordict,
                     reward_key=self.reward_key,
                     done_key=_planning_done_keys(self.env),
+                    time_dim=time_dim,
                 ),
             )
             # compute advantage
             self.advantage_module(optim_tensordict)
             # get advantage of the current state
-            advantage = optim_tensordict["advantage"][..., :1, :]
+            advantage = optim_tensordict["advantage"].select(time_dim, 0)
             # get top-k trajectories
-            _, top_k = advantage.topk(self.top_k, dim=K_DIM)
+            vals, top_k = advantage.topk(self.top_k, dim=candidate_dim)
             # get omega weights for each top-k trajectory
-            vals = advantage.gather(K_DIM, top_k.expand(adv_topk_shape))
             dtype = torch.promote_types(vals.dtype, torch.float32)
-            weights = torch.softmax(self.temperature * vals.to(dtype), dim=K_DIM)
+            weights = torch.softmax(
+                self.temperature * vals.to(dtype), dim=candidate_dim
+            )
 
             # gather best actions
-            best_actions = actions.gather(K_DIM, top_k.expand(action_topk_shape))
+            best_actions = actions.gather(
+                candidate_dim, expand_right(top_k, action_topk_shape)
+            )
 
             # compute weighted average
-            _action_means = (weights * best_actions).sum(dim=K_DIM, keepdim=True)
+            weights = expand_right(weights, action_topk_shape)
+            _action_means = (weights * best_actions).sum(
+                dim=candidate_dim, keepdim=True
+            )
             _action_stds = (
                 (weights * (best_actions - _action_means).pow(2)).sum(
-                    dim=K_DIM, keepdim=True
+                    dim=candidate_dim, keepdim=True
                 )
             ).sqrt()
             container.set_(("stats", "_action_means"), _action_means)
             container.set_(("stats", "_action_stds"), _action_stds)
         action_means = container.get(("stats", "_action_means"))
-        return action_means[..., 0, 0, :]
+        return action_means.select(time_dim, 0).squeeze(candidate_dim)
 
 
 class _PrecomputedActionsSequentialSetter:
@@ -272,9 +276,10 @@ class _PrecomputedActionsSequentialSetter:
         self.cmpt = 0
 
     def __call__(self, tensordict):
-        # checks that the step count is lower or equal to the horizon
-        if self.cmpt >= self.actions.shape[-2]:
+        # The rollout batch already includes the candidate dimension.
+        time_dim = tensordict.ndim
+        if self.cmpt >= self.actions.shape[time_dim]:
             raise ValueError("Precomputed actions sequence is too short")
-        tensordict = tensordict.set("action", self.actions[..., self.cmpt, :])
+        tensordict = tensordict.set("action", self.actions.select(time_dim, self.cmpt))
         self.cmpt += 1
         return tensordict
