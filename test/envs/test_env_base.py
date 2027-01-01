@@ -546,6 +546,22 @@ class TestEnvBase:
         assert torch.equal(td[("next", "done")], torch.tensor([[True], [False]]))
         assert torch.equal(td[("next", "terminated")], torch.tensor([[True], [False]]))
 
+    @pytest.mark.parametrize("returned_key", ["done", "terminated"])
+    def test_done_key_completion_serial_env(self, returned_key):
+        class SingleDoneKeyEnv(CountingEnv):
+            def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
+                missing_key = "terminated" if returned_key == "done" else "done"
+                return super()._step(tensordict).exclude(missing_key)
+
+        env = SerialEnv(
+            2, [lambda: SingleDoneKeyEnv(max_steps=1), lambda: SingleDoneKeyEnv()]
+        )
+        policy = CountingEnvCountPolicy(env.action_spec, env.action_key)
+        rollout = env.rollout(2, policy, break_when_any_done=False)
+        expected = torch.tensor([[[False], [True]], [[False], [False]]])
+        assert torch.equal(rollout["next", "done"], expected)
+        assert torch.equal(rollout["next", "terminated"], expected)
+
     @pytest.mark.parametrize("batch_size", [(), (2,), (32, 5)])
     def test_env_base_reset_flag(self, batch_size, max_steps=3):
         torch.manual_seed(0)

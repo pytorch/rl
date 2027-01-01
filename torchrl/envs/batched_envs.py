@@ -1796,7 +1796,10 @@ class SerialEnv(BatchedEnvBase):
         if self._use_buffers:
             next_td = self.shared_tensordict_parent.get("next")
             for i, _data_in in zip(workers_range, data_in):
-                out_td = self._envs[i]._step(_data_in)
+                env = self._envs[i]
+                out_td = env._step(_data_in)
+                # A done key that the env leaves out must not keep its stale buffer value.
+                env._complete_done(env.full_done_spec, out_td)
                 next_td[i].update_(
                     out_td,
                     # _env_output_keys exclude non-tensor data
