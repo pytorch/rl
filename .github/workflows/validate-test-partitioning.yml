@@ -32,7 +32,7 @@ jobs:
 
       - name: Install minimal dependencies
         run: |
-          pip install pytest tensordict
+          pip install pytest tensordict "pyvers>=0.2.3"
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           bash .github/unittest/helpers/assert_torch_version.sh stable
           bash .github/unittest/helpers/assert_torch_tensordict_versions.sh stable
