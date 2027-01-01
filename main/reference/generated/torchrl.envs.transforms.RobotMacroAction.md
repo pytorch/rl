@@ -327,8 +327,9 @@ the result: the leading dimensions that all its entries share.
 Exclusive with `auto_batch_size`. A file written by
 `to_h5()` stores the batch sizes and the dim names, and
 `from_h5` restores them, as `from_zarr` does (since
-TensorDict 0.17): with `batch_size`, only the nested
-tensordicts get their stored batch sizes, and with
+TensorDict 0.17), except some names of nested tensordicts (see
+the note below). With `batch_size`, only the nested
+tensordicts get their stored batch sizes. With
 `auto_batch_size=True`, the batch sizes are inferred from the
 stored ones, which an empty tensordict or a non-tensor entry
 keeps. Defaults to `None`: in a file that another program
@@ -342,6 +343,12 @@ with one string per row, reads as a
 leading dimensions equal the batch size. Otherwise it reads as
 one [`NonTensorData`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.NonTensorData.html#tensordict.NonTensorData) that holds the whole
 dataset. Defaults to `False`.
+
+Note
+
+A nested tensordict gets only the names of the batch dimensions
+that it shares with the root. Set the others again after opening:
+`td["nested"].names = ["batch", "time"]`.
 
 Returns:
 
@@ -1103,7 +1110,7 @@ Wraps a tensordict in a new instance of the tensorclass, without copying the lea
 If `tensordict` is a [`TensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict), the entries of the fields
 annotated with a tensorclass (or `Optional` of one) that are tensordicts become
 instances of that tensorclass, recursively, and so do the rows of a field annotated
-`Packed[T]` (see `Packed`). They are set in a shallow copy of
+`Packed[T]` (see [`Packed`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.Packed.html#tensordict.Packed)). They are set in a shallow copy of
 `tensordict`, which keeps its own entries. An entry with keys that the annotated
 class does not declare stays a tensordict. Other backends are wrapped as they are:
 setting a tensorclass in them would write to their storage (e.g. an H5 file).
@@ -1228,6 +1235,12 @@ non-tensor values. `False` rejects them before decoding.
 `None` rejects them, as `False` does (since TensorDict
 0.17). Tensor and JSON entries are unaffected. Defaults to
 `None`.
+
+Note
+
+A nested tensordict gets only the names of the batch dimensions
+that it shares with the root. Set the others again after opening:
+`td["nested"].names = ["batch", "time"]`.
 
 Returns:
 
@@ -1442,6 +1455,14 @@ block each other. On Linux, a copy-on-write mapping counts against
 the memory commit limit, so a file larger than RAM plus swap can
 fail to map with `"r"`. With `"r"`, [`memmap_()`](torchrl.data.ConditionalUpdateResult.html#torchrl.data.ConditionalUpdateResult.memmap_) without a
 prefix does not write back to `prefix`.
+
+Note
+
+Only tensors are mapped: an in-place write of a string or another
+non-tensor entry stays in memory, whatever the `mode`. To write
+these entries to the files of a directory too, load with the
+default `mode`, and call `memmap_(prefix)` on the result. For
+an archive, save it again.
 
 Note
 

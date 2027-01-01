@@ -31,7 +31,7 @@ a thread that reads it while the block is open in another thread,
 and that will read another mode in TensorDict 0.18, gets a
 `FutureWarning`, once per thread. Starting with TensorDict
 0.18, the default will change to `True`. See
-thread-safety-modes. Defaults to `None`.
+[Mode blocks](https://docs.pytorch.org/tensordict/stable/thread_safety.html#thread-safety-modes). Defaults to `None`.
 
 Examples
 

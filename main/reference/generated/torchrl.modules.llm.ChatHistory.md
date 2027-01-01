@@ -128,8 +128,9 @@ thread.
 returns a [`TensorDictFuture`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.utils.TensorDictFuture.html#tensordict.utils.TensorDictFuture) while
 the threads write the files. Defaults to `False`.
 - **share_non_tensor** (*bool**,**optional*) - if `True`, non-tensor data is
-shared between the processes of the node. Defaults to
-`False`.
+shared between the processes of the node. Keep a reference to
+the result while other processes use it (see
+`memmap()`). Defaults to `False`.
 - **robust_key** (*bool**,**optional*) - if `True`, keys are percent-encoded
 in file names, so that every file stays inside `prefix`.
 Defaults to `True`.
@@ -485,8 +486,9 @@ the result: the leading dimensions that all its entries share.
 Exclusive with `auto_batch_size`. A file written by
 `to_h5()` stores the batch sizes and the dim names, and
 `from_h5` restores them, as `from_zarr` does (since
-TensorDict 0.17): with `batch_size`, only the nested
-tensordicts get their stored batch sizes, and with
+TensorDict 0.17), except some names of nested tensordicts (see
+the note below). With `batch_size`, only the nested
+tensordicts get their stored batch sizes. With
 `auto_batch_size=True`, the batch sizes are inferred from the
 stored ones, which an empty tensordict or a non-tensor entry
 keeps. Defaults to `None`: in a file that another program
@@ -500,6 +502,12 @@ with one string per row, reads as a
 leading dimensions equal the batch size. Otherwise it reads as
 one [`NonTensorData`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.NonTensorData.html#tensordict.NonTensorData) that holds the whole
 dataset. Defaults to `False`.
+
+Note
+
+A nested tensordict gets only the names of the batch dimensions
+that it shares with the root. Set the others again after opening:
+`td["nested"].names = ["batch", "time"]`.
 
 Returns:
 
@@ -1261,7 +1269,7 @@ Wraps a tensordict in a new instance of the tensorclass, without copying the lea
 If `tensordict` is a [`TensorDict`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.TensorDict.html#tensordict.TensorDict), the entries of the fields
 annotated with a tensorclass (or `Optional` of one) that are tensordicts become
 instances of that tensorclass, recursively, and so do the rows of a field annotated
-`Packed[T]` (see `Packed`). They are set in a shallow copy of
+`Packed[T]` (see [`Packed`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.Packed.html#tensordict.Packed)). They are set in a shallow copy of
 `tensordict`, which keeps its own entries. An entry with keys that the annotated
 class does not declare stays a tensordict. Other backends are wrapped as they are:
 setting a tensorclass in them would write to their storage (e.g. an H5 file).
@@ -1386,6 +1394,12 @@ non-tensor values. `False` rejects them before decoding.
 `None` rejects them, as `False` does (since TensorDict
 0.17). Tensor and JSON entries are unaffected. Defaults to
 `None`.
+
+Note
+
+A nested tensordict gets only the names of the batch dimensions
+that it shares with the root. Set the others again after opening:
+`td["nested"].names = ["batch", "time"]`.
 
 Returns:
 
@@ -1636,6 +1650,14 @@ prefix does not write back to `prefix`.
 
 Note
 
+Only tensors are mapped: an in-place write of a string or another
+non-tensor entry stays in memory, whatever the `mode`. To write
+these entries to the files of a directory too, load with the
+default `mode`, and call `memmap_(prefix)` on the result. For
+an archive, save it again.
+
+Note
+
 An archive opened with `mode="r+"` must have uncompressed,
 aligned payloads (as written by tensordict without
 `compression`) and no nested tensor. In-place writes do not
@@ -1805,7 +1827,10 @@ archive. Defaults to `False`.
 shared between the processes of the node, so that an in-place
 write of a non-tensor entry in one process is seen by the
 others. Many non-tensor leaves (for example a large stack of
-non-tensor data) can use up the memory. Defaults to `False`.
+non-tensor data) can use up the memory. Keep a reference to the
+result in the process that made it while other processes use it.
+Once it is freed, they can read or change the non-tensor values
+of another tensordict. Defaults to `False`.
 - **existsok** (*bool**,**optional*) - if `False`, a file that already exists
 at the path of a leaf (or at the archive path) raises a
 `RuntimeError`. If `True`, it is overwritten. Defaults to
@@ -1938,6 +1963,11 @@ The tensordict is then locked (see [Locking and temporary changes](https://docs.
 into its leaves in place, but you cannot add, remove or replace an
 entry. Once it is unlocked, `is_memmap()` returns `False`.
 
+Two tensordicts can share a string or another non-tensor entry, as
+after `other = td.select("name")`. If both are saved in place, a
+later write to it reaches only the directory of the second save,
+without an error. Use `td.select("name").clone()` to avoid this.
+
 An entry named `"shape"`, `"device"` or `"_type"`, at any depth,
 is not restored by `load_memmap()`, and writing it to a
 directory warns (see `memmap()`).
@@ -1980,7 +2010,10 @@ for them and returns the tensordict. Defaults to `False`.
 shared between the processes of the node, so that an in-place
 write of a non-tensor entry in one process is seen by the
 others. Many non-tensor leaves (for example a large stack of
-non-tensor data) can use up the memory. Defaults to `False`.
+non-tensor data) can use up the memory. Keep a reference to the
+tensordict in the process that made it while other processes use
+it. Once it is freed, they can read or change the non-tensor
+values of another tensordict. Defaults to `False`.
 - **existsok** (*bool**,**optional*) - if `False`, a file that already exists
 at the path of a leaf raises a `RuntimeError`. If `True`,
 it is overwritten. Defaults to `True`.
@@ -2100,7 +2133,10 @@ archive. Defaults to `False`.
 shared between the processes of the node, so that an in-place
 write of a non-tensor entry in one process is seen by the
 others. Many non-tensor leaves (for example a large stack of
-non-tensor data) can use up the memory. Defaults to `False`.
+non-tensor data) can use up the memory. Keep a reference to the
+result in the process that made it while other processes use it.
+Once it is freed, they can read or change the non-tensor values
+of another tensordict. Defaults to `False`.
 - **robust_key** (*bool**,**optional*) - if `True`, keys are percent-encoded
 in file and directory names (`"a/b"` is written to
 `a%2Fb.memmap`), so that every file stays inside `prefix`.
@@ -2186,7 +2222,7 @@ pack(*dim: int = -1*, ***, *layout: PackLayout | None = None*) → tuple[[torch.
 Packs all the leaves of a tensordict into one tensor of features.
 
 This joins the fields of each element. To join the rows of samples with
-different numbers of rows, see `Packed`.
+different numbers of rows, see [`Packed`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.Packed.html#tensordict.Packed).
 
 Each leaf is flattened after the batch dimensions, and the leaves are
 concatenated in the order of `keys(True, True, sort=True)`, so the
@@ -2306,8 +2342,9 @@ thread.
 returns a [`TensorDictFuture`](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.utils.TensorDictFuture.html#tensordict.utils.TensorDictFuture) while
 the threads write the files. Defaults to `False`.
 - **share_non_tensor** (*bool**,**optional*) - if `True`, non-tensor data is
-shared between the processes of the node. Defaults to
-`False`.
+shared between the processes of the node. Keep a reference to
+the result while other processes use it (see
+`memmap()`). Defaults to `False`.
 - **robust_key** (*bool**,**optional*) - if `True`, keys are percent-encoded
 in file names, so that every file stays inside `prefix`.
 Defaults to `True`.

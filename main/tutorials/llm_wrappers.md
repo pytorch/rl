@@ -156,42 +156,7 @@ except ImportError:
 Loading Transformers model...
 
 Loading weights: 0%| | 0/290 [00:00<?, ?it/s]
-Loading weights: 4%|▍ | 11/290 [00:00<00:09, 28.68it/s]
-Loading weights: 6%|▌ | 16/290 [00:01<00:19, 14.26it/s]
-Loading weights: 10%|█ | 29/290 [00:01<00:09, 27.51it/s]
-Loading weights: 12%|█▏ | 34/290 [00:01<00:11, 21.50it/s]
-Loading weights: 16%|█▌ | 47/290 [00:01<00:06, 35.34it/s]
-Loading weights: 19%|█▊ | 54/290 [00:02<00:10, 21.67it/s]
-Loading weights: 23%|██▎ | 67/290 [00:02<00:09, 24.30it/s]
-Loading weights: 26%|██▌ | 74/290 [00:02<00:07, 28.34it/s]
-Loading weights: 27%|██▋ | 79/290 [00:03<00:09, 21.85it/s]
-Loading weights: 30%|███ | 88/290 [00:03<00:08, 23.89it/s]
-Loading weights: 33%|███▎ | 97/290 [00:03<00:06, 30.67it/s]
-Loading weights: 37%|███▋ | 106/290 [00:04<00:05, 31.69it/s]
-Loading weights: 38%|███▊ | 111/290 [00:04<00:05, 32.35it/s]
-Loading weights: 41%|████ | 118/290 [00:04<00:05, 32.61it/s]
-Loading weights: 42%|████▏ | 122/290 [00:04<00:05, 32.60it/s]
-Loading weights: 43%|████▎ | 126/290 [00:04<00:06, 23.71it/s]
-Loading weights: 46%|████▌ | 134/290 [00:05<00:06, 22.31it/s]
-Loading weights: 53%|█████▎ | 155/290 [00:05<00:04, 33.46it/s]
-Loading weights: 57%|█████▋ | 165/290 [00:05<00:03, 33.28it/s]
-Loading weights: 61%|██████ | 176/290 [00:06<00:03, 31.46it/s]
-Loading weights: 64%|██████▍ | 186/290 [00:06<00:02, 37.70it/s]
-Loading weights: 66%|██████▌ | 191/290 [00:06<00:03, 29.79it/s]
-Loading weights: 68%|██████▊ | 196/290 [00:06<00:02, 31.80it/s]
-Loading weights: 70%|██████▉ | 202/290 [00:07<00:02, 32.37it/s]
-Loading weights: 72%|███████▏ | 209/290 [00:07<00:02, 35.95it/s]
-Loading weights: 74%|███████▍ | 214/290 [00:07<00:03, 25.22it/s]
-Loading weights: 76%|███████▌ | 220/290 [00:07<00:02, 29.54it/s]
-Loading weights: 78%|███████▊ | 226/290 [00:07<00:02, 30.93it/s]
-Loading weights: 82%|████████▏ | 238/290 [00:08<00:01, 34.53it/s]
-Loading weights: 83%|████████▎ | 242/290 [00:08<00:01, 27.84it/s]
-Loading weights: 86%|████████▌ | 250/290 [00:08<00:01, 22.90it/s]
-Loading weights: 90%|█████████ | 262/290 [00:09<00:00, 32.80it/s]
-Loading weights: 92%|█████████▏| 267/290 [00:09<00:00, 26.91it/s]
-Loading weights: 94%|█████████▍| 274/290 [00:09<00:00, 27.78it/s]
-Loading weights: 96%|█████████▌| 278/290 [00:09<00:00, 28.32it/s]
-Loading weights: 100%|██████████| 290/290 [00:09<00:00, 29.52it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 6954.34it/s]
 Transformers wrapper input keys: [('history', 'prompt')]
 Transformers wrapper output keys: ['text', 'masks', 'tokens', 'log_probs', 'history']
 Transformers Results:
@@ -456,7 +421,7 @@ Tutorial completed successfully!
 ============================================================
 ```
 
-**Total running time of the script:** (0 minutes 27.987 seconds)
+**Total running time of the script:** (0 minutes 7.240 seconds)
 
 [`Download Jupyter notebook: llm_wrappers.ipynb`](../_downloads/193ac0d7b83cba60008d159b8e5c8771/llm_wrappers.ipynb)
 
