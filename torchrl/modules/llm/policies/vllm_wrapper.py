@@ -1816,14 +1816,15 @@ class vLLMWrapper(LLMWrapperBase):
                     [prompt_mask.bool(), response_mask.bool()], dim=-1
                 )
                 masks_obj_flat.all_attention_mask = full_attention_mask_padded
-                masks_obj_flat.all_assistant_mask = torch.cat(
+                default_response_mask = torch.cat(
                     [
                         torch.zeros_like(prompt_mask, dtype=torch.bool),
                         response_mask.bool(),
                     ],
                     dim=-1,
                 )
-                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
+                masks_obj_flat.all_assistant_mask = default_response_mask
+                masks_obj_flat.all_response_mask = default_response_mask
             else:
                 # Get "real" attention masks
                 # We can use select to avoid batch-size problems
@@ -1835,7 +1836,7 @@ class vLLMWrapper(LLMWrapperBase):
                 del _td["tokens"]
                 masks_obj_flat.update(_td)
                 prompt_list = tokens_obj_flat.get("prompt", as_list=True)
-                masks_obj_flat.all_assistant_mask = [
+                default_response_mask = [
                     torch.cat(
                         [
                             torch.zeros_like(prompt, dtype=torch.bool),
@@ -1847,7 +1848,8 @@ class vLLMWrapper(LLMWrapperBase):
                         prompt_list, tokens_response_unpadded, strict=True
                     )
                 ]
-                masks_obj_flat.all_response_mask = masks_obj_flat.all_assistant_mask
+                masks_obj_flat.all_assistant_mask = default_response_mask
+                masks_obj_flat.all_response_mask = default_response_mask
         masks_obj.padded = MetaData(self.pad_output)
         if self.pad_output:
             self._preserve_masks(
