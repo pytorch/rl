@@ -6,7 +6,7 @@
 
 Computation times
 =================
-**06:22.520** total execution time for 32 files **from all galleries**:
+**06:22.913** total execution time for 32 files **from all galleries**:
 
 .. container::
 
@@ -45,7 +45,7 @@ Computation times
      - 00:29.803
      - 0.0
    * - :ref:`sphx_glr_tutorials_lerobot_export.py` (``reference/generated/tutorials/lerobot_export.py``)
-     - 00:27.881
+     - 00:28.274
      - 0.0
    * - :ref:`sphx_glr_tutorials_torchrl_envs.py` (``reference/generated/tutorials/torchrl_envs.py``)
      - 00:26.941
