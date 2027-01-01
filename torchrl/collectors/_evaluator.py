@@ -626,7 +626,15 @@ class Evaluator:
     # ------------------------------------------------------------------
 
     def shutdown(self, timeout: float = 5.0) -> None:
-        """Cancel any running evaluation, clean up resources."""
+        """Request shutdown and release evaluation resources.
+
+        If a rollout is still running when the wait times out, the worker
+        thread closes its collector when it exits.
+
+        Args:
+            timeout (float, optional): Maximum time in seconds to wait for
+                each thread to stop. Defaults to ``5.0``.
+        """
         self._async_shutdown = True
         self._async_trigger.set()
         if self._async_thread is not None and self._async_thread.is_alive():

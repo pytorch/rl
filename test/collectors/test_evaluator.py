@@ -465,6 +465,7 @@ class TestEvaluatorAsync:
         finally:
             evaluator.shutdown()
 
+    @pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
     def test_shutdown_with_inflight_eval(self):
         started, release = threading.Event(), threading.Event()
 
@@ -480,7 +481,9 @@ class TestEvaluatorAsync:
         try:
             evaluator.trigger_eval(step=0)
             assert started.wait(timeout=10)
+            assert evaluator.pending
             evaluator.shutdown(timeout=0)
+            assert not evaluator.pending
             assert not env.is_closed
             release.set()
             env.worker.join(timeout=10)
@@ -568,15 +571,6 @@ class TestEvaluatorPending:
             assert not evaluator.pending
         finally:
             evaluator.shutdown()
-
-    def test_pending_cleared_by_shutdown(self):
-        env = _make_env()
-        policy = _make_policy(env)
-        evaluator = Evaluator(env, policy, max_steps=5000)
-        evaluator.trigger_eval(step=0)
-        assert evaluator.pending
-        evaluator.shutdown(timeout=5.0)
-        assert not evaluator.pending
 
 
 class TestEvaluatorLazyInit:
