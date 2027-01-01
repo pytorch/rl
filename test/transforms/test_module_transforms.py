@@ -22,6 +22,10 @@ from torchrl.collectors import Collector
 from torchrl.collectors.distributed.ray import DEFAULT_RAY_INIT_CONFIG
 from torchrl.data import ReplayBuffer, Unbounded
 from torchrl.envs import Compose, SerialEnv, TransformedEnv
+from torchrl.envs.llm.transforms.dataloading import (
+    DataLoadingPrimer,
+    RayDataLoadingPrimer,
+)
 from torchrl.envs.transforms import ModuleTransform
 from torchrl.envs.transforms.module import RayModuleTransform
 from torchrl.modules import RandomPolicy
@@ -403,6 +407,54 @@ class TestRayModuleTransform:
         d += 1
         scheme.send(weights)
         assert (module(dummy_data)["action"] == 1).all()
+
+    def test_ray_data_loading_primer(self):
+        def make_dataloader():
+            data = TensorDict(value=torch.arange(4.0), batch_size=[4])
+            return torch.utils.data.DataLoader(
+                data, batch_size=2, collate_fn=lambda x: x
+            )
+
+        primer = RayDataLoadingPrimer(dataloader_factory=make_dataloader)
+        local = DataLoadingPrimer(dataloader_factory=make_dataloader)
+        for name in (
+            "primers",
+            "data_keys",
+            "repeats",
+            "in_keys",
+            "out_keys",
+            "in_keys_inv",
+            "out_keys_inv",
+            "missing_tolerance",
+        ):
+            assert getattr(primer, name) == getattr(local, name), name
+        first = primer._load_from_dataloader()["value"]
+        second = primer._load_from_dataloader()["value"]
+        assert (first != second).all()
+        assert primer.reset_dataloader() is primer
+        assert (primer._load_from_dataloader()["value"] == first).all()
+
+    @pytest.mark.parametrize("as_kwarg", [False, True])
+    @pytest.mark.parametrize("kind", ["params", "state_dict"])
+    def test_ray_module_transform_update_weights(self, kind, as_kwarg):
+        def make_module(bias):
+            return TensorDictModule(
+                BiasModule(bias), in_keys=["observation"], out_keys=["action"]
+            )
+
+        transform = RayModuleTransform(module=make_module(2.0))
+        data = TensorDict(observation=torch.zeros(2, 3), batch_size=[2])
+        assert (transform(data.clone())["action"] == 2).all()
+        source = make_module(5.0)
+        if kind == "params":
+            weights = TensorDict.from_module(source).data
+        else:
+            weights = source.state_dict()
+        if as_kwarg:
+            transform.update_weights(**{kind: weights})
+        else:
+            transform.update_weights(weights)
+        assert (transform(data.clone())["action"] == 5).all()
 
     def test_ray_module_transform_scheme_collector(self):
         # Create a simple module that adds a learnable bias to observations

@@ -242,17 +242,17 @@ class RayDataLoadingPrimer(RayTransform):
     @property
     def repeats(self):
         """Get repeats property."""
-        return self._ray.get(self._actor.__getattribute__.remote("repeats"))
+        return self._ray.get(self._actor._getattr.remote("repeats"))
 
     @property
     def data_keys(self):
         """Get data_keys property."""
-        return self._ray.get(self._actor.__getattribute__.remote("data_keys"))
+        return self._ray.get(self._actor._getattr.remote("data_keys"))
 
     @property
     def primers(self):
         """Get primers property."""
-        return self._ray.get(self._actor.__getattribute__.remote("primers"))
+        return self._ray.get(self._actor._getattr.remote("primers"))
 
     @primers.setter
     def primers(self, value: TensorSpec):
@@ -266,14 +266,16 @@ class RayDataLoadingPrimer(RayTransform):
 
     def reset_dataloader(self):
         """Reset the dataloader."""
-        return self._delegate_method_call("reset_dataloader")
+        # The actor cannot send itself back, so only its side effect runs remotely.
+        self._ray.get(self._actor._reset_dataloader.remote())
+        return self
 
     @_map_input_output_device
     def _load_from_dataloader(
         self, reset: torch.Tensor | None = None
     ) -> TensorDictBase:
         """Load data from the dataloader."""
-        result = self._delegate_method_call("_load_from_dataloader", reset)
+        result = self._ray.get(self._actor._load_from_dataloader.remote(reset))
 
         # Ensure proper batch dimensions: if result is scalar (ndim=0), unsqueeze to add batch dim
         # This matches the behavior in the original DataLoadingPrimer._load_from_dataloader
@@ -281,16 +283,6 @@ class RayDataLoadingPrimer(RayTransform):
             result = result.unsqueeze(0)
 
         return result
-
-    @property
-    def primers(self):
-        """Get primers property."""
-        return self._delegate_property_get("primers")
-
-    @primers.setter
-    def primers(self, value: TensorSpec):
-        """Set primers property."""
-        self._delegate_property_set("primers", value)
 
     @_map_input_output_device
     def _reset_func(
@@ -744,12 +736,15 @@ class DataLoadingPrimer(TensorDictPrimer, metaclass=_RayServiceMetaClass):
         Returns:
             self: The transform itself.
         """
+        self._reset_dataloader()
+        return self
+
+    def _reset_dataloader(self) -> None:
         self._queue.clear()
         if self.dataloader_factory is not None:
             # Create a fresh dataloader from the factory
             self.dataloader = self.dataloader_factory()
         self.endless_dataloader = self._endless_iter(self.dataloader)
-        return self
 
     @classmethod
     def _endless_iter(self, obj):

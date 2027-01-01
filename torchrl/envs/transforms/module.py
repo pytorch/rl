@@ -102,24 +102,19 @@ class RayModuleTransform(RayTransform):
     def update_weights(self, *args, **kwargs) -> None:
         import ray
 
-        if self._update_weights_method == "tensordict":
-            try:
-                td = kwargs.get("params", args[0])
-            except IndexError:
-                raise ValueError("params must be provided")
-            return ray.get(self._actor._update_weights_tensordict.remote(params=td))
-        elif self._update_weights_method == "state_dict":
-            try:
-                state_dict = kwargs.get("state_dict", args[0])
-            except IndexError:
-                raise ValueError("state_dict must be provided")
+        if len(args) + len(kwargs) != 1 or not kwargs.keys() <= {
+            "params",
+            "state_dict",
+        }:
+            raise TypeError("update_weights expects either params or state_dict.")
+        weights = args[0] if args else next(iter(kwargs.values()))
+        if isinstance(weights, TensorDictBase):
             return ray.get(
-                self._actor._update_weights_state_dict.remote(state_dict=state_dict)
+                self._actor._update_weights_tensordict.remote(params=weights)
             )
-        else:
-            raise ValueError(
-                f"Invalid update_weights_method: {self._update_weights_method}"
-            )
+        return ray.get(
+            self._actor._update_weights_state_dict.remote(state_dict=weights)
+        )
 
 
 class ModuleTransform(Transform, metaclass=_RayServiceMetaClass):
