@@ -1085,6 +1085,32 @@ def test_gsde_init(sigma_init, state_dim, action_dim, mean, std, device, learn_s
     ), f"failed: mean={mean}, std={std}, sigma_init={sigma_init}, actual: {sigma.mean()}"
 
 
+@pytest.mark.parametrize(
+    "module_cls,attr",
+    [
+        (EGreedyModule, "eps"),
+        (AdditiveGaussianModule, "sigma"),
+        (OrnsteinUhlenbeckProcessModule, "eps"),
+    ],
+)
+@pytest.mark.parametrize(
+    "annealing_num_steps,frames,expected",
+    [
+        (10, 4, 0.64),
+        (10, 11, 0.1),
+        # A single-frame decrement is too small to change a float32 close to 1.
+        (60_000_000, 60_000, 0.9991),
+    ],
+)
+def test_annealing_is_linear_in_frames(
+    module_cls, attr, annealing_num_steps, frames, expected
+):
+    # The default schedule goes from 1.0 to 0.1.
+    module = module_cls(Bounded(-1, 1, (2,)), annealing_num_steps=annealing_num_steps)
+    module.step(frames)
+    assert getattr(module, attr).item() == pytest.approx(expected, abs=1e-6)
+
+
 class TestConsistentDropout:
     @pytest.mark.parametrize("dropout_p", [0.0, 0.1, 0.5])
     @pytest.mark.parametrize("parallel_spec", [False, True])

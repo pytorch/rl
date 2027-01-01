@@ -144,16 +144,16 @@ class EGreedyModule(TensorDictModuleBase):
             frames (int, optional): number of frames since last step. Defaults to ``1``.
 
         """
-        for _ in range(frames):
-            self.eps.data.copy_(
-                torch.maximum(
-                    self.eps_end,
-                    (
-                        self.eps
-                        - (self.eps_init - self.eps_end) / self.annealing_num_steps
-                    ),
-                )
+        # One update for all frames: a single-frame decrement can round to zero.
+        self.eps.data.copy_(
+            torch.maximum(
+                self.eps_end,
+                (
+                    self.eps
+                    - frames * (self.eps_init - self.eps_end) / self.annealing_num_steps
+                ),
             )
+        )
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         expl = exploration_type()
@@ -495,16 +495,18 @@ class AdditiveGaussianModule(TensorDictModuleBase):
             frames (int): number of frames since last step. Defaults to ``1``.
 
         """
-        for _ in range(frames):
-            self.sigma.data.copy_(
-                torch.maximum(
-                    self.sigma_end,
-                    (
-                        self.sigma
-                        - (self.sigma_init - self.sigma_end) / self.annealing_num_steps
-                    ),
-                )
+        # One update for all frames: a single-frame decrement can round to zero.
+        self.sigma.data.copy_(
+            torch.maximum(
+                self.sigma_end,
+                (
+                    self.sigma
+                    - frames
+                    * (self.sigma_init - self.sigma_end)
+                    / self.annealing_num_steps
+                ),
             )
+        )
 
     def _add_noise(self, action: torch.Tensor) -> torch.Tensor:
         if self._spec is None:
@@ -734,23 +736,25 @@ class OrnsteinUhlenbeckProcessModule(TensorDictModuleBase):
             frames (int): number of frames of the current batch (corresponding to the number of updates to be made).
 
         """
-        for _ in range(frames):
-            if self.annealing_num_steps > 0:
-                self.eps.data.copy_(
-                    torch.maximum(
-                        self.eps_end,
-                        (
-                            self.eps
-                            - (self.eps_init - self.eps_end) / self.annealing_num_steps
-                        ),
-                    )
+        if self.annealing_num_steps > 0:
+            # One update for all frames: a single-frame decrement can round to zero.
+            self.eps.data.copy_(
+                torch.maximum(
+                    self.eps_end,
+                    (
+                        self.eps
+                        - frames
+                        * (self.eps_init - self.eps_end)
+                        / self.annealing_num_steps
+                    ),
                 )
-            else:
-                raise ValueError(
-                    f"{self.__class__.__name__}.step() called when "
-                    f"self.annealing_num_steps={self.annealing_num_steps}. Expected a strictly positive "
-                    f"number of frames."
-                )
+            )
+        else:
+            raise ValueError(
+                f"{self.__class__.__name__}.step() called when "
+                f"self.annealing_num_steps={self.annealing_num_steps}. Expected a strictly positive "
+                f"number of frames."
+            )
 
     def forward(self, tensordict: TensorDictBase) -> TensorDictBase:
         if exploration_type() == ExplorationType.RANDOM or exploration_type() is None:
