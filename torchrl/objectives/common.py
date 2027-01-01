@@ -337,6 +337,18 @@ class LossModule(TensorDictModuleBase, metaclass=_LossMeta):
             mask = mask.reshape(mask.shape + (1,) * (loss.ndim - mask.ndim))
         return mask.expand_as(loss)
 
+    def _get_loss_mask(
+        self, tensordict: TensorDictBase, loss: torch.Tensor
+    ) -> torch.Tensor | None:
+        """Combine the validity masks found in the input, expanded to the shape of the loss."""
+        mask = None
+        for mask_key in self._loss_mask_keys():
+            tensordict_mask = tensordict.get(mask_key, default=None)
+            if tensordict_mask is not None:
+                tensordict_mask = self._expand_loss_mask(tensordict_mask, loss)
+                mask = tensordict_mask if mask is None else mask & tensordict_mask
+        return mask
+
     def _reduce_loss(
         self,
         loss: torch.Tensor,
@@ -356,11 +368,9 @@ class LossModule(TensorDictModuleBase, metaclass=_LossMeta):
         if mask is not None:
             mask = self._expand_loss_mask(mask, loss)
         if tensordict is not None:
-            for mask_key in self._loss_mask_keys():
-                tensordict_mask = tensordict.get(mask_key, default=None)
-                if tensordict_mask is not None:
-                    tensordict_mask = self._expand_loss_mask(tensordict_mask, loss)
-                    mask = tensordict_mask if mask is None else mask & tensordict_mask
+            tensordict_mask = self._get_loss_mask(tensordict, loss)
+            if tensordict_mask is not None:
+                mask = tensordict_mask if mask is None else mask & tensordict_mask
         if weights is not None and weights.shape != loss.shape:
             weights = self._expand_loss_mask(weights, loss)
         if mask is not None:

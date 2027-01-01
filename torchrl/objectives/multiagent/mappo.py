@@ -17,12 +17,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import torch
+from tensordict import TensorDictBase
 from tensordict.nn import TensorDictModule
 from tensordict.nn.probabilistic import ProbabilisticTensorDictSequential
 
 from torchrl.modules.value_norm import ValueNorm
 from torchrl.objectives.ppo import ClipPPOLoss
-from torchrl.objectives.utils import _valid_value_target_rows, ValueEstimators
+from torchrl.objectives.utils import ValueEstimators
 
 
 class _MultiAgentPPOMixin:
@@ -53,8 +55,12 @@ class _MultiAgentPPOMixin:
     value_norm: ValueNorm | None
 
     def _critic_loss_inputs(
-        self, target_return, state_value, old_state_value, tensordict
-    ):
+        self,
+        target_return: torch.Tensor,
+        state_value: torch.Tensor,
+        old_state_value: torch.Tensor | None,
+        tensordict: TensorDictBase,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Override of :meth:`PPOLoss._critic_loss_inputs` for PopArt normalisation.
 
         Pushes ``target_return`` / ``state_value`` / ``old_state_value``
@@ -64,20 +70,21 @@ class _MultiAgentPPOMixin:
         path) is normalised with the same stats so the clip radius stays in
         normalised space — the convention the MAPPO paper assumes.
 
-        The running stats are updated *once* per call, on the un-normalised
-        ``target_return`` (which is what PopArt expects: the EMA tracks the
-        real return distribution, not the normalised one). Rows marked invalid
-        by the validity masks are excluded from the update, as they are from the
-        loss.
+        The running stats are updated *once* per call in training mode, on the
+        un-normalised ``target_return`` (which is what PopArt expects: the EMA
+        tracks the real return distribution, not the normalised one). Positions
+        marked invalid by the validity masks are excluded from the update, as
+        they are from the loss.
         """
         value_norm = self.value_norm
         if value_norm is None:
             return target_return, state_value, old_state_value
-        valid_target = _valid_value_target_rows(
-            target_return, tensordict, self._loss_mask_keys()
-        )
-        if valid_target.numel():
-            value_norm.update(valid_target)
+        if self.training:
+            mask = self._get_loss_mask(tensordict, target_return)
+            if mask is None or not value_norm._update_accepts_mask:
+                value_norm.update(target_return)
+            else:
+                value_norm.update(target_return, mask=mask)
         normalised_target = value_norm.normalize(target_return.detach())
         normalised_pred = value_norm.normalize(state_value)
         normalised_old = (
@@ -129,10 +136,10 @@ class MAPPOLoss(_MultiAgentPPOMixin, ClipPPOLoss):
         value_norm (ValueNorm, optional): if supplied, the critic target and
             prediction are normalised by this running normaliser before the
             MSE / smooth-L1 distance. Composes correctly with ``clip_value``
-            (the clip radius is applied in normalised space). Rows marked
-            invalid by the validity masks (see
-            :attr:`~torchrl.objectives.LossModule.loss_mask_key`) are excluded
-            from the running statistics.
+            (the clip radius is applied in normalised space). The running
+            statistics are updated in training mode only, and exclude the
+            positions marked invalid by the validity masks (see
+            :attr:`~torchrl.objectives.LossModule.loss_mask_key`).
             Defaults to ``None`` (no value norm).
         clip_epsilon (float): PPO ratio clip. Defaults to ``0.2``.
         entropy_coeff (float): entropy bonus weight. Defaults to ``0.01``
