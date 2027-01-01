@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from functools import partial
+from types import ModuleType
 
 import pytest
 import torch
@@ -26,6 +28,7 @@ from torchrl.envs.libs.lbforaging import (
 )
 from torchrl.envs.libs.meltingpot import MeltingpotEnv, MeltingpotWrapper
 from torchrl.envs.libs.pettingzoo import (
+    _has_mpe2,
     _has_pettingzoo,
     PettingZooEnv,
     PettingZooWrapper,
@@ -239,6 +242,38 @@ class TestPettingZoo:
             assert (
                 td[-1]["next", "player", "reward"] == torch.tensor([[-1], [1]])
             ).all()
+
+    def test_env_family_import_error(self, monkeypatch):
+        """A family of envs that raises an ImportError must not hide the others.
+
+        PettingZoo >= 1.27 raises it for MPE instead of a ModuleNotFoundError.
+        """
+        for name in ("pettingzoo.utils.all_modules", "pettingzoo.mpe.all_modules"):
+            # Importing a name from an empty module raises an ImportError
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        with pytest.warns(UserWarning, match="failed to load"):
+            available_envs = PettingZooEnv.available_envs
+        task = next(name for name in available_envs if "multiwalker" in name)
+        env = PettingZooEnv(task=task, parallel=True, seed=0)
+        try:
+            assert env.rollout(2).shape == (2,)
+        finally:
+            env.close()
+
+    @pytest.mark.skipif(not _has_mpe2, reason="mpe2 not found")
+    @pytest.mark.parametrize("all_families_installed", [True, False])
+    def test_mpe2(self, monkeypatch, all_families_installed):
+        """The MPE tasks come from mpe2 when PettingZoo doesn't have them."""
+        all_modules = ModuleType("pettingzoo.utils.all_modules")
+        if all_families_installed:
+            all_modules.all_environments = {}
+        for module in (all_modules, ModuleType("pettingzoo.mpe.all_modules")):
+            monkeypatch.setitem(sys.modules, module.__name__, module)
+        env = PettingZooEnv(task="simple_v3", parallel=True, seed=0)
+        try:
+            check_env_specs(env)
+        finally:
+            env.close()
 
     @pytest.mark.parametrize("task", ["simple_v3"])
     def test_return_state(self, task):
