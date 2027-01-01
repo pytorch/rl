@@ -614,6 +614,50 @@ class TestMAPPOLoss:
                 g == 0
             ), "actor params received critic-loss gradients despite separate_losses=True"
 
+    def test_value_norm_excludes_masked_rows(self):
+        """Padded steps must change neither the running stats nor the critic loss."""
+        torch.manual_seed(0)
+        actor = _make_actor()
+        critic = _make_critic(centralized=True)
+        td = _make_data(B=2, T=10)
+        td["advantage"] = torch.randn(2, 10, 3, 1)
+        td["value_target"] = 3 + torch.randn(2, 10, 3, 1)
+        valid = torch.ones(2, 10, dtype=torch.bool)
+        valid[1, 4:] = False
+        td["value_target"][~valid] = 0.0
+
+        def critic_loss_and_norm(mask, select):
+            vn = PopArtValueNorm(shape=1)
+            loss_mod = MAPPOLoss(actor, critic, value_norm=vn)
+            loss_mod.set_keys(
+                value=("agents", "state_value"), action=("agents", "action")
+            )
+            data = td.clone()
+            data["collector", "mask"] = mask
+            _attach_action_and_logprob(data, actor, loss_mod)
+            return loss_mod(data[select])["loss_critic"], vn
+
+        loss_padded, vn_padded = critic_loss_and_norm(valid, slice(None))
+        loss_valid, vn_valid = critic_loss_and_norm(valid, valid)
+        torch.testing.assert_close(loss_padded, loss_valid)
+        torch.testing.assert_close(vn_padded.scale(), vn_valid.scale())
+        zero = torch.zeros(1)
+        torch.testing.assert_close(vn_padded.normalize(zero), vn_valid.normalize(zero))
+
+    def test_value_norm_fully_masked_batch(self):
+        """A batch without any valid step must leave the running stats untouched."""
+        torch.manual_seed(0)
+        actor = _make_actor()
+        vn = PopArtValueNorm(shape=1)
+        vn.update(3 + torch.randn(64, 1))
+        scale = vn.scale().clone()
+        loss_mod = MAPPOLoss(actor, _make_critic(centralized=True), value_norm=vn)
+        loss_mod.set_keys(value=("agents", "state_value"), action=("agents", "action"))
+        td = _attach_action_and_logprob(_make_data(), actor, loss_mod)
+        td["collector", "mask"] = torch.zeros(td.shape, dtype=torch.bool)
+        assert loss_mod(td)["loss_critic"] == 0
+        torch.testing.assert_close(vn.scale(), scale)
+
     def test_no_spurious_annotation_warnings_on_instantiation(self):
         """No ``actor_network_params wasn't part of the annotations`` warnings.
 

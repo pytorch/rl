@@ -22,7 +22,7 @@ from tensordict.nn.probabilistic import ProbabilisticTensorDictSequential
 
 from torchrl.modules.value_norm import ValueNorm
 from torchrl.objectives.ppo import ClipPPOLoss
-from torchrl.objectives.utils import ValueEstimators
+from torchrl.objectives.utils import _valid_value_target_rows, ValueEstimators
 
 
 class _MultiAgentPPOMixin:
@@ -52,7 +52,9 @@ class _MultiAgentPPOMixin:
     # populated here as a type hint only so static checkers know it exists.
     value_norm: ValueNorm | None
 
-    def _critic_loss_inputs(self, target_return, state_value, old_state_value):
+    def _critic_loss_inputs(
+        self, target_return, state_value, old_state_value, tensordict
+    ):
         """Override of :meth:`PPOLoss._critic_loss_inputs` for PopArt normalisation.
 
         Pushes ``target_return`` / ``state_value`` / ``old_state_value``
@@ -64,12 +66,18 @@ class _MultiAgentPPOMixin:
 
         The running stats are updated *once* per call, on the un-normalised
         ``target_return`` (which is what PopArt expects: the EMA tracks the
-        real return distribution, not the normalised one).
+        real return distribution, not the normalised one). Rows marked invalid
+        by the validity masks are excluded from the update, as they are from the
+        loss.
         """
         value_norm = self.value_norm
         if value_norm is None:
             return target_return, state_value, old_state_value
-        value_norm.update(target_return)
+        valid_target = _valid_value_target_rows(
+            target_return, tensordict, self._loss_mask_keys()
+        )
+        if valid_target.numel():
+            value_norm.update(valid_target)
         normalised_target = value_norm.normalize(target_return.detach())
         normalised_pred = value_norm.normalize(state_value)
         normalised_old = (
@@ -121,7 +129,10 @@ class MAPPOLoss(_MultiAgentPPOMixin, ClipPPOLoss):
         value_norm (ValueNorm, optional): if supplied, the critic target and
             prediction are normalised by this running normaliser before the
             MSE / smooth-L1 distance. Composes correctly with ``clip_value``
-            (the clip radius is applied in normalised space).
+            (the clip radius is applied in normalised space). Rows marked
+            invalid by the validity masks (see
+            :attr:`~torchrl.objectives.LossModule.loss_mask_key`) are excluded
+            from the running statistics.
             Defaults to ``None`` (no value norm).
         clip_epsilon (float): PPO ratio clip. Defaults to ``0.2``.
         entropy_coeff (float): entropy bonus weight. Defaults to ``0.01``
