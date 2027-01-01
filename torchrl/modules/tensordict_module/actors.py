@@ -1099,7 +1099,8 @@ class DistributionalQValueModule(QValueModule):
         action_value_key (str or tuple of str, optional): The input key
             representing the action value. Defaults to ``"action_value"``.
         action_mask_key (str or tuple of str, optional): The input key
-            representing the action mask. Defaults to ``"None"`` (equivalent to no masking).
+            representing the action mask, with one entry per action (no atoms
+            dimension). Defaults to ``"None"`` (equivalent to no masking).
         out_keys (list of str or tuple of str, optional): The output keys
             representing the actions and action values.
             Defaults to ``["action", "action_value"]``.
@@ -1183,17 +1184,23 @@ class DistributionalQValueModule(QValueModule):
             raise KeyError(
                 f"Action value key {self.action_value_key} not found in {tensordict}."
             )
+        action_mask = None
         if self.action_mask_key is not None:
             action_mask = tensordict.get(self.action_mask_key, None)
             if action_mask is None:
                 raise KeyError(
                     f"Action mask key {self.action_mask_key} not found in {tensordict}."
                 )
+            if action_mask.ndim < action_values.ndim:
+                # a mask over the actions applies to all their atoms
+                action_mask = action_mask.unsqueeze(-2)
             action_values = torch.where(
                 action_mask, action_values, torch.finfo(action_values.dtype).min
             )
 
-        action = self.action_func_mapping[self.action_space](action_values)
+        action = self.action_func_mapping[self.action_space](
+            action_values, action_mask=action_mask
+        )
 
         tensordict.update(
             dict(
@@ -1209,7 +1216,10 @@ class DistributionalQValueModule(QValueModule):
         return tensordict
 
     def _support_expected(
-        self, log_softmax_values: torch.Tensor, support=None
+        self,
+        log_softmax_values: torch.Tensor,
+        support=None,
+        action_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if support is None:
             support = self.support
@@ -1224,27 +1234,48 @@ class DistributionalQValueModule(QValueModule):
                 f"input to QValueHook must be log-softmax values (which are expected to be non-positive numbers). "
                 f"got a maximum value of {log_softmax_values.max():4.4f}"
             )
-        return (log_softmax_values.exp() * support.unsqueeze(-1)).sum(-2)
+        expected = (log_softmax_values.exp() * support.unsqueeze(-1)).sum(-2)
+        if action_mask is not None:
+            # Masked actions have no probability mass left: their expected value is
+            # 0, which would beat any valid action with a negative value.
+            expected = torch.where(
+                action_mask.any(-2), expected, torch.finfo(expected.dtype).min
+            )
+        return expected
 
-    def _one_hot(self, value: torch.Tensor, support=None) -> torch.Tensor:
+    def _one_hot(
+        self,
+        value: torch.Tensor,
+        support=None,
+        action_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if support is None:
             support = self.support
         if not isinstance(value, torch.Tensor):
             raise TypeError(f"got value of type {value.__class__.__name__}")
         if not isinstance(support, torch.Tensor):
             raise TypeError(f"got support of type {support.__class__.__name__}")
-        value = self._support_expected(value)
+        value = self._support_expected(value, action_mask=action_mask)
         out = (value == value.max(dim=-1, keepdim=True)[0]).to(torch.long)
         return out
 
-    def _mult_one_hot(self, value: torch.Tensor, support=None) -> torch.Tensor:
+    def _mult_one_hot(
+        self,
+        value: torch.Tensor,
+        support=None,
+        action_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if support is None:
             support = self.support
         values = value.split(self.var_nums, dim=-1)
+        if action_mask is None:
+            action_masks = [None] * len(values)
+        else:
+            action_masks = action_mask.split(self.var_nums, dim=-1)
         return torch.cat(
             [
-                self._one_hot(_value, _support)
-                for _value, _support in zip(values, support)
+                self._one_hot(_value, _support, action_mask=_action_mask)
+                for _value, _support, _action_mask in zip(values, support, action_masks)
             ],
             -1,
         )
@@ -1252,13 +1283,16 @@ class DistributionalQValueModule(QValueModule):
     def _categorical(
         self,
         value: torch.Tensor,
+        action_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        value = self._support_expected(
-            value,
-        )
+        value = self._support_expected(value, action_mask=action_mask)
         return torch.argmax(value, dim=-1).to(torch.long)
 
-    def _binary(self, value: torch.Tensor) -> torch.Tensor:
+    def _binary(
+        self,
+        value: torch.Tensor,
+        action_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         raise NotImplementedError(
             "'binary' is currently not supported for DistributionalQValueModule."
         )
@@ -1738,7 +1772,7 @@ class DistributionalQValueActor(QValueActor):
         self.make_log_softmax = make_log_softmax
         if make_log_softmax and not isinstance(module, DistributionalDQNnet):
             log_softmax_module = DistributionalDQNnet(
-                in_keys=qvalue.in_keys, out_keys=qvalue.in_keys
+                in_keys=[action_value_key], out_keys=[action_value_key]
             )
             super(QValueActor, self).__init__(module, log_softmax_module, qvalue)
         else:
