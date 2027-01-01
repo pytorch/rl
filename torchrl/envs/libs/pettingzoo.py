@@ -13,6 +13,7 @@ import packaging
 import torch
 from tensordict import TensorDictBase
 
+from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Categorical, Composite, OneHot, Unbounded
 from torchrl.envs.common import _EnvWrapper
 from torchrl.envs.libs.gym import _gym_to_torchrl_spec_transform, set_gym_backend
@@ -28,6 +29,22 @@ def _get_envs():
     return list(_load_all_envs().keys())
 
 
+@implement_for("pettingzoo", None, "1.26.0")
+def _load_mpe_envs() -> dict:
+    from pettingzoo.mpe.all_modules import mpe_environments
+
+    return mpe_environments
+
+
+@implement_for("pettingzoo", "1.26.0", None)
+def _load_mpe_envs() -> dict:  # noqa: F811
+    if not _has_mpe2:
+        return {}
+    from mpe2.all_modules import mpe_environments
+
+    return mpe_environments
+
+
 def _load_all_envs() -> dict:
     try:
         from pettingzoo.utils.all_modules import all_environments
@@ -35,29 +52,17 @@ def _load_all_envs() -> dict:
         warnings.warn(
             f"PettingZoo failed to load all modules with error message {err}, trying to load individual modules."
         )
-        return _load_available_envs()
-    if _has_mpe2 and not any(name.startswith("mpe/") for name in all_environments):
-        # PettingZoo 1.26 moved the MPE environments to the mpe2 package
-        from mpe2.all_modules import mpe_environments
+        all_environments = _load_available_envs()
 
-        return {**all_environments, **mpe_environments}
+    try:
+        return {**all_environments, **_load_mpe_envs()}
+    except ImportError as err:
+        warnings.warn(f"MPE environments failed to load with error message {err}.")
     return all_environments
 
 
 def _load_available_envs() -> dict:
     all_environments = {}
-    try:
-        try:
-            from pettingzoo.mpe.all_modules import mpe_environments
-        except ImportError:
-            if not _has_mpe2:
-                raise
-            # PettingZoo 1.26 moved the MPE environments to the mpe2 package
-            from mpe2.all_modules import mpe_environments
-
-        all_environments.update(mpe_environments)
-    except ImportError as err:
-        warnings.warn(f"MPE environments failed to load with error message {err}.")
     try:
         from pettingzoo.sisl.all_modules import sisl_environments
 

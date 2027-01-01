@@ -264,6 +264,7 @@ class TestPettingZoo:
     @pytest.mark.parametrize("all_families_installed", [True, False])
     def test_mpe2(self, monkeypatch, all_families_installed):
         """The MPE tasks come from mpe2 when PettingZoo doesn't have them."""
+        pytest.importorskip("pettingzoo", minversion="1.26.0")
         all_modules = ModuleType("pettingzoo.utils.all_modules")
         if all_families_installed:
             all_modules.all_environments = {}
