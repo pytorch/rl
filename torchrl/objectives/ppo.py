@@ -935,6 +935,7 @@ class PPOLoss(LossModule):
         target_return: torch.Tensor,
         state_value: torch.Tensor,
         old_state_value: torch.Tensor | None,
+        tensordict: TensorDictBase,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Transform the critic-loss inputs before distance / clip.
 
@@ -943,7 +944,8 @@ class PPOLoss(LossModule):
         push the three tensors through a running
         :class:`~torchrl.modules.ValueNorm` so the MSE / smooth-L1 distance
         lives on a fixed scale -- and so the PPO value-clip radius stays
-        meaningful when reward scales drift.
+        meaningful when reward scales drift. ``tensordict`` is the loss input; it
+        carries the validity masks of the rows.
         """
         return target_return, state_value, old_state_value
 
@@ -1016,7 +1018,7 @@ class PPOLoss(LossModule):
         # old_state_value so the MSE and the clip radius both live in
         # normalised space.
         target_return, state_value, old_state_value = self._critic_loss_inputs(
-            target_return, state_value, old_state_value
+            target_return, state_value, old_state_value, tensordict
         )
 
         loss_target = target_return

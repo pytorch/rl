@@ -25,6 +25,7 @@ your own actor-critic loss) via ``value_norm=...``.
 """
 from __future__ import annotations
 
+import inspect
 import math
 import warnings
 from abc import ABCMeta, abstractmethod
@@ -73,12 +74,28 @@ class ValueNorm(nn.Module, metaclass=ABCMeta):
                 DeprecationWarning,
                 stacklevel=2,
             )
+        # Subclasses written before ``mask`` existed only take the value target.
+        self._update_accepts_mask = (
+            "mask" in inspect.signature(type(self).update).parameters
+        )
 
     # ------------------------------------------------------------------ API
 
     @abstractmethod
-    def update(self, value_target: torch.Tensor) -> None:
-        """Fold a batch of value targets into the running stats."""
+    def update(
+        self, value_target: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> None:
+        """Fold a batch of value targets into the running stats.
+
+        Args:
+            value_target (torch.Tensor): the batch of value targets.
+            mask (torch.Tensor, optional): boolean tensor, expandable to the
+                shape of ``value_target``. Only the targets where it is ``True``
+                are folded in. The stats of an element of :attr:`shape` without
+                any valid target in the batch don't change. Defaults to ``None``
+                (all targets are valid). The losses don't pass the mask to
+                subclasses whose ``update`` doesn't accept one.
+        """
 
     @abstractmethod
     def normalize(self, value_target: torch.Tensor) -> torch.Tensor:
@@ -115,6 +132,29 @@ class ValueNorm(nn.Module, metaclass=ABCMeta):
                 f"{tuple(value_target.shape[-len(self.shape) :])}."
             )
         return tuple(range(value_target.ndim - len(self.shape)))
+
+    def _masked_mean(
+        self, value: torch.Tensor, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mean of the valid values and their number, per element of :attr:`shape`.
+
+        The shapes don't depend on the content of the mask, so that it can be
+        compiled.
+        """
+        mask = mask.expand_as(value).reshape(-1, *self.shape)
+        value = value.reshape(-1, *self.shape)
+        count = mask.sum(dim=0)
+        # Select rather than multiply: masked values may be non-finite.
+        total = torch.where(mask, value, torch.zeros_like(value)).sum(dim=0)
+        return total / count.clamp_min(1), count
+
+    def _expand_scalar_buffer(
+        self, state_dict: dict[str, torch.Tensor], key: str
+    ) -> None:
+        """Load a buffer that older checkpoints store as one scalar for all elements."""
+        value = state_dict.get(key)
+        if value is not None and value.ndim == 0:
+            state_dict[key] = value.expand(self.shape)
 
 
 class PopArtValueNorm(ValueNorm):
@@ -160,7 +200,12 @@ class PopArtValueNorm(ValueNorm):
         # zero-init buffers by the (clamped) debias gives an unbiased EMA.
         self.register_buffer("running_mean", torch.zeros(self.shape, device=device))
         self.register_buffer("running_mean_sq", torch.zeros(self.shape, device=device))
-        self.register_buffer("debiasing_term", torch.zeros((), device=device))
+        # Per element, because a mask can leave some elements without any target.
+        self.register_buffer("debiasing_term", torch.zeros(self.shape, device=device))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        self._expand_scalar_buffer(state_dict, prefix + "debiasing_term")
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def _running_stats(self) -> tuple[torch.Tensor, torch.Tensor]:
         debias = self.debiasing_term.clamp(min=self.epsilon)
@@ -170,19 +215,34 @@ class PopArtValueNorm(ValueNorm):
         return mean, var
 
     @torch.no_grad()
-    def update(self, value_target: torch.Tensor) -> None:
+    def update(
+        self, value_target: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> None:
         value_target = value_target.detach()
         reduce_dims = self._check_trailing_shape(value_target)
-        if reduce_dims:
+        if mask is not None:
+            batch_mean, count = self._masked_mean(value_target, mask)
+            batch_mean_sq, _ = self._masked_mean(value_target.pow(2), mask)
+        elif reduce_dims:
             batch_mean = value_target.mean(dim=reduce_dims)
             batch_mean_sq = value_target.pow(2).mean(dim=reduce_dims)
         else:
             batch_mean = value_target
             batch_mean_sq = value_target.pow(2)
 
-        self.running_mean.mul_(self.beta).add_(batch_mean, alpha=1.0 - self.beta)
-        self.running_mean_sq.mul_(self.beta).add_(batch_mean_sq, alpha=1.0 - self.beta)
-        self.debiasing_term.mul_(self.beta).add_(1.0 - self.beta)
+        alpha = 1.0 - self.beta
+        mean = self.running_mean.mul(self.beta).add_(batch_mean, alpha=alpha)
+        mean_sq = self.running_mean_sq.mul(self.beta).add_(batch_mean_sq, alpha=alpha)
+        debiasing_term = self.debiasing_term.mul(self.beta).add_(alpha)
+        if mask is not None:
+            # Elements without any valid target keep their stats.
+            has_valid = count > 0
+            mean = torch.where(has_valid, mean, self.running_mean)
+            mean_sq = torch.where(has_valid, mean_sq, self.running_mean_sq)
+            debiasing_term = torch.where(has_valid, debiasing_term, self.debiasing_term)
+        self.running_mean.copy_(mean)
+        self.running_mean_sq.copy_(mean_sq)
+        self.debiasing_term.copy_(debiasing_term)
 
     def normalize(self, value_target: torch.Tensor) -> torch.Tensor:
         mean, var = self._running_stats()
@@ -234,13 +294,23 @@ class RunningValueNorm(ValueNorm):
         # apply Bessel's correction because the consumer is normalisation,
         # not statistical inference).
         self.register_buffer("m2", torch.zeros(self.shape, device=device))
-        self.register_buffer("count", torch.zeros((), device=device))
+        # Per element, because a mask can leave them with different counts.
+        self.register_buffer("count", torch.zeros(self.shape, device=device))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        self._expand_scalar_buffer(state_dict, prefix + "count")
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     @torch.no_grad()
-    def update(self, value_target: torch.Tensor) -> None:
+    def update(
+        self, value_target: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> None:
         value_target = value_target.detach()
         reduce_dims = self._check_trailing_shape(value_target)
-        if reduce_dims:
+        if mask is not None:
+            batch_mean, batch_count = self._masked_mean(value_target, mask)
+            batch_var, _ = self._masked_mean((value_target - batch_mean).pow(2), mask)
+        elif reduce_dims:
             # ``math.prod`` over plain Python ints avoids allocating a
             # CPU tensor and forcing a host-device sync inside update().
             batch_count = float(math.prod(value_target.shape[d] for d in reduce_dims))
@@ -254,15 +324,17 @@ class RunningValueNorm(ValueNorm):
         # Chan et al. parallel variance update.
         delta = batch_mean - self.mean
         total = self.count + batch_count
-        new_mean = self.mean + delta * (batch_count / total)
+        # Without any valid target yet, the total is zero.
+        divisor = total.clamp_min(1.0)
+        new_mean = self.mean + delta * (batch_count / divisor)
         new_m2 = (
             self.m2
             + batch_var * batch_count
-            + delta.pow(2) * (self.count * batch_count / total)
+            + delta.pow(2) * (self.count * batch_count / divisor)
         )
         self.mean.copy_(new_mean)
         self.m2.copy_(new_m2)
-        self.count.fill_(total)
+        self.count.copy_(total)
 
     def _var(self) -> torch.Tensor:
         denom = self.count.clamp(min=1.0)
@@ -354,13 +426,24 @@ class PercentileValueNorm(ValueNorm):
         )
 
     @torch.no_grad()
-    def update(self, value_target: torch.Tensor) -> None:
+    def update(
+        self, value_target: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> None:
         value_target = value_target.detach()
         self._check_trailing_shape(value_target)
         flat = value_target.reshape(-1, *self.shape).to(self.low.dtype)
-        batch_low, batch_high = torch.quantile(
-            flat, self._q.to(device=flat.device, dtype=flat.dtype), dim=0
-        )
+        q = self._q.to(device=flat.device, dtype=flat.dtype)
+        if mask is None:
+            batch_low, batch_high = torch.quantile(flat, q, dim=0)
+        else:
+            mask = mask.expand_as(value_target).reshape(flat.shape)
+            batch_low, batch_high = torch.nanquantile(
+                flat.masked_fill(~mask, float("nan")), q, dim=0
+            )
+            # Elements without any valid target keep their stats.
+            has_valid = mask.any(dim=0)
+            batch_low = torch.where(has_valid, batch_low, self.low)
+            batch_high = torch.where(has_valid, batch_high, self.high)
         self.low.lerp_(batch_low, self.rate)
         self.high.lerp_(batch_high, self.rate)
 

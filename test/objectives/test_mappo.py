@@ -11,6 +11,8 @@ MARL env (VMAS / PettingZoo). They follow the layout pattern from
 """
 from __future__ import annotations
 
+import functools
+
 import pytest
 import torch
 from tensordict import TensorDict
@@ -407,6 +409,82 @@ class TestPercentileValueNorm:
 
 
 # --------------------------------------------------------------------------
+# ValueNorm with validity masks
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "make_norm",
+    [
+        functools.partial(PopArtValueNorm, beta=0.9),
+        RunningValueNorm,
+        functools.partial(PercentileValueNorm, rate=0.5, min_scale=1e-3, center=True),
+    ],
+    ids=["popart", "running", "percentile"],
+)
+class TestValueNormMask:
+    def test_masked_targets_are_excluded(self, make_norm):
+        """Each agent must get the stats of its own valid targets."""
+        torch.manual_seed(0)
+        n_agents = 3
+        vn = make_norm(shape=(n_agents, 1))
+        agent_norms = [make_norm(shape=1) for _ in range(n_agents)]
+        for step in range(4):
+            target = torch.randn(4, 5, n_agents, 1) * 3.0 + 1.0
+            mask = torch.rand(4, 5, n_agents, 1) > 0.5
+            if step < n_agents:
+                mask[..., step, :] = False  # no valid target for this agent
+            target[~mask] = torch.nan
+            vn.update(target, mask=mask)
+            for agent, agent_norm in enumerate(agent_norms):
+                valid = target[..., agent, :][mask[..., agent, 0]]
+                if valid.numel():
+                    agent_norm.update(valid)
+        x = torch.randn(n_agents, 1)
+        expected = torch.stack([vn_.normalize(x_) for vn_, x_ in zip(agent_norms, x)])
+        torch.testing.assert_close(vn.normalize(x), expected)
+        torch.testing.assert_close(
+            vn.scale(), torch.stack([vn_.scale() for vn_ in agent_norms])
+        )
+
+    def test_full_mask_matches_no_mask(self, make_norm):
+        torch.manual_seed(0)
+        vn, vn_mask = make_norm(shape=1), make_norm(shape=1)
+        for _ in range(3):
+            target = torch.randn(4, 5, 1)
+            vn.update(target)
+            vn_mask.update(target, mask=torch.ones_like(target, dtype=torch.bool))
+        for key, value in vn.state_dict().items():
+            torch.testing.assert_close(vn_mask.state_dict()[key], value)
+
+    @pytest.mark.parametrize("warm_up", [True, False])
+    def test_empty_mask_keeps_stats(self, make_norm, warm_up):
+        torch.manual_seed(0)
+        vn = make_norm(shape=1)
+        if warm_up:
+            vn.update(torch.randn(64, 1) * 3.0 + 1.0)
+        before = {key: value.clone() for key, value in vn.state_dict().items()}
+        target = torch.randn(8, 1)
+        vn.update(target, mask=torch.zeros_like(target, dtype=torch.bool))
+        for key, value in vn.state_dict().items():
+            assert torch.equal(value, before[key])
+
+
+@pytest.mark.parametrize(
+    "cls,key", [(PopArtValueNorm, "debiasing_term"), (RunningValueNorm, "count")]
+)
+def test_value_norm_loads_scalar_weight(cls, key):
+    """Older checkpoints store one weight for all the elements."""
+    vn = cls(shape=(3, 1))
+    vn.update(torch.randn(16, 3, 1))
+    state_dict = vn.state_dict()
+    state_dict[key] = state_dict[key][0, 0].clone()
+    vn_loaded = cls(shape=(3, 1))
+    vn_loaded.load_state_dict(state_dict)
+    torch.testing.assert_close(vn_loaded.scale(), vn.scale())
+
+
+# --------------------------------------------------------------------------
 # MAPPOLoss
 # --------------------------------------------------------------------------
 
@@ -676,6 +754,112 @@ class TestIPPOLoss:
         # Agents 1, 2 must be unaffected.
         assert diff[1] < 1e-6
         assert diff[2] < 1e-6
+
+
+# --------------------------------------------------------------------------
+# MAPPOLoss and IPPOLoss with value_norm and validity masks
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("loss_cls", [MAPPOLoss, IPPOLoss])
+class TestMultiAgentValueNormMask:
+    def _make_loss_and_data(self, loss_cls, value_norm, mask_key=None):
+        torch.manual_seed(0)
+        actor = _make_actor()
+        critic = _make_critic(centralized=loss_cls is MAPPOLoss)
+        loss_mod = loss_cls(actor, critic, value_norm=value_norm)
+        loss_mod.set_keys(value=("agents", "state_value"), action=("agents", "action"))
+        if mask_key is not None:
+            loss_mod.loss_mask_key = mask_key
+        td = _make_data(B=2, T=10)
+        _attach_action_and_logprob(td, actor, loss_mod)
+        td["advantage"] = torch.randn(2, 10, 3, 1)
+        td["value_target"] = 3.0 + torch.randn(2, 10, 3, 1)
+        return loss_mod, td
+
+    @staticmethod
+    def _make_mask(per_agent=False):
+        mask = torch.ones(2, 10, 3, 1, dtype=torch.bool)
+        mask[1, 4:] = False
+        if per_agent:
+            mask[0, 2:, 1] = False
+            return mask
+        return mask[..., 0, 0]
+
+    @pytest.mark.parametrize("mask_key", [None, "custom_mask"])
+    def test_step_mask(self, loss_cls, mask_key):
+        """Padded steps must change neither the running stats nor the critic loss."""
+        mask = self._make_mask()
+
+        def critic_loss_and_norm(select):
+            vn = PopArtValueNorm(shape=1)
+            loss_mod, td = self._make_loss_and_data(loss_cls, vn, mask_key)
+            td[mask_key or ("collector", "mask")] = mask
+            td["value_target"][~mask] = 0.0
+            return loss_mod(td[select])["loss_critic"], vn
+
+        loss_padded, vn_padded = critic_loss_and_norm(slice(None))
+        loss_valid, vn_valid = critic_loss_and_norm(mask)
+        torch.testing.assert_close(loss_padded, loss_valid)
+        for key, value in vn_valid.state_dict().items():
+            torch.testing.assert_close(vn_padded.state_dict()[key], value)
+
+    @pytest.mark.parametrize("shape", [(1,), (3, 1)])
+    def test_per_agent_mask(self, loss_cls, shape):
+        vn = PopArtValueNorm(shape=shape)
+        loss_mod, td = self._make_loss_and_data(loss_cls, vn)
+        mask = self._make_mask(per_agent=True)
+        td["collector", "mask"] = mask
+        target = td["value_target"]
+        target[~mask] = 1000.0
+        loss_mod(td)
+        if shape == (1,):
+            expected = target[mask].mean(0, keepdim=True)
+        else:
+            expected = torch.stack(
+                [target[..., i, :][mask[..., i, 0]].mean(0) for i in range(3)]
+            )
+        torch.testing.assert_close(vn.denormalize(torch.zeros(shape)), expected)
+
+    @pytest.mark.parametrize("per_agent", [False, True])
+    def test_compile(self, loss_cls, per_agent):
+        losses = []
+        for compiled in (False, True):
+            vn = PopArtValueNorm(shape=(3, 1))
+            loss_mod, td = self._make_loss_and_data(loss_cls, vn)
+            td["collector", "mask"] = self._make_mask(per_agent)
+            loss_critic = loss_mod.loss_critic
+            if compiled:
+                loss_critic = torch.compile(
+                    loss_critic, backend="eager", fullgraph=True
+                )
+            losses.append((loss_critic(td)[0], vn.scale()))
+        torch.testing.assert_close(losses[0], losses[1])
+
+    def test_eval_mode_keeps_stats(self, loss_cls):
+        vn = PopArtValueNorm(shape=1)
+        loss_mod, td = self._make_loss_and_data(loss_cls, vn)
+        loss_mod(td)
+        before = {key: value.clone() for key, value in vn.state_dict().items()}
+        loss_mod.eval()
+        loss_mod(td)
+        for key, value in vn.state_dict().items():
+            assert torch.equal(value, before[key])
+
+    def test_subclass_without_mask(self, loss_cls):
+        """Normalisers whose update() doesn't take a mask must keep working."""
+
+        class NoMaskNorm(PopArtValueNorm):
+            def update(self, value_target):
+                super().update(value_target)
+
+        vn = NoMaskNorm(shape=1)
+        loss_mod, td = self._make_loss_and_data(loss_cls, vn)
+        td["collector", "mask"] = self._make_mask()
+        loss_mod(td)
+        torch.testing.assert_close(
+            vn.denormalize(torch.zeros(1)), td["value_target"].mean().unsqueeze(0)
+        )
 
 
 if __name__ == "__main__":
