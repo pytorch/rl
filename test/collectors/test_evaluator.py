@@ -466,16 +466,29 @@ class TestEvaluatorAsync:
             evaluator.shutdown()
 
     def test_shutdown_with_inflight_eval(self):
-        """Shutdown while an eval is still running should not hang."""
-        env = _make_env()
-        policy = _make_policy(env)
-        evaluator = Evaluator(env, policy, max_steps=5000)
-        evaluator.trigger_eval(step=0)
-        # Don't wait for completion -- shut down immediately
-        t0 = time.time()
-        evaluator.shutdown(timeout=5.0)
-        elapsed = time.time() - t0
-        assert elapsed < 10.0, f"Shutdown took {elapsed:.1f}s, expected < 10s"
+        started, release = threading.Event(), threading.Event()
+
+        class BlockingEnv(ContinuousActionVecMockEnv):
+            def _step(self, tensordict):
+                self.worker = threading.current_thread()
+                started.set()
+                assert release.wait(timeout=10)
+                return super()._step(tensordict)
+
+        env = BlockingEnv()
+        evaluator = Evaluator(env, _make_policy(env), max_steps=2)
+        try:
+            evaluator.trigger_eval(step=0)
+            assert started.wait(timeout=10)
+            evaluator.shutdown(timeout=0)
+            assert not env.is_closed
+            release.set()
+            env.worker.join(timeout=10)
+            assert not env.worker.is_alive()
+            assert env.is_closed
+        finally:
+            release.set()
+            evaluator.shutdown()
 
 
 @pytest.mark.gpu

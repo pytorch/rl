@@ -1325,9 +1325,15 @@ class _ThreadEvalBackend(_EvalBackend):
         self._eval_ready.set()  # wake thread so it can exit
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
+        else:
+            self._shutdown_collector()
         self._pending.clear()
+
+    def _shutdown_collector(self) -> None:
         if self._collector is not None:
             self._collector.shutdown()
+            self._collector = None
+            self._collector_iter = None
 
     # ---- internals ----
 
@@ -1362,6 +1368,12 @@ class _ThreadEvalBackend(_EvalBackend):
         self._thread.start()
 
     def _eval_loop(self) -> None:
+        try:
+            self._process_requests()
+        finally:
+            self._shutdown_collector()
+
+    def _process_requests(self) -> None:
         while not self._shutdown_flag:
             self._eval_ready.wait(timeout=1.0)
             if self._shutdown_flag:
@@ -1442,10 +1454,7 @@ class _ThreadEvalBackend(_EvalBackend):
         """Install the default process scheme before the first weight update."""
         if not self._auto_process_weight_sync or self._weight_sync_schemes is not None:
             return
-        if self._collector is not None:
-            self._collector.shutdown()
-            self._collector = None
-            self._collector_iter = None
+        self._shutdown_collector()
         self._weight_sync_schemes = {"policy": MultiProcessWeightSyncScheme()}
 
     def _load_weights(
