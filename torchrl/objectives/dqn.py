@@ -508,7 +508,7 @@ class DistributionalDQNLoss(LossModule):
 
         if tensordict.batch_dims != 1:
             raise RuntimeError(
-                f"{self.__class__.__name___} expects a 1-dimensional "
+                f"{self.__class__.__name__} expects a 1-dimensional "
                 "tensordict as input"
             )
         batch_size = tensordict.batch_size[0]
