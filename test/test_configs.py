@@ -3467,6 +3467,9 @@ class TestTrainerConfigs:
             logger=None,
             save_trainer_file=None,
             replay_buffer=None,
+            optimization_stepper=algorithm_configs.DefaultOptimizationStepperConfig(
+                compile={"backend": "eager"}
+            ),
         )
         config = OmegaConf.merge(
             OmegaConf.structured(config), OmegaConf.create({"telemetry": "minimal"})
@@ -3483,6 +3486,12 @@ class TestTrainerConfigs:
             def __init__(self, **kwargs):
                 self.kwargs = kwargs
 
+        options = {}
+        if "_execution_whitelist_" in inspect.signature(instantiate_config).parameters:
+            options[
+                "_execution_whitelist_"
+            ] = "torchrl.trainers.DefaultOptimizationStepper"
+        stepper = instantiate_config(config.optimization_stepper, **options)
         trainer = _make_onpolicy_trainer(
             CapturingTrainer,
             collector=collector,
@@ -3494,8 +3503,13 @@ class TestTrainerConfigs:
             replay_buffer=None,
             add_gae=False,
             telemetry=config.telemetry,
+            optimization_stepper=stepper,
         )
         assert trainer.kwargs["telemetry"] == "minimal"
+        assert isinstance(
+            trainer.kwargs["optimization_stepper"],
+            trainers_module.DefaultOptimizationStepper,
+        )
 
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     def test_a2c_trainer_config(self):

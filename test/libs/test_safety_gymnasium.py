@@ -79,6 +79,8 @@ class TestSafetyGymnasium:
         # at least one positive cost in a long rollout. Without this signal
         # being plumbed through, every cost would be zero.
         env = SafetyGymnasiumEnv(env_name="SafetyCarPush2-v0")
+        # Seed the random actions too, not only the env.
+        torch.manual_seed(0)
         env.set_seed(0)
         td = env.rollout(2000, break_when_any_done=False)
         assert (td["next", "cost"] > 0).any(), (

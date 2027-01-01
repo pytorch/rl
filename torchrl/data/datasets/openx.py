@@ -360,7 +360,8 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                     stack.close()
                     stack.enter_context(_openx_cache_lock(lock_path, shared=False))
                     if _owns_openx_staging(staging):
-                        _recover_openx_staging(staging, target)
+                        _rollback_openx_publication(staging, target)
+                        _cleanup_openx_staging(staging)
             except OSError as error:
                 if (
                     error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
@@ -427,10 +428,19 @@ class OpenXExperienceReplay(BaseDatasetExperienceReplay):
                 )
                 publishing.unlink()
             except BaseException:
-                _recover_openx_staging(staging, target)
+                # Restore the committed cache before attempting any deletion.
+                _rollback_openx_publication(staging, target)
+                try:
+                    _cleanup_openx_staging(staging)
+                except PermissionError as error:
+                    # A load_memmap traceback can keep a rejected file mapped on
+                    # Windows. Preserve the load error and retry on the next open.
+                    torchrl_logger.warning(
+                        f"Could not clean up OpenX staging {staging}: {error}"
+                    )
                 raise
             try:
-                _recover_openx_staging(staging, target)
+                _cleanup_openx_staging(staging)
             except OSError as error:
                 # The replacement is committed. A later writable open retries cleanup.
                 torchrl_logger.warning(
@@ -564,7 +574,7 @@ def _owns_openx_staging(staging: Path) -> bool:
         return False
 
 
-def _recover_openx_staging(staging: Path, target: Path) -> None:
+def _rollback_openx_publication(staging: Path, target: Path) -> None:
     previous = staging / "previous"
     prepared = staging / "prepared"
     publishing = staging / "publishing"
@@ -578,6 +588,9 @@ def _recover_openx_staging(staging: Path, target: Path) -> None:
     elif previous.exists() and not target.exists():
         # Recover a swap interrupted by an older writer without a publishing marker.
         previous.rename(target)
+
+
+def _cleanup_openx_staging(staging: Path) -> None:
     # Keep the ownership marker until all cache files are gone, even on interruption.
     for name in ("prepared", "previous", "source"):
         child = staging / name

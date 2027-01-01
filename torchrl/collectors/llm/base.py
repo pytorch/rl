@@ -190,6 +190,14 @@ class LLMCollector(Collector):
             weight_updater=weight_updater,
             reset_at_each_iter=reset_at_each_iter,
             trust_policy=True,
+            # TODO: Revisit automatic policy transform registration for LLMCollector.
+            # - Support transforms with AsyncEnvPool without breaking async environment
+            #   detection or bypassing transforms during async stepping.
+            # - Decouple RetrieveKL spec construction from model initialization so
+            #   env specs can be inspected before the collector is registered.
+            # Until then, keep auto-registration disabled even when the default
+            # changes to True in v0.16.
+            auto_register_policy_transforms=False,
             use_buffers=False,
             no_cuda_sync=True,
             extend_buffer=True,

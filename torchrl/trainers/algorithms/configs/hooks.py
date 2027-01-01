@@ -187,6 +187,23 @@ class BatchSubSamplerConfig(HookConfig):
 
 
 @dataclass
+class DefaultOptimizationStepperConfig(HookConfig):
+    """Hydra configuration for :class:`~torchrl.trainers.DefaultOptimizationStepper`.
+
+    Examples:
+        >>> from hydra.utils import instantiate
+        >>> from torchrl.trainers.algorithms.configs import DefaultOptimizationStepperConfig
+        >>> stepper = instantiate(DefaultOptimizationStepperConfig(compile={"backend": "eager"}))
+    """
+
+    loss_components: list[str] | None = None
+    compile: Any = False
+    cudagraph: bool = False
+    warmup_steps: int = 5
+    _target_: str = "torchrl.trainers.DefaultOptimizationStepper"
+
+
+@dataclass
 class DreamerV3OptimizationStepperConfig(HookConfig):
     """Hydra configuration for :class:`~torchrl.trainers.algorithms.DreamerV3OptimizationStepper`.
 

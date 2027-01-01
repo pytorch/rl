@@ -53,6 +53,43 @@ Documentation Sections
    trainers_loggers
    trainers_hooks
 
+Single-optimizer updates
+------------------------
+
+Pass a :class:`~torchrl.trainers.DefaultOptimizationStepper` to a trainer to
+compile its loss and gradient computation or replay a fixed CUDA graph. For
+example, with a PPO loss and an optimizer built over its parameters:
+
+.. code-block:: python
+
+    from torchrl.trainers import DefaultOptimizationStepper
+    from torchrl.trainers.algorithms import PPOTrainer
+
+    trainer = PPOTrainer(
+        collector=collector,
+        total_frames=1_000_000,
+        frame_skip=1,
+        optim_steps_per_batch=1,
+        loss_module=loss,
+        optimizer=optimizer,
+        optimization_stepper=DefaultOptimizationStepper(cudagraph=True),
+        clip_norm=1.0,
+    )
+
+Use ``compile=True`` to compile the forward and backward passes.
+CUDA graph capture requires fixed-shape minibatches and a loss
+module that leaves its inputs unchanged.
+
+See :class:`~torchrl.trainers.DefaultOptimizationStepper` for
+configuration options and custom training loops.
+
+.. autosummary::
+   :toctree: generated/
+   :template: rl_template_noinherit.rst
+
+   ~torchrl.trainers.DefaultOptimizationStepper
+   ~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig
+
 DreamerV3 optimization
 ----------------------
 

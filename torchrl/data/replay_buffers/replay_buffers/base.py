@@ -849,7 +849,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         self, writer: Writer | Callable[[], Writer] | None
     ) -> Writer:
         if writer is None:
-            return RoundRobinWriter()
+            return RoundRobinWriter(compilable=bool(self._init_compilable))
         elif isinstance(writer, Writer):
             return writer
         elif callable(writer):
@@ -2975,6 +2975,9 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 torch.cuda.synchronize(device)
             elif device.type == "mps":
                 torch.mps.synchronize()
+            elif device.type == "tpu":
+                # torch.tpu.synchronize raises if called from outside of torch.
+                torch.accelerator.synchronize(device)
 
     def _export_dataset(
         self, trajectory_key: NestedKey | None, step_key: NestedKey | None

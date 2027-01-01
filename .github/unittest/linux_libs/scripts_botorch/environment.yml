@@ -20,4 +20,6 @@ dependencies:
     - scipy
     - botorch
     - gpytorch
+    - pyvers>=0.2.3
+    - hoptorch>=0.1.4
     - psutil

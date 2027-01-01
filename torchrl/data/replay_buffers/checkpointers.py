@@ -600,18 +600,28 @@ class H5StorageCheckpointer(NestedStorageCheckpointer):
 
     def loads(self, storage, path):
         path = self._get_path(path)
-        data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
-        _len = data["_len"]
-        if not _len:
-            storage._len = 0
-            return
-        if storage.initialized:
-            dest = storage._storage
-        else:
-            # TODO: This could load the RAM a lot, maybe try to catch this within the hook and use memmap instead
-            dest = None
-        for hook in self._load_hooks:
-            data = hook(data, out=dest)
+        # TensorDict 0.17 warns that h5 numbers will load as Python numbers in 0.18
+        # (pytorch/tensordict#4259). We handle both, so silence it. Remove once we
+        # require tensordict >= 0.18.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="The h5 backend of PersistentTensorDict reads",
+                category=FutureWarning,
+            )
+            data = PersistentTensorDict.from_h5(path, auto_batch_size=True)
+            # A NumPy int would break saving a compilable storage to JSON later.
+            _len = int(data["_len"])
+            if not _len:
+                storage._len = 0
+                return
+            if storage.initialized:
+                dest = storage._storage
+            else:
+                # TODO: This could load the RAM a lot, maybe try to catch this within the hook and use memmap instead
+                dest = None
+            for hook in self._load_hooks:
+                data = hook(data, out=dest)
         if not storage.initialized:
             # this should not be reached if is_pytree=True
             storage._init(data[0])

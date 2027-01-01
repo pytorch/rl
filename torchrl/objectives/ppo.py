@@ -30,6 +30,7 @@ from torch import distributions as d
 
 from torchrl._utils import _standardize
 from torchrl.modules.distributions.utils import (
+    _entropy_with_fallback,
     _mc_entropy,
     _warn_mc_entropy,
     _warn_mc_kl,
@@ -45,6 +46,7 @@ from torchrl.objectives.utils import (
     _cache_values,
     _clip_value_loss,
     _GAMMA_LMBDA_DEPREC_ERROR,
+    _match_value_dtype,
     _maybe_add_or_extend_key,
     _maybe_get_or_select,
     _sum_td_features,
@@ -117,6 +119,14 @@ def _broadcast_advantage_to_log_weight(
     )
 
 
+def _value_mse_target(target: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    # Both squared errors must fit before taking their maximum.
+    dtype = torch.promote_types(target.dtype, reference.dtype)
+    if dtype in (torch.float16, torch.bfloat16):
+        dtype = torch.float32
+    return target.to(dtype=dtype)
+
+
 class PPOLoss(LossModule):
     """A parent PPO loss class.
 
@@ -159,6 +169,9 @@ class PPOLoss(LossModule):
     Keyword Args:
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -221,11 +234,17 @@ class PPOLoss(LossModule):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (:obj:`float`, optional): If provided, it will be used to compute a clipped version of the value
-            prediction with respect to the input tensordict value estimate and use it to calculate the value loss.
-            The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
-            and preventing large updates. However, it will have no impact if the value estimate was done by the current
-            version of the value estimator. Defaults to ``None``.
+        clip_value (float, optional): Clip the prediction to within this distance
+            of the stored value and use the larger of the clipped and unclipped
+            losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            For scheduled clipping, full-graph compilation and CUDA graph
+            replay require stored values even during pauses. With stored
+            values, each compiled or captured critic head uses the common
+            dtype of both losses. Squared losses use at least float32.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -652,6 +671,8 @@ class PPOLoss(LossModule):
         )
 
         self.register_coeff_buffer("clip_value", clip_value, device=device)
+        # Replay can change the threshold, but cannot add or remove outputs.
+        self._graph_clip_fraction = bool(clip_value)
         if max_importance_ratio is not None and max_importance_ratio <= 0:
             raise ValueError(
                 f"max_importance_ratio must be > 0, got {max_importance_ratio}."
@@ -697,6 +718,15 @@ class PPOLoss(LossModule):
     def in_keys(self, values):
         self._in_keys = values
 
+    def _reports_clip_fraction(self) -> bool:
+        clip = self.clip_value
+        if isinstance(clip, torch.Tensor) and (
+            is_dynamo_compiling()
+            or (clip.is_cuda and torch.cuda.is_current_stream_capturing())
+        ):
+            return self._graph_clip_fraction
+        return bool(clip)
+
     @property
     def out_keys(self):
         if self._out_keys is None:
@@ -705,9 +735,9 @@ class PPOLoss(LossModule):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter
@@ -757,28 +787,7 @@ class PPOLoss(LossModule):
                         log_prob = log_prob.select(*self.tensor_keys.sample_log_prob)
                 entropy = _mc_entropy(log_prob, reparameterized=reparameterize)
         else:
-            analytic_entropy = has_analytic_entropy(dist)
-            if analytic_entropy:
-                entropy = dist.entropy()
-            compiling = is_dynamo_compiling()
-            needs_mc = not analytic_entropy or compiling
-            if analytic_entropy and not compiling and not entropy.isfinite().all():
-                needs_mc = True
-            if needs_mc:
-                if not compiling:
-                    _warn_mc_entropy(dist)
-                _, log_prob = sample_and_log_prob(
-                    dist,
-                    (self.samples_mc_entropy,),
-                    reparameterize=dist.has_rsample,
-                )
-                sampled_entropy = _mc_entropy(
-                    log_prob, reparameterized=dist.has_rsample
-                )
-                if analytic_entropy and compiling:
-                    entropy = torch.where(entropy.isfinite(), entropy, sampled_entropy)
-                else:
-                    entropy = sampled_entropy
+            entropy = _entropy_with_fallback(dist, self.samples_mc_entropy)
         if is_composite:
             if is_tensor_collection(entropy) and entropy.batch_size != adv_shape:
                 entropy.batch_size = adv_shape
@@ -961,9 +970,27 @@ class PPOLoss(LossModule):
             )
 
         old_state_value = None
-        if self.clip_value:
-            old_state_value = tensordict.get(self.tensor_keys.value)
+        clip_value = self.clip_value
+        use_clip = None
+        if clip_value is not None:
+            # Captured schedules can cross zero. Keep the output keys fixed
+            # and never read a CUDA threshold into Python during capture.
+            old_state_value = tensordict.get(self.tensor_keys.value, None)
+            if isinstance(clip_value, torch.Tensor):
+                if is_dynamo_compiling():
+                    if old_state_value is not None:
+                        use_clip = clip_value.reshape(()) != 0
+                elif clip_value.is_cuda and torch.cuda.is_current_stream_capturing():
+                    use_clip = clip_value.reshape(()) != 0
+            if use_clip is None and not clip_value:
+                clip_value = old_state_value = None
+        if clip_value is not None:
             if old_state_value is None:
+                if use_clip is not None:
+                    raise KeyError(
+                        f"Scheduled clipping requires {self.tensor_keys.value} "
+                        "even at zero. Set clip_value=None to disable clipping."
+                    )
                 raise KeyError(
                     f"clip_value is set to {self.clip_value}, but "
                     f"the key {self.tensor_keys.value} was not found in the input tensordict. "
@@ -994,33 +1021,62 @@ class PPOLoss(LossModule):
             target_return, state_value, old_state_value
         )
 
+        loss_target = target_return
+        if self.loss_critic_type == "l2":
+            reference = old_state_value if old_state_value is not None else state_value
+            if is_tensor_collection(target_return):
+                loss_target = target_return.apply(_value_mse_target, reference)
+            else:
+                loss_target = _value_mse_target(target_return, reference)
+            if old_state_value is not None:
+                old_state_value = _match_value_dtype(old_state_value, loss_target)
         loss_value = distance_loss(
-            target_return,
+            loss_target,
             state_value,
             loss_function=self.loss_critic_type,
         )
 
         clip_fraction = None
-        if self.clip_value:
+        if clip_value is not None:
+            unclipped = loss_value
+            if use_clip is not None:
+                old_state_value = torch.where(
+                    use_clip, old_state_value, state_value.detach()
+                )
             loss_value, clip_fraction = _clip_value_loss(
                 old_state_value,
                 state_value,
-                self.clip_value,
-                target_return,
+                clip_value,
+                loss_target,
                 loss_value,
                 self.loss_critic_type,
             )
+            if use_clip is not None:
+                loss_value = torch.where(use_clip, loss_value, unclipped)
+                if self._graph_clip_fraction:
+                    clip_fraction = torch.where(use_clip, clip_fraction, 0.0)
+                else:
+                    clip_fraction = None
+        elif is_dynamo_compiling() and self._reports_clip_fraction():
+            if is_tensor_collection(state_value):
+                clip_fraction = state_value.apply(
+                    lambda x: x.new_zeros(()), batch_size=[]
+                )
+            else:
+                clip_fraction = state_value.new_zeros(())
 
         explained_variance = None
         if self.log_explained_variance:
             with torch.no_grad():  # <‑‑ break grad‐flow
                 tgt = target_return.detach()
                 pred = state_value.detach()
-                eps = torch.finfo(tgt.dtype).eps
-
                 resid = torch.var(tgt - pred, correction=0, dim=0)
                 total = torch.var(tgt, correction=0, dim=0)
-                explained_variance = 1.0 - resid / (total + eps)
+                if is_tensor_collection(total):
+                    total = total.apply(lambda x: x + torch.finfo(x.dtype).eps)
+                else:
+                    total = total + torch.finfo(total.dtype).eps
+                explained_variance = 1.0 - resid / total
 
         self._clear_weakrefs(
             tensordict,
@@ -1284,6 +1340,9 @@ class ClipPPOLoss(PPOLoss):
               float threshold instead).
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -1343,14 +1402,17 @@ class ClipPPOLoss(PPOLoss):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (bool or float, optional): If a ``float`` is provided, it will be used to compute a clipped
-            version of the value prediction with respect to the input tensordict value estimate and use it to
-            calculate the value loss. The purpose of clipping is to limit the impact of extreme value predictions,
-            helping stabilize training and preventing large updates. However, it will have no impact if the value
-            estimate was done by the current version of the value estimator. If instead ``True`` is provided, the
-            ``clip_epsilon`` parameter will be used as the clipping threshold (this is only compatible with a
-            scalar ``clip_epsilon``; with an asymmetric ``(low, high)`` tuple, pass an explicit float threshold
-            instead). If not provided or ``False``, no clipping will be performed. Defaults to ``False``.
+        clip_value (bool or float, optional): Clip the prediction to within this
+            distance of the stored value and use the larger of the clipped and
+            unclipped losses. Use ``True`` to reuse a scalar ``clip_epsilon``.
+            If ``clip_epsilon`` is a tuple, specify the threshold as a float.
+            Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            See :class:`~torchrl.objectives.PPOLoss` for the input and
+            precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy*: the clipping acts on
             ``pi_theta / pi_prox`` while the surrogate is re-weighted by ``pi_prox / pi_behav``, where
@@ -1577,10 +1639,10 @@ class ClipPPOLoss(PPOLoss):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
             keys.extend(["ESS", "kl_approx", "max_ratio", "mean_ratio"])
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter
@@ -1710,6 +1772,9 @@ class KLPENPPOLoss(PPOLoss):
             default: ``2.0``.
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
             loss to favour exploratory policies. Defaults to ``True``.
+            Closed-form Gaussian entropy consumes no random samples. Compared
+            with earlier compiled runs that sampled an unused fallback, subsequent
+            actions and minibatch permutations can differ for the same seed.
         samples_mc_entropy (int, optional): if the distribution retrieved from the policy
             operator does not have a closed form
             formula for the entropy, a Monte-Carlo estimate will be used.
@@ -1768,11 +1833,15 @@ class KLPENPPOLoss(PPOLoss):
             ``"none"`` | ``"mean"`` | ``"sum"``. ``"none"``: no reduction will be applied,
             ``"mean"``: the sum of the output will be divided by the number of
             elements in the output, ``"sum"``: the output will be summed. Default: ``"mean"``.
-        clip_value (:obj:`float`, optional): If provided, it will be used to compute a clipped version of the value
-            prediction with respect to the input tensordict value estimate and use it to calculate the value loss.
-            The purpose of clipping is to limit the impact of extreme value predictions, helping stabilize training
-            and preventing large updates. However, it will have no impact if the value estimate was done by the current
-            version of the value estimator. Defaults to ``None``.
+        clip_value (float, optional): Clip the prediction to within this distance
+            of the stored value and use the larger of the clipped and unclipped
+            losses. Defaults to ``None`` (disabled). Use ``0.0`` to pause clipping.
+            In eager mode, ``value_clip_fraction`` appears only while clipping
+            is active. Compiled and captured graphs need fixed output keys,
+            so they include the metric only if clipping was enabled at
+            construction. It reports zero while clipping is paused.
+            See :class:`~torchrl.objectives.PPOLoss` for the input and
+            precision requirements of scheduled clipping.
         delay_actor (bool, optional): if ``True``, a detached copy of the actor parameters is kept under
             ``target_actor_network_params`` and used as the *proximal policy* of the objective, decoupled from
             the *behavior policy* that collected the data (whose log-probabilities are read from the
@@ -1956,9 +2025,9 @@ class KLPENPPOLoss(PPOLoss):
                 keys.extend(["entropy", "loss_entropy"])
             if self.loss_critic:
                 keys.append("loss_critic")
-            if self.clip_value:
+            if self._has_critic and self._reports_clip_fraction():
                 keys.append("value_clip_fraction")
-            self._out_keys = keys
+            return keys
         return self._out_keys
 
     @out_keys.setter

@@ -638,6 +638,7 @@ class OnPolicyTrainerConfig(TrainerConfig):
         optim_steps_per_batch: Number of optimization steps per batch.
         loss_module: The loss module for computing policy and value losses.
         optimizer: The optimizer for training.
+        optimization_stepper: Optional per-minibatch optimization stepper.
         logger: Logger for tracking training metrics.
         save_trainer_file: File path for saving trainer state.
         replay_buffer: Replay buffer for storing data.
@@ -738,6 +739,7 @@ class OnPolicyTrainerConfig(TrainerConfig):
     checkpoint: Any = None
     checkpoint_rotation: Any = None
     checkpoint_metadata: Any = None
+    optimization_stepper: Any = None
 
     def __post_init__(self) -> None:
         """Post-initialization hook for on-policy trainer configurations."""
@@ -910,6 +912,7 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
         optim_steps_per_batch=optim_steps_per_batch,
         loss_module=loss_module,
         optimizer=optimizer,
+        optimization_stepper=kwargs.pop("optimization_stepper", None),
         lr_scheduler=lr_scheduler,
         target_net_updater=target_net_updater,
         logger=logger,

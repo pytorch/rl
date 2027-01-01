@@ -59,6 +59,7 @@ from torchrl.objectives.value.functional import (
     vec_td1_return_estimate,
     vec_td_lambda_return_estimate,
 )
+from torchrl.trainers import DefaultOptimizationStepper
 from torchrl.trainers.algorithms import PPOTrainer
 
 TORCH_VERSION = torch.__version__
@@ -1081,11 +1082,21 @@ def test_a2c_speed(
 
 
 @pytest.mark.parametrize("backward", [None, "backward"])
-@pytest.mark.parametrize("compile", [False, True, "reduce-overhead"])
+@pytest.mark.parametrize(
+    "compile,distribution_class",
+    [
+        (False, TanhNormal),
+        (True, TanhNormal),
+        ("reduce-overhead", TanhNormal),
+        (False, IndependentNormal),
+        (True, IndependentNormal),
+    ],
+)
 def test_ppo_speed(
     benchmark,
     backward,
     compile,
+    distribution_class,
     n_obs=8,
     n_act=4,
     n_hidden=64,
@@ -1148,8 +1159,10 @@ def test_ppo_speed(
         ProbMod(
             in_keys=["loc", "scale"],
             out_keys=["action"],
-            distribution_class=TanhNormal,
-            distribution_kwargs={"safe_tanh": False},
+            distribution_class=distribution_class,
+            distribution_kwargs={"safe_tanh": False}
+            if distribution_class is TanhNormal
+            else {},
         ),
     )
     critic = Seq(common, Mod(value_net, in_keys=["hidden"], out_keys=["state_value"]))
@@ -1176,6 +1189,8 @@ def test_ppo_speed(
             sum(
                 [val for key, val in losses.items() if key.startswith("loss")]
             ).backward()
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
 
         benchmark.pedantic(
             loss_and_bw,
@@ -1186,7 +1201,79 @@ def test_ppo_speed(
             rounds=50,
         )
     else:
-        benchmark(loss, td)
+
+        def forward():
+            result = loss(td)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            return result
+
+        benchmark(forward)
+
+
+@pytest.mark.parametrize("compile", [False, True])
+@pytest.mark.parametrize("cudagraph", [False, True])
+def test_ppo_optimization_step(benchmark, cudagraph, compile):
+    """Measure a warmed PPO minibatch update, including Adam and gradient clipping."""
+    if cudagraph and not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(0)
+    actor = ProbSeq(
+        Mod(
+            torch.nn.Sequential(
+                MLP(
+                    in_features=32, out_features=14, num_cells=[128, 128], device=device
+                ),
+                NormalParamExtractor(),
+            ),
+            in_keys=["obs"],
+            out_keys=["loc", "scale"],
+        ),
+        ProbMod(
+            in_keys=["loc", "scale"],
+            out_keys=["action"],
+            distribution_class=IndependentNormal,
+            return_log_prob=True,
+        ),
+    )
+    critic = Mod(
+        MLP(in_features=32, out_features=1, num_cells=[128, 128], device=device),
+        in_keys=["obs"],
+        out_keys=["state_value"],
+    )
+    loss = ClipPPOLoss(
+        actor,
+        critic,
+        functional=False,
+        entropy_bonus=False,
+        log_explained_variance=False,
+        device=device,
+    )
+    data = TensorDict(
+        {
+            "obs": torch.randn(2048, 32, device=device),
+            "advantage": torch.randn(2048, 1, device=device),
+            "value_target": torch.randn(2048, 1, device=device),
+        },
+        [2048],
+        device=device,
+    )
+    with torch.no_grad():
+        actor(data)
+        critic(data)
+    data = data.exclude("loc", "scale")
+    stepper = DefaultOptimizationStepper(compile=compile, cudagraph=cudagraph)
+    optimizer = torch.optim.Adam(loss.parameters(), lr=3e-4)
+    compute = stepper.make_forward_backward(loss, optimizer, clip_norm=1.0)
+
+    def update():
+        compute(data)
+        optimizer.step()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+
+    benchmark.pedantic(update, warmup_rounds=5, rounds=50)
 
 
 @pytest.mark.parametrize("telemetry", ["minimal", "standard"])

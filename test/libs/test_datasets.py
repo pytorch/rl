@@ -672,7 +672,7 @@ class TestHuggingFaceDatasetAdapter:
                 lambda batch: {"value": [v + 0.5 for v in batch["value"]]}
             )
         elif format_type == "columns":
-            external.set_format("torch", columns=["value"])
+            external.set_format("numpy", columns=["value"])
         else:
             external.set_format(format_type)
         original_format = external.format
@@ -2353,6 +2353,7 @@ def _openx_episode(values):
         (True, "short_read"),
         ("force", "exception"),
         ("force", "pickle"),
+        ("force", "locked_pickle"),
         ("force", "reopen"),
     ],
 )
@@ -2372,7 +2373,7 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
                 return
             yield episodes[1]
 
-    if failure == "pickle":
+    if failure in ("pickle", "locked_pickle"):
         for data in episodes:
             for step in data["data.pickle"]["steps"]:
                 step["language_instruction"] = b"reach"
@@ -2418,9 +2419,22 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
             )
             with pytest.raises(OSError, match="cannot reopen replacement"):
                 open_dataset(download)
-    elif failure == "pickle":
-        with pytest.raises(RuntimeError, match="Refusing to load pickled"):
-            open_dataset(download, allow_pickle=False)
+    elif failure in ("pickle", "locked_pickle"):
+        staging = tmp_path / ".test.incomplete"
+        rmtree = shutil.rmtree
+
+        def locked_mapping(path, *args, **kwargs):
+            if Path(path) == staging / "prepared":
+                raise PermissionError(errno.EACCES, "mapped file is still open")
+            return rmtree(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if failure == "locked_pickle":
+                patch.setattr(shutil, "rmtree", locked_mapping)
+            with pytest.raises(RuntimeError, match="Refusing to load pickled"):
+                open_dataset(download, allow_pickle=False)
+        if failure == "locked_pickle":
+            assert (staging / "prepared").exists()
     else:
         with pytest.raises(RuntimeError, match="Expected 4 frames.*wrote 2"):
             open_dataset(download)
@@ -2428,6 +2442,7 @@ def test_openx_retry_incomplete_download(tmp_path, monkeypatch, download, failur
     if download == "force":
         old = open_dataset(False)[:]["observation", "state"].flatten().tolist()
         assert old == [3, 4]
+        assert not (tmp_path / ".test.incomplete").exists()
     expected = torch.tensor([7, 8, 21, 22])
     for mode in (download, False):
         data = open_dataset(mode, allow_pickle=True)[:]
