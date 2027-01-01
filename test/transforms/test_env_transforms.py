@@ -2049,6 +2049,29 @@ class TestBurnInTransform(TransformBase):
                 assert data[:, 0].get(key).abs().sum() > 0.0
                 assert data[:, 1:].get(key).sum() == 0.0
 
+    @pytest.mark.parametrize("module", ["gru", "lstm"])
+    def test_transform_missing_recurrent_state(self, module):
+        """The burnt-in state is written when the data holds no recurrent state."""
+        torch.manual_seed(0)
+        burn_in = 2
+        sequence_length = 5
+        data = self._make_batch(2, sequence_length)
+        observation = data["observation"][:, :burn_in]
+        if module == "gru":
+            module = self._make_gru_module()
+            _, hidden = module.gru(observation)
+            expected = {"rhs": hidden}
+        else:
+            module = self._make_lstm_module()
+            _, (hidden_h, hidden_c) = module.lstm(observation)
+            expected = {"rhs_h": hidden_h, "rhs_c": hidden_c}
+
+        data = BurnInTransform(module, burn_in=burn_in)(data)
+        assert data.shape[-1] == sequence_length - burn_in
+        for key, hidden in expected.items():
+            torch.testing.assert_close(data[key][:, 0], hidden.transpose(0, 1))
+            assert (data[key][:, 1:] == 0).all()
+
     def test_transform_env(self):
         module = self._make_gru_module()
         burn_in_transform = BurnInTransform(module, burn_in=2)
