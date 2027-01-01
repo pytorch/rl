@@ -240,6 +240,80 @@ class TestPettingZoo:
                 td[-1]["next", "player", "reward"] == torch.tensor([[-1], [1]])
             ).all()
 
+    def test_dead_agents_aec(self):
+        """The episode must go on when an agent dies before the others."""
+        import numpy as np
+        from gymnasium import spaces
+        from pettingzoo.utils.env import AECEnv
+
+        class _EliminationEnv(AECEnv):
+            """a_0 dies in its first turn, a_1 and a_2 after two turns."""
+
+            metadata = {"name": "elimination_v0"}
+            possible_agents = ["a_0", "a_1", "a_2"]
+
+            def observation_space(self, agent):
+                return spaces.Box(0, 10, (1,), np.float32)
+
+            def action_space(self, agent):
+                return spaces.Discrete(2)
+
+            def observe(self, agent):
+                return np.array([self.turns[agent]], dtype=np.float32)
+
+            def reset(self, seed=None, options=None):
+                self.agents = list(self.possible_agents)
+                self.turns = dict.fromkeys(self.agents, 0)
+                self.rewards = dict.fromkeys(self.agents, 0.0)
+                self._cumulative_rewards = dict.fromkeys(self.agents, 0.0)
+                self.terminations = dict.fromkeys(self.agents, False)
+                self.truncations = dict.fromkeys(self.agents, False)
+                self.infos = {agent: {} for agent in self.agents}
+                self.agent_selection = "a_0"
+
+            def step(self, action):
+                agent = self.agent_selection
+                if self.terminations[agent] or self.truncations[agent]:
+                    self._was_dead_step(action)
+                    return
+                self.turns[agent] += 1
+                self._clear_rewards()
+                self.rewards[agent] = 1.0
+                self.terminations[agent] = agent == "a_0" or self.turns[agent] == 2
+                index = self.agents.index(agent)
+                self.agent_selection = self.agents[(index + 1) % len(self.agents)]
+                self._deads_step_first()
+
+        env = PettingZooWrapper(
+            _EliminationEnv(),
+            use_mask=True,
+            group_map=MarlGroupMapType.ALL_IN_ONE_GROUP,
+        )
+        try:
+            td = env.rollout(max_steps=20)
+        finally:
+            env.close()
+
+        # Nobody acts in the steps that remove a dead agent from the env
+        acting = torch.tensor(
+            [
+                [1, 0, 0],
+                [0, 0, 0],
+                [0, 1, 0],
+                [0, 0, 1],
+                [0, 1, 0],
+                [0, 0, 0],
+                [0, 0, 1],
+            ]
+        )
+        assert (td["agents", "mask"] == acting.bool()).all()
+        # The acting agent gets a reward of 1
+        assert (td["next", "agents", "reward"].squeeze(-1) == acting).all()
+        # a_0, a_1 and a_2 die in steps 0, 4 and 6, and stay done
+        done = torch.arange(7).unsqueeze(-1) >= torch.tensor([0, 4, 6])
+        assert (td["next", "agents", "done"].squeeze(-1) == done).all()
+        assert (td["next", "done"].squeeze(-1) == done.all(-1)).all()
+
     @pytest.mark.parametrize("task", ["simple_v3"])
     def test_return_state(self, task):
         """Test return_state=True returns state properly from raw env.state().

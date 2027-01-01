@@ -765,25 +765,28 @@ class PettingZooWrapper(_EnvWrapper):
         self,
         tensordict: TensorDictBase,
     ) -> tuple[dict, dict, dict, dict, dict]:
-        for group, agents in self.group_map.items():
-            if self.agent_selection in agents:
-                agent_index = agents.index(self._env.agent_selection)
-                group_action = tensordict.get((group, "action"))
-                group_action_np = self.input_spec[
-                    "full_action_spec", group, "action"
-                ].to_numpy(group_action)
-                # group_action_np can be a dict or an array. We need to recursively index it
-                action = _extract_nested_with_index(group_action_np, agent_index)
-                break
+        agent = self.agent_selection
+        if agent not in self._get_acting_agents():
+            # PettingZoo only accepts None from a dead agent, and then removes it
+            action = None
+        else:
+            for group, agents in self.group_map.items():
+                if agent in agents:
+                    agent_index = agents.index(agent)
+                    group_action = tensordict.get((group, "action"))
+                    group_action_np = self.input_spec[
+                        "full_action_spec", group, "action"
+                    ].to_numpy(group_action)
+                    # group_action_np can be a dict or an array. We need to recursively index it
+                    action = _extract_nested_with_index(group_action_np, agent_index)
+                    break
 
         self._env.step(action)
         terminations_dict = self._env.terminations
         truncations_dict = self._env.truncations
         info_dict = self._env.infos
         rewards_dict = self._env.rewards
-        observation_dict = {
-            agent: self._env.observe(agent) for agent in self.possible_agents
-        }
+        observation_dict = {agent: self._env.observe(agent) for agent in self.agents}
         return (
             observation_dict,
             rewards_dict,
@@ -792,12 +795,21 @@ class PettingZooWrapper(_EnvWrapper):
             info_dict,
         )
 
+    def _get_acting_agents(self) -> list[str]:
+        # In parallel env self.agents contains the agents alive
+        if self.parallel:
+            return self.agents
+        # In AEC only the selected agent acts, unless it is dead
+        agent = self.agent_selection
+        if self._env.terminations[agent] or self._env.truncations[agent]:
+            return []
+        return [agent]
+
     def _update_action_mask(self, td, observation_dict, info_dict):
         # Since we remove the action_mask keys we need to copy the data
         observation_dict = copy.deepcopy(observation_dict)
         info_dict = copy.deepcopy(info_dict)
-        # In AEC only one agent acts, in parallel env self.agents contains the agents alive
-        agents_acting = self.agents if self.parallel else [self.agent_selection]
+        agents_acting = self._get_acting_agents()
 
         for group, agents in self.group_map.items():
             if self.has_action_mask[group]:
@@ -834,8 +846,7 @@ class PettingZooWrapper(_EnvWrapper):
 
     def _update_agent_mask(self, td):
         if self.use_mask:
-            # In AEC only one agent acts, in parallel env self.agents contains the agents alive
-            agents_acting = self.agents if self.parallel else [self.agent_selection]
+            agents_acting = self._get_acting_agents()
             for group, agents in self.group_map.items():
                 group_mask = td.get((group, "mask"))
                 group_mask += True
