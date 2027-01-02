@@ -2304,6 +2304,43 @@ class TestCardinality:
         assert spec.cardinality() == len(spec.enumerate())
 
 
+class TestReshape:
+    @pytest.mark.parametrize(
+        "make_spec,event_shape",
+        [
+            (lambda batch: Bounded(-1, 1, (*batch, 5)), (5,)),
+            (lambda batch: Unbounded((*batch, 5)), (5,)),
+            (lambda batch: Categorical(5, batch), ()),
+            (lambda batch: OneHot(5, (*batch, 5)), (5,)),
+            (lambda batch: MultiOneHot((2, 3), (*batch, 5)), (5,)),
+            (lambda batch: Binary(5, (*batch, 5)), (5,)),
+            (
+                lambda batch: Composite(
+                    a=Bounded(-1, 1, (*batch, 5)),
+                    b=Composite(c=Categorical(5, (*batch, 1)), shape=batch),
+                    shape=batch,
+                ),
+                (),
+            ),
+        ],
+        ids=[
+            "bounded",
+            "unbounded",
+            "categorical",
+            "one_hot",
+            "multi_one_hot",
+            "binary",
+            "composite",
+        ],
+    )
+    def test_infer_dim(self, make_spec, event_shape):
+        spec = make_spec((3, 2))
+        expected = make_spec((6,))
+        assert spec.reshape(-1, *event_shape) == expected
+        assert spec.reshape((-1, *event_shape)) == expected
+        assert spec.view(-1, *event_shape) == expected
+
+
 class TestUnbind:
     @pytest.mark.parametrize("shape1", [(5, 4)])
     def test_binary(self, shape1):
