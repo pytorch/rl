@@ -786,6 +786,30 @@ class TestDDPG(LossModuleTestBase):
         # Weighted and unweighted should differ (in general)
         assert torch.isfinite(loss_out_no_weights["loss_value"])
 
+    def test_ddpg_in_keys_excludes_priority_weight_by_default(self):
+        """``priority_weight`` is auto-detected at runtime (see
+        ``_maybe_get_priority_weight``), so it must not be listed as a
+        required ``in_keys`` entry -- matching every other loss module
+        (TD3, SAC, CrossQ, REDQ, CQL, IQL), none of which add it either.
+        """
+        n_obs = 4
+        n_act = 2
+        actor_net = MLP(in_features=n_obs, out_features=n_act, num_cells=[32])
+        actor = ValueOperator(
+            module=actor_net, in_keys=["observation"], out_keys=["action"]
+        )
+        qvalue_net = MLP(in_features=n_obs + n_act, out_features=1, num_cells=[32])
+        qvalue = ValueOperator(module=qvalue_net, in_keys=["observation", "action"])
+
+        loss_fn = DDPGLoss(actor_network=actor, value_network=qvalue)
+        assert loss_fn.use_prioritized_weights == "auto"
+        assert loss_fn.tensor_keys.priority_weight not in loss_fn.in_keys
+
+        loss_fn_explicit = DDPGLoss(
+            actor_network=actor, value_network=qvalue, use_prioritized_weights=True
+        )
+        assert loss_fn_explicit.tensor_keys.priority_weight not in loss_fn_explicit.in_keys
+
 
 @pytest.mark.skipif(
     not _has_functorch, reason=f"functorch not installed: {FUNCTORCH_ERR}"
