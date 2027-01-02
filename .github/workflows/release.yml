@@ -41,10 +41,12 @@ on:
         type: string
         default: 'main'
       pytorch_release_py310:
-        description: 'PyTorch release branch for the Python 3.10 wheels (torch 2.15 dropped Python 3.10)'
+        description: 'pytorch/test-infra ref for Python 3.10 wheels (PyTorch 2.14.1)'
         required: false
         type: string
-        default: 'release/2.14'
+        # release/2.14 lacks OSDC support. This SHA pins only the CI scripts.
+        # TorchRL still builds against the published PyTorch 2.14.1 wheels.
+        default: '9d80cbd28e66e45e1a00cadb4196cf0c1c5c12aa'
       skip_sanity_checks:
         description: 'Skip sanity checks'
         required: false
@@ -285,7 +287,7 @@ jobs:
     if: always() && (needs.sanity-checks.result == 'success' || needs.sanity-checks.result == 'skipped')
     uses: ./.github/workflows/build-wheels-linux.yml
     with:
-      test-infra-ref: ${{ inputs.pytorch_release_py310 || 'release/2.14' }}
+      test-infra-ref: ${{ inputs.pytorch_release_py310 }}
       python-versions: '["3.10"]'
       tensordict-source: ${{ inputs.tensordict_source || 'auto' }}
       channel: release
@@ -315,7 +317,7 @@ jobs:
     if: always() && (needs.sanity-checks.result == 'success' || needs.sanity-checks.result == 'skipped')
     uses: ./.github/workflows/build-wheels-windows.yml
     with:
-      test-infra-ref: ${{ inputs.pytorch_release_py310 || 'release/2.14' }}
+      test-infra-ref: ${{ inputs.pytorch_release_py310 }}
       python-versions: '["3.10"]'
       tensordict-source: ${{ inputs.tensordict_source || 'auto' }}
       channel: release
@@ -343,7 +345,7 @@ jobs:
     if: always() && (needs.sanity-checks.result == 'success' || needs.sanity-checks.result == 'skipped')
     uses: ./.github/workflows/build-wheels-m1.yml
     with:
-      test-infra-ref: ${{ inputs.pytorch_release_py310 || 'release/2.14' }}
+      test-infra-ref: ${{ inputs.pytorch_release_py310 }}
       python-versions: '["3.10"]'
       tensordict-source: ${{ inputs.tensordict_source || 'auto' }}
       channel: release
@@ -370,7 +372,7 @@ jobs:
     if: always() && (needs.sanity-checks.result == 'success' || needs.sanity-checks.result == 'skipped')
     uses: ./.github/workflows/build-wheels-aarch64-linux.yml
     with:
-      test-infra-ref: ${{ inputs.pytorch_release_py310 || 'release/2.14' }}
+      test-infra-ref: ${{ inputs.pytorch_release_py310 }}
       python-versions: '["3.10"]'
       tensordict-source: ${{ inputs.tensordict_source || 'auto' }}
       channel: release
