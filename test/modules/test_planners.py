@@ -34,7 +34,7 @@ TWO_SEQ_HORIZON = 3
 
 
 class _TwoSequenceEnv(EnvBase):
-    """Reward equals the action when non-negative; a negative action dies.
+    """Reward equals the first action component when non-negative. A negative one dies.
 
     Dying pays ``DIE_REWARD``. ``terminated`` follows ``done`` only when
     ``terminate_on_done``. ``done_layout`` is ``"root"``, ``"nested"``
@@ -124,6 +124,7 @@ class _TwoSequenceEnv(EnvBase):
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
         action = tensordict.get("action")
         device = action.device
+        action = action.reshape(*tensordict.batch_size, -1)
         die = action[..., :1] < 0
         reward = torch.where(
             die,
@@ -296,6 +297,30 @@ class TestPlanner:
         for key in td.keys():
             if key != "action":
                 assert torch.allclose(td[key], td_copy[key])
+
+
+@pytest.mark.parametrize("device", get_default_devices())
+@pytest.mark.parametrize("planner_name", ["cem", "mppi"])
+@pytest.mark.parametrize("action_shape", [(), (2, 3)])
+def test_planner_action_shape(device, planner_name, action_shape):
+    env = _TwoSequenceEnv(device=device)
+    env.action_spec = Unbounded(action_shape, device=device)
+    planner = _make_planner(planner_name, env)
+    td = env.reset(TensorDict(batch_size=[2], device=device))
+
+    # Returns are 9, 11, 15 and 1 (the last trajectory terminates immediately).
+    scores = torch.tensor(
+        [[9.0, 0, 0], [1.0, 5, 5], [3.0, 6, 6], [-1.0, 100, 100]], device=device
+    )
+    scale = torch.arange(1, math.prod(action_shape) + 1, device=device)
+    candidates = (scores.unsqueeze(-1) * scale).reshape(4, 3, *action_shape)
+    with _fixed_planner_candidates(planner_name, *candidates):
+        action = planner(td)["action"]
+
+    # CEM averages the two winners. MPPI weights them with temperature 0.1.
+    weight = 0.5 if planner_name == "cem" else 1 / (1 + math.exp(-0.4))
+    expected = (1 + 2 * weight) * scale.reshape(action_shape)
+    torch.testing.assert_close(action, expected.expand(2, *action_shape))
 
 
 @pytest.mark.parametrize("device", get_default_devices())
