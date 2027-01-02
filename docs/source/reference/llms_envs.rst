@@ -26,5 +26,8 @@ The environment layer orchestrates data loading, tool execution, reward computat
     MATHRewardParser
     LLMEnv
     LLMHashingEnv
+    make_browsergym
+    BrowserGymWrapper
+    BrowserGymChatTransform
     make_mlgym
     MLGymWrapper

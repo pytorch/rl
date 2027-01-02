@@ -273,6 +273,9 @@ These environments wrap a :class:`~torchrl.envs.llm.ChatEnv` and add a :class:`~
     IFEvalScoreData
     LLMEnv
     LLMHashingEnv
+    make_browsergym
+    BrowserGymWrapper
+    BrowserGymChatTransform
     make_mlgym
     MLGymWrapper
     GSM8KRewardParser
