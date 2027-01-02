@@ -1728,6 +1728,21 @@ class TestSubSampler:
         sample["metadata"].append("sample")
         assert td["metadata"] == ["original"]
 
+    def test_subsampler_skips_empty_trajectories(self):
+        obs = torch.arange(8).view(2, 4)
+        mask = torch.arange(4) < torch.tensor([[0], [3]])
+        td = TensorDict({"obs": obs, ("collector", "mask"): mask}, [2, 4])
+        torch.manual_seed(0)
+        sample = BatchSubSampler(batch_size=100, sub_traj_len=2)(td)
+        assert sample.shape == (50, 2)
+        assert set(map(tuple, sample["obs"].tolist())) == {(4, 5), (5, 6)}
+
+    def test_subsampler_all_trajectories_empty(self):
+        mask = torch.zeros(2, 4, dtype=torch.bool)
+        td = TensorDict({("collector", "mask"): mask}, [2, 4])
+        with pytest.raises(RuntimeError, match="no valid step"):
+            BatchSubSampler(batch_size=4, sub_traj_len=2)(td)
+
     def test_subsampler_state_dict(self):
         trainer = mocking_trainer()
 
