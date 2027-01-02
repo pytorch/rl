@@ -761,6 +761,36 @@ class TestDQN(LossModuleTestBase):
                     continue
                 assert loss[key].shape == torch.Size([])
 
+    def test_distributional_dqn_projection_bounds(self):
+        # In float32, 53 / (53 / 50) rounds just above the last atom.
+        torch.manual_seed(self.seed)
+        actor = self._create_mock_distributional_actor(
+            action_spec_type="categorical", atoms=51, vmin=0, vmax=53
+        )
+        td = self._create_mock_data_dqn(
+            action_spec_type="categorical", batch=3, atoms=51
+        )
+        td["next", "reward"] = torch.tensor([[53.0], [13.25], [54.0]])
+        td["next", "done"].fill_(True)
+        td["next", "terminated"].fill_(True)
+        actions = td["action"]
+        with torch.no_grad():
+            log_probs = actor(td.clone())["action_value"]
+            # Terminal rewards put all mass at the upper bound or, at 13.25,
+            # split it equally between atoms 12 and 13.
+            expected = -torch.stack(
+                [
+                    log_probs[0, -1, actions[0]],
+                    log_probs[1, 12:14, actions[1]].mean(),
+                    log_probs[2, -1, actions[2]],
+                ]
+            )
+        loss_fn = DistributionalDQNLoss(
+            actor, gamma=0.99, delay_value=False, reduction="none"
+        )
+
+        torch.testing.assert_close(loss_fn(td)["loss"], expected)
+
     def test_distributional_dqn_multistep_discount(self):
         # MultiStep writes steps_to_next_obs with shape [B] while the reward has
         # shape [B, 1]: the loss must match the one obtained with aligned shapes.
