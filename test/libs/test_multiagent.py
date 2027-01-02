@@ -40,6 +40,20 @@ from torchrl.modules import MaskedCategorical
 
 _has_meltingpot = importlib.util.find_spec("meltingpot") is not None
 
+# Waterworld was removed and cooperative pong was renamed in newer PettingZoo.
+_waterworld_tasks = (
+    ["waterworld_v4"]
+    if _has_pettingzoo
+    and importlib.util.find_spec("pettingzoo.sisl.waterworld_v4") is not None
+    else []
+)
+_cooperative_pong_task = (
+    "cooperative_pong_v6"
+    if _has_pettingzoo
+    and importlib.util.find_spec("pettingzoo.butterfly.cooperative_pong_v6") is not None
+    else "cooperative_pong_v5"
+)
+
 
 @pytest.mark.skipif(not _has_pettingzoo, reason="PettingZoo not found")
 class TestPettingZoo:
@@ -338,12 +352,12 @@ class TestPettingZoo:
         "task",
         [
             "multiwalker_v9",
-            "waterworld_v4",
+            *_waterworld_tasks,
             "pursuit_v4",
             "simple_spread_v3",
             "simple_v3",
             "rps_v2",
-            "cooperative_pong_v5",
+            _cooperative_pong_task,
             "pistonball_v6",
         ],
     )
@@ -361,12 +375,12 @@ class TestPettingZoo:
         "task",
         [
             "multiwalker_v9",
-            "waterworld_v4",
+            *_waterworld_tasks,
             "pursuit_v4",
             "simple_spread_v3",
             "simple_v3",
             "rps_v2",
-            "cooperative_pong_v5",
+            _cooperative_pong_task,
             "pistonball_v6",
             "connect_four_v3",
             "tictactoe_v3",
