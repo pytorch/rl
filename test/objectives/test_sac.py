@@ -3684,6 +3684,30 @@ class TestREDQ(LossModuleTestBase):
         )
         loss_fn2.load_state_dict(sd)
 
+    @pytest.mark.parametrize("loss_cls", [REDQLoss, REDQLoss_deprecated])
+    @pytest.mark.parametrize("save_after_use", [False, True])
+    def test_redq_resume_from_state_dict(self, loss_cls, save_after_use):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_redq()
+
+        def make_loss():
+            return loss_cls(
+                self._create_mock_actor(),
+                self._create_mock_qvalue(),
+                delay_qvalue=False,
+                target_entropy=-1.5,
+            )
+
+        trained = make_loss()
+        if save_after_use:
+            trained(td.clone())
+        resumed = make_loss()
+        resumed.load_state_dict(trained.state_dict())
+        torch.manual_seed(self.seed)
+        expected = trained(td.clone())
+        torch.manual_seed(self.seed)
+        assert_allclose_td(resumed(td.clone()), expected)
+
     @pytest.mark.parametrize("action_dim", [1, 2, 4, 8])
     def test_redq_target_entropy_auto(self, action_dim):
         """Regression test for target_entropy='auto' should be -dim(A)."""
