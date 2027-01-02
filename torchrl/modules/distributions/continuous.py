@@ -858,11 +858,12 @@ class TanhDelta(FasterTransformedDistribution):
         return self.high
 
     def update(self, net_output: torch.Tensor) -> torch.Tensor | None:
+        # The transform applies the bounds: here they only set the shape and dtype.
         loc = net_output
-        if self.non_trivial:
-            device = loc.device
-            shift = _cast_device(self.high - self.low, device)
-            loc = loc + shift / 2 + _cast_device(self.low, device)
+        for bound in (self.low, self.high):
+            if isinstance(bound, torch.Tensor):
+                loc = loc.to(torch.result_type(loc, bound))
+                loc = loc.expand(torch.broadcast_shapes(loc.shape, bound.shape))
         if hasattr(self, "base_dist"):
             self.base_dist.update(loc)
         else:
