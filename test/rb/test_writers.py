@@ -146,16 +146,19 @@ class TestMaxValueWriter:
             torch.tensor(other._current_top_values),
         )
 
-    def test_max_value_writer_loads_then_writes(self, tmpdir):
+    @pytest.mark.parametrize("rank_key", ["key", None, ("next", ("agent", "reward"))])
+    def test_max_value_writer_loads_then_writes(self, tmpdir, rank_key):
+        data_key = ("next", "reward") if rank_key is None else rank_key
+
         def make_rb():
             return TensorDictReplayBuffer(
                 storage=LazyTensorStorage(4),
-                writer=TensorDictMaxValueWriter(rank_key="key"),
+                writer=TensorDictMaxValueWriter(rank_key=rank_key),
             )
 
         def data(keys, obs):
             return TensorDict(
-                {"key": torch.tensor(keys), "obs": torch.tensor(obs)},
+                {data_key: torch.tensor(keys), "obs": torch.tensor(obs)},
                 batch_size=[len(keys)],
             )
 
@@ -168,7 +171,9 @@ class TestMaxValueWriter:
         # first into its free slot, then by replacing the lowest ranked entry
         for buffer in (rb, restored):
             buffer.extend(data([2.0], [3]))
-            buffer.add(TensorDict({"key": torch.tensor(4.0), "obs": torch.tensor(10)}))
+            buffer.add(
+                TensorDict({data_key: torch.tensor(4.0), "obs": torch.tensor(10)})
+            )
             buffer.extend(data([0.5, 6.0], [11, 12]))
             assert sorted(buffer[:]["obs"].tolist()) == [1, 2, 10, 12]
 

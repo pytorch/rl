@@ -353,7 +353,11 @@ class TensorDictMaxValueWriter(Writer):
             write_count = metadata.get("write_count")
             if write_count is not None:
                 self._write_count = write_count
-            self._rank_key = metadata["rank_key"]
+            rank_key = metadata["rank_key"]
+            # JSON encodes nested key tuples as lists. Restore a valid key path.
+            self._rank_key = (
+                tuple(tree_leaves(rank_key)) if isinstance(rank_key, list) else rank_key
+            )
             shape = torch.Size(metadata["shape"])
             dtype = metadata["dtype"]
         top_values = MemoryMappedTensor.from_filename(
