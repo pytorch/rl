@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from functools import partial
+from types import ModuleType
 
 import pytest
 import torch
@@ -26,6 +28,7 @@ from torchrl.envs.libs.lbforaging import (
 )
 from torchrl.envs.libs.meltingpot import MeltingpotEnv, MeltingpotWrapper
 from torchrl.envs.libs.pettingzoo import (
+    _has_mpe2,
     _has_pettingzoo,
     PettingZooEnv,
     PettingZooWrapper,
@@ -36,6 +39,20 @@ from torchrl.envs.utils import check_env_specs, MarlGroupMapType
 from torchrl.modules import MaskedCategorical
 
 _has_meltingpot = importlib.util.find_spec("meltingpot") is not None
+
+# Waterworld was removed and cooperative pong was renamed in newer PettingZoo.
+_waterworld_tasks = (
+    ["waterworld_v4"]
+    if _has_pettingzoo
+    and importlib.util.find_spec("pettingzoo.sisl.waterworld_v4") is not None
+    else []
+)
+_cooperative_pong_task = (
+    "cooperative_pong_v6"
+    if _has_pettingzoo
+    and importlib.util.find_spec("pettingzoo.butterfly.cooperative_pong_v6") is not None
+    else "cooperative_pong_v5"
+)
 
 
 @pytest.mark.skipif(not _has_pettingzoo, reason="PettingZoo not found")
@@ -240,6 +257,39 @@ class TestPettingZoo:
                 td[-1]["next", "player", "reward"] == torch.tensor([[-1], [1]])
             ).all()
 
+    def test_env_family_import_error(self, monkeypatch):
+        """A family of envs that raises an ImportError must not hide the others.
+
+        PettingZoo >= 1.27 raises it for MPE instead of a ModuleNotFoundError.
+        """
+        for name in ("pettingzoo.utils.all_modules", "pettingzoo.mpe.all_modules"):
+            # Importing a name from an empty module raises an ImportError
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        with pytest.warns(UserWarning, match="failed to load"):
+            available_envs = PettingZooEnv.available_envs
+        task = next(name for name in available_envs if "multiwalker" in name)
+        env = PettingZooEnv(task=task, parallel=True, seed=0)
+        try:
+            assert env.rollout(2).shape == (2,)
+        finally:
+            env.close()
+
+    @pytest.mark.skipif(not _has_mpe2, reason="mpe2 not found")
+    @pytest.mark.parametrize("all_families_installed", [True, False])
+    def test_mpe2(self, monkeypatch, all_families_installed):
+        """The MPE tasks come from mpe2 when PettingZoo doesn't have them."""
+        pytest.importorskip("pettingzoo", minversion="1.26.0")
+        all_modules = ModuleType("pettingzoo.utils.all_modules")
+        if all_families_installed:
+            all_modules.all_environments = {}
+        for module in (all_modules, ModuleType("pettingzoo.mpe.all_modules")):
+            monkeypatch.setitem(sys.modules, module.__name__, module)
+        env = PettingZooEnv(task="simple_v3", parallel=True, seed=0)
+        try:
+            check_env_specs(env)
+        finally:
+            env.close()
+
     @pytest.mark.parametrize("task", ["simple_v3"])
     def test_return_state(self, task):
         """Test return_state=True returns state properly from raw env.state().
@@ -302,12 +352,12 @@ class TestPettingZoo:
         "task",
         [
             "multiwalker_v9",
-            "waterworld_v4",
+            *_waterworld_tasks,
             "pursuit_v4",
             "simple_spread_v3",
             "simple_v3",
             "rps_v2",
-            "cooperative_pong_v5",
+            _cooperative_pong_task,
             "pistonball_v6",
         ],
     )
@@ -325,12 +375,12 @@ class TestPettingZoo:
         "task",
         [
             "multiwalker_v9",
-            "waterworld_v4",
+            *_waterworld_tasks,
             "pursuit_v4",
             "simple_spread_v3",
             "simple_v3",
             "rps_v2",
-            "cooperative_pong_v5",
+            _cooperative_pong_task,
             "pistonball_v6",
             "connect_four_v3",
             "tictactoe_v3",

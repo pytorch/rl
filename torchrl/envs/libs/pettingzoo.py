@@ -13,59 +13,79 @@ import packaging
 import torch
 from tensordict import TensorDictBase
 
+from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Categorical, Composite, OneHot, Unbounded
 from torchrl.envs.common import _EnvWrapper
 from torchrl.envs.libs.gym import _gym_to_torchrl_spec_transform, set_gym_backend
 from torchrl.envs.utils import _classproperty, check_marl_grouping, MarlGroupMapType
 
 _has_pettingzoo = importlib.util.find_spec("pettingzoo") is not None
+_has_mpe2 = importlib.util.find_spec("mpe2") is not None
 
 
 def _get_envs():
     if not _has_pettingzoo:
         raise ImportError("PettingZoo is not installed in your virtual environment.")
+    return list(_load_all_envs().keys())
+
+
+@implement_for("pettingzoo", None, "1.26.0")
+def _load_mpe_envs() -> dict:
+    from pettingzoo.mpe.all_modules import mpe_environments
+
+    return mpe_environments
+
+
+@implement_for("pettingzoo", "1.26.0", None)
+def _load_mpe_envs() -> dict:  # noqa: F811
+    if not _has_mpe2:
+        return {}
+    from mpe2.all_modules import mpe_environments
+
+    return mpe_environments
+
+
+def _load_all_envs() -> dict:
     try:
         from pettingzoo.utils.all_modules import all_environments
-    except ModuleNotFoundError as err:
+    except ImportError as err:
         warnings.warn(
             f"PettingZoo failed to load all modules with error message {err}, trying to load individual modules."
         )
         all_environments = _load_available_envs()
 
-    return list(all_environments.keys())
+    try:
+        return {**all_environments, **_load_mpe_envs()}
+    except ImportError as err:
+        warnings.warn(f"MPE environments failed to load with error message {err}.")
+    return all_environments
 
 
 def _load_available_envs() -> dict:
     all_environments = {}
     try:
-        from pettingzoo.mpe.all_modules import mpe_environments
-
-        all_environments.update(mpe_environments)
-    except ModuleNotFoundError as err:
-        warnings.warn(f"MPE environments failed to load with error message {err}.")
-    try:
         from pettingzoo.sisl.all_modules import sisl_environments
 
         all_environments.update(sisl_environments)
-    except ModuleNotFoundError as err:
+    except ImportError as err:
         warnings.warn(f"SISL environments failed to load with error message {err}.")
     try:
         from pettingzoo.classic.all_modules import classic_environments
 
         all_environments.update(classic_environments)
-    except ModuleNotFoundError as err:
+    except ImportError as err:
         warnings.warn(f"Classic environments failed to load with error message {err}.")
     try:
         from pettingzoo.atari.all_modules import atari_environments
 
         all_environments.update(atari_environments)
-    except ModuleNotFoundError as err:
+    except ImportError as err:
         warnings.warn(f"Atari environments failed to load with error message {err}.")
     try:
         from pettingzoo.butterfly.all_modules import butterfly_environments
 
         all_environments.update(butterfly_environments)
-    except ModuleNotFoundError as err:
+    except ImportError as err:
         warnings.warn(
             f"Butterfly environments failed to load with error message {err}."
         )
@@ -924,7 +944,8 @@ class PettingZooEnv(PettingZooWrapper):
 
     Args:
         task (str): the name of the pettingzoo task to create in the "<env>/<task>" format (for example, "sisl/multiwalker_v9")
-            or "<task>" format (for example, "multiwalker_v9").
+            or "<task>" format (for example, "multiwalker_v9"). With PettingZoo 1.26 or newer, the MPE tasks
+            require the ``mpe2`` package.
         parallel (bool): if to construct the ``pettingzoo.ParallelEnv`` version of the task or the ``pettingzoo.AECEnv``.
         return_state (bool, optional): whether to return the global state from pettingzoo
             (not available in all environments).  Defaults to ``False``.
@@ -1014,14 +1035,7 @@ class PettingZooEnv(PettingZooWrapper):
     ):
         self.task_name = task
 
-        try:
-            from pettingzoo.utils.all_modules import all_environments
-        except ModuleNotFoundError as err:
-            warnings.warn(
-                f"PettingZoo failed to load all modules with error message {err}, trying to load individual modules."
-            )
-            all_environments = _load_available_envs()
-
+        all_environments = _load_all_envs()
         if task not in all_environments:
             # Try looking at the literal translation of values
             task_module = None
