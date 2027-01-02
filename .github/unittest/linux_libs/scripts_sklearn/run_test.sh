@@ -2,8 +2,7 @@
 
 set -e
 
-eval "$(./conda/bin/conda shell.bash hook)"
-conda activate ./env
+source ./env/bin/activate
 
 apt-get update && apt-get install -y git gcc cmake
 ln -s /usr/bin/swig3.0 /usr/bin/swig
@@ -11,14 +10,7 @@ ln -s /usr/bin/swig3.0 /usr/bin/swig
 export PYTORCH_TEST_WITH_SLOW='1'
 export LAZY_LEGACY_OP=False
 python -m torch.utils.collect_env
-# Avoid error: "fatal: unsafe repository"
 git config --global --add safe.directory '*'
-
-root_dir="$(git rev-parse --show-toplevel)"
-env_dir="${root_dir}/env"
-lib_dir="${env_dir}/lib"
-
-conda deactivate && conda activate ./env
 
 # this workflow only tests the libs
 python -c "import sklearn, pandas"
