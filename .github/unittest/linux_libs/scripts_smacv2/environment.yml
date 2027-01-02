@@ -5,8 +5,6 @@ dependencies:
   - pip
   - pip:
     - cloudpickle
-    - pyvers>=0.2.3
-    - hoptorch>=0.1.4
     - gym
     - gym-notices
     - zipp

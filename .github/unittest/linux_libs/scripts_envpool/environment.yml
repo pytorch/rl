@@ -8,8 +8,6 @@ dependencies:
     - hypothesis
     - future
     - cloudpickle
-    - pyvers>=0.2.3
-    - hoptorch>=0.1.4
     - pygame
     - moviepy<2.0.0
     - pytest-cov

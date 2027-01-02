@@ -7,8 +7,6 @@ dependencies:
     - hypothesis
     - future
     - cloudpickle
-    - pyvers>=0.2.3
-    - hoptorch>=0.1.4
     - pytest
     - pytest-cov
     - pytest-mock

@@ -43,6 +43,8 @@ else
   exit 1
 fi
 
+python -m pip install "pyvers>=0.2.3" "hoptorch>=0.1.4"
+
 # install tensordict
 if [[ "$RELEASE" == 0 ]]; then
   pip install git+https://github.com/pytorch/tensordict.git --progress-bar off
