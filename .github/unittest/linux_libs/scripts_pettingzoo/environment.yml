@@ -19,6 +19,7 @@ dependencies:
     - expecttest
     - pybind11[global]
     - pyyaml
+    - pyvers>=0.2.3
     - autorom[accept-rom-license]
     - pettingzoo[all]==1.24.3
     - lbforaging==2.0.0
