@@ -738,12 +738,12 @@ class Delta(D.Distribution):
     def sample(self, size=None) -> torch.Tensor:
         if size is None:
             size = torch.Size([])
-        return self.param.expand(*size, *self.param.shape)
+        return self.param.expand((*size, *self.param.shape))
 
     def rsample(self, size=None) -> torch.Tensor:
         if size is None:
             size = torch.Size([])
-        return self.param.expand(*size, *self.param.shape)
+        return self.param.expand((*size, *self.param.shape))
 
     @property
     def mode(self) -> torch.Tensor:
