@@ -374,6 +374,7 @@ class QMixerLoss(LossModule):
         loss = distance_loss(pred_val_index, target_value, self.loss_function)
         loss = self._reduce_loss(
             loss,
+            tensordict=tensordict,
             reduction="mean",
             weights=self._maybe_get_priority_weight(tensordict),
         )
