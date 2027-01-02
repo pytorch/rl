@@ -14,7 +14,13 @@ from .datasets import (
     MATHEnv,
 )
 from .envs import LLMEnv, LLMHashingEnv
-from .libs import make_mlgym, MLGymWrapper
+from .libs import (
+    BrowserGymChatTransform,
+    BrowserGymWrapper,
+    make_browsergym,
+    make_mlgym,
+    MLGymWrapper,
+)
 from .reward import (
     CountdownRewardParser,
     GSM8KRewardParser,
@@ -40,6 +46,9 @@ from .transforms import (
 )
 
 __all__ = [
+    "BrowserGymChatTransform",
+    "BrowserGymWrapper",
+    "make_browsergym",
     "BrowserTransform",
     "RetrieveLogProb",
     "ChatEnv",
