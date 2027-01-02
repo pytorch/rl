@@ -2602,6 +2602,14 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
             index = index.get("index")
         if buffer_ids is not None:
             sampled_items = buffer_ids.numel()
+            # Flat batches carry one id per requested record. Grouped tensor
+            # batches have one id per group, without TensorDict's expansion.
+            # Use the returned indices since fractions can change after prefetch.
+            if buffer_ids.ndim == 1 and sampled_items < batch_size and index.ndim > 1:
+                if index.is_nested:
+                    sampled_items = sum(part.size(0) for part in index.unbind())
+                else:
+                    sampled_items = index.size(0) * index.size(1)
         elif isinstance(index, tuple):
             sampled_items = torch.as_tensor(index[0]).numel()
         else:
