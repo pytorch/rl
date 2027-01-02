@@ -41,9 +41,11 @@ from torchrl.objectives.value.functional import (
     td0_advantage_estimate,
     td1_advantage_estimate,
     td_lambda_advantage_estimate,
+    td_lambda_return_estimate,
     vec_generalized_advantage_estimate,
     vec_td1_advantage_estimate,
     vec_td_lambda_advantage_estimate,
+    vec_td_lambda_return_estimate,
     vtrace_advantage_estimate,
 )
 from torchrl.objectives.value.utils import _custom_conv1d, _make_gammas_tensor
@@ -2666,6 +2668,47 @@ class TestValues:
             rolling_gamma=rolling_gamma,
         )
         torch.testing.assert_close(v1, v2, rtol=1e-4, atol=1e-4)
+
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("gamma_per_step", [False, True])
+    @pytest.mark.parametrize("shared_lmbda", [True, False])
+    def test_vectdlambda_rand_lmbda(self, device, gamma_per_step, shared_lmbda):
+        """Tests td_lambda_return_estimate against vec_td_lambda_return_estimate
+        with lmbda being a random per-step tensor, shared by the batch or not,
+        and gamma being a float or a random per-step tensor
+
+        """
+        torch.manual_seed(0)
+        N, T = 3, 5
+
+        done = torch.zeros(N, T, 1, device=device, dtype=torch.bool).bernoulli_(0.2)
+        terminated = done & torch.zeros_like(done).bernoulli_(0.5)
+        reward = torch.randn(N, T, 1, device=device)
+        next_state_value = torch.randn(N, T, 1, device=device)
+
+        lmbda = torch.rand(1 if shared_lmbda else N, T, 1, device=device)
+        if gamma_per_step:
+            gamma = 0.5 + torch.rand(N, T, 1, device=device) / 2
+        else:
+            gamma = 0.9
+
+        r1 = td_lambda_return_estimate(
+            gamma,
+            lmbda,
+            next_state_value,
+            reward,
+            done=done,
+            terminated=terminated,
+        )
+        r2 = vec_td_lambda_return_estimate(
+            gamma,
+            lmbda,
+            next_state_value,
+            reward,
+            done=done,
+            terminated=terminated,
+        )
+        torch.testing.assert_close(r1, r2, rtol=1e-4, atol=1e-4)
 
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("N", [(3,), (7, 3)])
