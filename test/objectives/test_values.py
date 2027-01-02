@@ -15,6 +15,7 @@ from pyvers import implement_for
 
 from tensordict import assert_allclose_td, TensorDict
 from tensordict.nn import (
+    InteractionType,
     set_composite_lp_aggregate,
     TensorDictModule,
     TensorDictModule as Mod,
@@ -25,9 +26,17 @@ from torch import nn
 from torchrl.envs import GymEnv, InitTracker, SerialEnv
 from torchrl.envs.libs.gym import _has_gym
 from torchrl.envs.transforms import TransformedEnv
-from torchrl.modules import GRUModule, LSTMModule, OneHotCategorical, set_recurrent_mode
+from torchrl.modules import (
+    GRUModule,
+    LSTMModule,
+    NormalParamExtractor,
+    OneHotCategorical,
+    set_recurrent_mode,
+    TanhNormal,
+)
 from torchrl.modules.models.models import MLP
 from torchrl.modules.tensordict_module.actors import ProbabilisticActor
+from torchrl.objectives import A2CLoss, ClipPPOLoss, ReinforceLoss, ValueEstimators
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.value.advantages import (
     GAE,
@@ -3164,6 +3173,7 @@ class TestAdv:
             )
             kwargs = {
                 "obs": torch.randn(1, 10, 3),
+                "action": nn.functional.one_hot(torch.randint(4, (1, 10)), 4),
                 "action_log_prob": torch.log(torch.rand(1, 10, 1)),
                 "next_reward": torch.randn(1, 10, 1, requires_grad=True),
                 "next_done": torch.zeros(1, 10, 1, dtype=torch.bool),
@@ -3188,6 +3198,84 @@ class TestAdv:
         assert advantage.shape == torch.Size([1, 10, 1])
         assert value_target.shape == torch.Size([1, 10, 1])
 
+    @pytest.mark.parametrize("dist", [OneHotCategorical, TanhNormal])
+    def test_vtrace_scores_stored_action(self, dist):
+        """On on-policy data the importance weights are 1 and V-trace reduces to TD(1)."""
+        torch.manual_seed(0)
+        if dist is OneHotCategorical:
+            net, params = nn.Linear(3, 4), ["logits"]
+        else:
+            net = nn.Sequential(nn.Linear(3, 4), NormalParamExtractor())
+            params = ["loc", "scale"]
+        actor_net = ProbabilisticActor(
+            module=TensorDictModule(net, in_keys=["obs"], out_keys=params),
+            in_keys=params,
+            out_keys=["action"],
+            distribution_class=dist,
+            return_log_prob=True,
+            default_interaction_type=InteractionType.RANDOM,
+        )
+        value_net = TensorDictModule(
+            nn.Linear(3, 1), in_keys=["obs"], out_keys=["state_value"]
+        )
+        obs = torch.randn(2, 11, 3)
+        td = TensorDict(
+            {
+                "obs": obs[:, :-1],
+                "next": {
+                    "obs": obs[:, 1:],
+                    "reward": torch.randn(2, 10, 1),
+                    "done": torch.zeros(2, 10, 1, dtype=torch.bool),
+                    "terminated": torch.zeros(2, 10, 1, dtype=torch.bool),
+                },
+            },
+            [2, 10],
+            names=[None, "time"],
+        )
+        with torch.no_grad():
+            td = actor_net(td)
+        vtrace = VTrace(gamma=0.98, actor_network=actor_net, value_network=value_net)
+        td1 = TD1Estimator(gamma=0.98, value_network=value_net)
+        expected = td1(td.clone())["value_target"]
+        torch.testing.assert_close(vtrace(td.clone())["value_target"], expected)
+
+        # a renamed action key is read instead of the key of the actor
+        td.rename_key_("action", "taken")
+        vtrace.set_keys(action="taken")
+        assert "taken" in vtrace.in_keys
+        torch.testing.assert_close(vtrace(td)["value_target"], expected)
+
+    @pytest.mark.parametrize(
+        "loss_cls,action_key",
+        [
+            [A2CLoss, "taken"],
+            [A2CLoss, ["taken"]],
+            [ClipPPOLoss, "taken"],
+            [ClipPPOLoss, ["taken"]],
+            [ReinforceLoss, "taken"],
+        ],
+    )
+    def test_vtrace_reads_action_key_of_loss(self, loss_cls, action_key):
+        actor_net = ProbabilisticActor(
+            module=TensorDictModule(
+                nn.Linear(3, 4), in_keys=["obs"], out_keys=["logits"]
+            ),
+            in_keys=["logits"],
+            out_keys=["action"],
+            distribution_class=OneHotCategorical,
+            return_log_prob=True,
+        )
+        value_net = TensorDictModule(
+            nn.Linear(3, 1), in_keys=["obs"], out_keys=["state_value"]
+        )
+        loss = loss_cls(actor_net, value_net)
+        loss.make_value_estimator(ValueEstimators.VTrace)
+        loss.set_keys(action=action_key)
+        assert loss.value_estimator.in_keys[-1] == "taken"
+        # keys set before the estimator is built are forwarded too
+        loss.make_value_estimator(ValueEstimators.VTrace)
+        assert loss.value_estimator.in_keys[-1] == "taken"
+
     def test_vtrace_group_key_standardizes_within_groups(self):
         torch.manual_seed(0)
         B, T, obs_dim = 4, 5, 3
@@ -3208,6 +3296,7 @@ class TestAdv:
             {
                 "obs": torch.randn(B, T, obs_dim),
                 "task_id": task,
+                "action": nn.functional.one_hot(torch.randint(4, (B, T)), 4),
                 "action_log_prob": torch.randn(B, T, 1),
                 "next": {
                     "obs": torch.randn(B, T, obs_dim),
@@ -3272,6 +3361,7 @@ class TestAdv:
             td = TensorDict(
                 {
                     "obs": torch.randn(1, 10, 3),
+                    "action": nn.functional.one_hot(torch.randint(4, (1, 10)), 4),
                     "action_log_prob": torch.log(torch.rand(1, 10, 1)),
                     "next": {
                         "obs": torch.randn(1, 10, 3),
@@ -3345,6 +3435,7 @@ class TestAdv:
             td = TensorDict(
                 {
                     "obs": torch.randn(1, 10, 3),
+                    "action": nn.functional.one_hot(torch.randint(4, (1, 10)), 4),
                     "action_log_prob": torch.log(torch.rand(1, 10, 1)),
                     "next": {
                         "obs": torch.randn(1, 10, 3),
@@ -3416,6 +3507,7 @@ class TestAdv:
             td = TensorDict(
                 {
                     "obs": torch.randn(1, 10, 3),
+                    "action": nn.functional.one_hot(torch.randint(4, (1, 10)), 4),
                     "action_log_prob": torch.log(torch.rand(1, 10, 1)),
                     "next": {
                         "obs": torch.randn(1, 10, 3),
@@ -3517,6 +3609,7 @@ class TestAdv:
             td = TensorDict(
                 {
                     "obs": torch.randn(1, 10, 3),
+                    "action": nn.functional.one_hot(torch.randint(4, (1, 10)), 4),
                     "action_log_prob": torch.log(torch.rand(1, 10, 1)),
                     "state_value": torch.ones(1, 10, 1),
                     "next": {

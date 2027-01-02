@@ -428,6 +428,7 @@ class A2CLoss(LossModule):
                 reward=self.tensor_keys.reward,
                 done=self.tensor_keys.done,
                 terminated=self.tensor_keys.terminated,
+                action=self.tensor_keys.action,
             )
 
     def reset(self) -> None:
@@ -648,6 +649,7 @@ class A2CLoss(LossModule):
                 "done": self.tensor_keys.done,
                 "terminated": self.tensor_keys.terminated,
                 "sample_log_prob": self.tensor_keys.sample_log_prob,
+                "action": self.tensor_keys.action,
             },
             **hp,
         )
