@@ -366,9 +366,15 @@ class gSDEModule(nn.Module):
             outputs a distribution average.
         action_dim (int): the dimension of the action.
         state_dim (int): the state dimension.
-        sigma_init (:obj:`float`, optional): the initial value of the standard deviation. The
-            softplus non-linearity is used to map the log_sigma parameter to a
-            positive value. Defaults to ``1.0``.
+        sigma_init (:obj:`float`, optional): the initial value of each entry of
+            ``sigma``. Must be positive. If ``learn_sigma`` is ``True``, the softplus
+            non-linearity is used to map the log_sigma parameter to a positive
+            value, and log_sigma starts at the inverse softplus of ``sigma_init``.
+            The scale of the action is the norm of ``sigma * state``, about
+            ``sigma_init * sqrt(state_dim)`` for states with a unit variance. Use
+            :class:`~torchrl.modules.models.exploration.LazygSDEModule` to set
+            the initial scale of the action instead.
+            Defaults to ``sqrt((1 - scale_min) / state_dim)``, for a scale of about 1.
         scale_min (:obj:`float`, optional): min value of the scale. Defaults to ``0.01``.
         scale_max (:obj:`float`, optional): max value of the scale. Defaults to ``10.0``.
         learn_sigma (bool, optional): if ``True``, the value of the ``sigma``
@@ -437,29 +443,35 @@ class gSDEModule(nn.Module):
         self.scale_max = scale_max
         self.transform = transform
         self.learn_sigma = learn_sigma
+        if sigma_init is None:
+            if state_dim <= 0:
+                raise ValueError(f"state_dim must be positive, got {state_dim}.")
+            sigma_init = math.sqrt((1.0 - scale_min) / state_dim)
+        elif not sigma_init > 0:
+            raise ValueError(f"sigma_init must be positive, got {sigma_init}.")
         if learn_sigma:
-            if sigma_init is None:
-                sigma_init = inv_softplus(math.sqrt((1.0 - scale_min) / state_dim))
+            # inv_softplus overflows for large values, where it is the identity
+            log_sigma_init = (
+                inv_softplus(sigma_init) if sigma_init < 20 else float(sigma_init)
+            )
             self.register_parameter(
                 "log_sigma",
                 nn.Parameter(
-                    torch.zeros(
-                        (action_dim, state_dim), requires_grad=True, device=device
+                    torch.full(
+                        (action_dim, state_dim),
+                        log_sigma_init,
+                        requires_grad=True,
+                        device=device,
                     )
                 ),
             )
         else:
-            if sigma_init is None:
-                sigma_init = math.sqrt((1.0 - scale_min) / state_dim)
             self.register_buffer(
                 "_sigma",
                 torch.full((action_dim, state_dim), sigma_init, device=device),
             )
 
-        if sigma_init != 0.0:
-            self.register_buffer(
-                "sigma_init", torch.as_tensor(sigma_init, device=device)
-            )
+        self.register_buffer("sigma_init", torch.as_tensor(sigma_init, device=device))
 
     @property
     def sigma(self):
@@ -536,9 +548,14 @@ class LazygSDEModule(LazyModuleMixin, gSDEModule):
     (or 1 if no ``sigma_init`` value is provided).
 
     Args:
-        sigma_init (:obj:`float`, optional): the initial value of the standard deviation. The
-            softplus non-linearity is used to map the log_sigma parameter to a
-            positive value. Defaults to ``None`` (learned).
+        sigma_init (:obj:`float`, optional): the initial scale (standard deviation)
+            of the action. Must be positive. Each entry of ``sigma`` starts at
+            ``sigma_init / sqrt(state_dim * mean(state**2))``, with the mean taken
+            over the states of the first call, whereas ``sigma_init`` is the value
+            of each entry itself in
+            :class:`~torchrl.modules.models.exploration.gSDEModule`. The softplus
+            non-linearity is used to map the log_sigma parameter to a positive
+            value. Defaults to ``None`` (a scale of 1).
         scale_min (:obj:`float`, optional): min value of the scale. Defaults to ``0.01``.
         scale_max (:obj:`float`, optional): max value of the scale. Defaults to ``10.0``.
         learn_sigma (bool, optional): if ``True``, the value of the ``sigma``
@@ -568,7 +585,7 @@ class LazygSDEModule(LazyModuleMixin, gSDEModule):
         super().__init__(
             0,
             0,
-            sigma_init=0.0,
+            sigma_init=1.0 if sigma_init is None else sigma_init,
             scale_min=scale_min,
             scale_max=scale_max,
             learn_sigma=learn_sigma,
