@@ -14,7 +14,14 @@ from .datasets import (
     MATHEnv,
 )
 from .envs import LLMEnv, LLMHashingEnv
-from .libs import make_mlgym, MLGymWrapper
+from .libs import (
+    make_mlgym,
+    make_swebench,
+    MLGymWrapper,
+    SWEBenchInstance,
+    SWEBenchRunner,
+    SWEBenchWrapper,
+)
 from .reward import (
     CountdownRewardParser,
     GSM8KRewardParser,
@@ -62,6 +69,9 @@ __all__ = [
     "MCPToolTransform",
     "MLGymWrapper",
     "PythonInterpreter",
+    "SWEBenchInstance",
+    "SWEBenchRunner",
+    "SWEBenchWrapper",
     "TemplateTransform",
     "Tokenizer",
     "as_nested_tensor",
@@ -70,6 +80,7 @@ __all__ = [
     "CountdownRewardParser",
     "make_gsm8k_env",
     "make_mlgym",
+    "make_swebench",
     "MATHEnv",
     "MATHRewardParser",
 ]

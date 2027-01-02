@@ -28,3 +28,7 @@ The environment layer orchestrates data loading, tool execution, reward computat
     LLMHashingEnv
     make_mlgym
     MLGymWrapper
+    make_swebench
+    SWEBenchInstance
+    SWEBenchRunner
+    SWEBenchWrapper
