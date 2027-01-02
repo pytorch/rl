@@ -874,6 +874,25 @@ class _MJXBackend(_PhysicsBackend):
         self._vmap_step = jax.jit(jax.vmap(lambda d: mjx.step(mx, d)))
         self._vmap_forward = jax.jit(jax.vmap(lambda d: mjx.forward(mx, d)))
 
+        def masked_reset(dx, mask, qpos, qvel):
+            # Rebuild the reset rows from the reference state and keep every
+            # other row untouched, including the solver warmstart, ``act`` and
+            # ``ctrl`` that a full-batch rebuild would zero out.
+            fresh = jax.vmap(
+                lambda q, v: mjx.forward(mx, dx0_single.replace(qpos=q, qvel=v))
+            )(qpos, qvel)
+            num_envs = mask.shape[0]
+
+            def select(cur, new):
+                if cur.ndim == 0 or cur.shape[0] != num_envs:
+                    return cur
+                row_mask = mask.reshape((num_envs,) + (1,) * (cur.ndim - 1))
+                return jax.numpy.where(row_mask, new, cur)
+
+            return jax.tree_util.tree_map(select, dx, fresh)
+
+        self._masked_reset = jax.jit(masked_reset)
+
         # Initial batched state.
         self._dx = jax.vmap(lambda _: dx0_single)(jax.numpy.arange(self.num_envs))
 
@@ -917,25 +936,14 @@ class _MJXBackend(_PhysicsBackend):
     def reset_mask(
         self, mask: torch.Tensor, qpos: torch.Tensor, qvel: torch.Tensor
     ) -> None:
-        # ``qpos`` and ``qvel`` are full-batch (num_envs, *). Mux the
-        # reset rows in via ``torch.where`` on the torch side, then push
-        # back to JAX. Partial reset isn't on the hot path; the JAX
-        # bridge itself dominates the cost here.
-        full_qpos = self.qpos.clone()
-        full_qvel = self.qvel.clone()
-        m_q = mask.view(self.num_envs, *([1] * (full_qpos.ndim - 1)))
-        m_v = mask.view(self.num_envs, *([1] * (full_qvel.ndim - 1)))
-        full_qpos = torch.where(m_q, qpos.to(full_qpos.dtype), full_qpos)
-        full_qvel = torch.where(m_v, qvel.to(full_qvel.dtype), full_qvel)
-        time = self.time.clone()
-        time = torch.where(mask, torch.zeros_like(time), time)
-
-        qpos_j = self._torch_to_jax(full_qpos)
-        qvel_j = self._torch_to_jax(full_qvel)
-        time_j = self._torch_to_jax(time)
-        dx = self._broadcast_dx0()
-        dx = dx.replace(qpos=qpos_j, qvel=qvel_j, time=time_j)
-        self._dx = self._vmap_forward(dx)
+        # ``qpos`` and ``qvel`` are full-batch (num_envs, *); the rows where
+        # ``mask`` is False are ignored and keep their full simulator state.
+        self._dx = self._masked_reset(
+            self._dx,
+            self._torch_to_jax(mask.to(torch.bool)),
+            self._torch_to_jax(qpos.to(torch.float32)),
+            self._torch_to_jax(qvel.to(torch.float32)),
+        )
 
     def step(self, ctrl: torch.Tensor, frame_skip: int) -> None:
         clamped = torch.minimum(torch.maximum(ctrl, self.actuator_lo), self.actuator_hi)
