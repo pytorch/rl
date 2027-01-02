@@ -1267,6 +1267,28 @@ class TestRB:
         TensorDict.load_state_dict = TensorDict_load_state_dict
 
 
+@pytest.mark.parametrize("batch_size", [[6], [2, 6]])
+def test_rb_trainer_flatten_truncates_last_step(batch_size):
+    # Only the last step of each collected sequence is cut by the flattening.
+    truncated = torch.zeros(*batch_size, 1, dtype=torch.bool)
+    truncated[..., 2, :] = True
+    td = TensorDict(
+        {
+            "obs": torch.randn(*batch_size, 3),
+            "next": {"done": truncated.clone(), "truncated": truncated.clone()},
+        },
+        batch_size,
+    )
+    replay_buffer = TensorDictReplayBuffer(storage=LazyTensorStorage(20), batch_size=4)
+    ReplayBufferTrainer(replay_buffer, flatten_tensordicts=True).extend(td)
+
+    expected = truncated.clone()
+    expected[..., -1, :] = True
+    data = replay_buffer[:]
+    assert (data["next", "truncated"] == expected.reshape(-1, 1)).all()
+    assert (data["next", "done"] == truncated.reshape(-1, 1)).all()
+
+
 class TestOptimizer:
     @staticmethod
     def _setup():
