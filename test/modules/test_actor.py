@@ -20,6 +20,7 @@ from tensordict.nn import (
     CompositeDistribution,
     InteractionType,
     TensorDictModule,
+    TensorDictModuleBase,
     TensorDictSequential,
 )
 from tensordict.nn.distributions import NormalParamExtractor
@@ -1257,6 +1258,55 @@ class TestBatchedActor:
         td = actor(td.exclude("action"))
         assert td["action"][0, 0] == 2.0
         assert round(td["action"][1, 0].item(), 1) == 1.1
+
+    @pytest.mark.parametrize("batch_size", [(), (2, 3)])
+    @pytest.mark.parametrize("chunk_key", ["action", ("vla_action", "chunk")])
+    @pytest.mark.parametrize("n_steps", [3, None])
+    def test_batch_dims(self, batch_size, chunk_key, n_steps):
+        # single envs and envs with several batch dims execute their own chunk
+        def make_chunk(x):
+            return x.unsqueeze(-2) + torch.arange(3).view(3, 1) / 10
+
+        actor = MultiStepActorWrapper(
+            TensorDictModule(make_chunk, in_keys=["observation"], out_keys=[chunk_key]),
+            n_steps=n_steps,
+        )
+        obs = torch.arange(float(torch.Size(batch_size).numel())).view(*batch_size, 1)
+        is_init = torch.ones(*batch_size, 1, dtype=torch.bool)
+        td = TensorDict({"observation": obs, "is_init": is_init}, batch_size=batch_size)
+        td = actor(td)
+        torch.testing.assert_close(td["action"], obs)
+        td["is_init"] = torch.zeros_like(is_init)
+        td = actor(td)
+        torch.testing.assert_close(td["action"], obs + 0.1)
+        # reset the last env only: the others keep their chunk
+        is_init = torch.zeros_like(is_init)
+        is_init.view(-1)[-1] = True
+        td["observation"], td["is_init"] = obs + 10, is_init
+        td = actor(td)
+        torch.testing.assert_close(
+            td["action"], torch.where(is_init, obs + 10, obs + 0.2)
+        )
+
+    @pytest.mark.parametrize("n_envs", [1, 2])
+    @pytest.mark.parametrize("n_steps", [3, None])
+    def test_actor_output_without_batch_size(self, n_envs, n_steps):
+        # a root-level chunk is cached whatever the batch size of the actor output
+        class ChunkActor(TensorDictModuleBase):
+            in_keys = ["observation"]
+            out_keys = ["action"]
+
+            def forward(self, td):
+                steps = torch.arange(3).view(3, 1) / 10
+                return TensorDict({"action": td["observation"].unsqueeze(-2) + steps})
+
+        actor = MultiStepActorWrapper(ChunkActor(), n_steps=n_steps)
+        obs = torch.arange(float(n_envs)).view(n_envs, 1)
+        td = TensorDict(
+            {"observation": obs, "is_init": torch.ones(n_envs, 1, dtype=torch.bool)},
+            batch_size=[n_envs],
+        )
+        torch.testing.assert_close(actor(td)["action"], obs)
 
 
 def _make_obs_td(batch=2, h=16, state_dim=5, with_state=True):
