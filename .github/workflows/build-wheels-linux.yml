@@ -84,9 +84,7 @@ jobs:
       os: linux
       runner-fleet: osdc
       test-infra-repository: pytorch/test-infra
-      test-infra-ref: >-
-        ${{ inputs.channel == 'release' && inputs.test-infra-ref == 'release/2.14' &&
-            '9d80cbd28e66e45e1a00cadb4196cf0c1c5c12aa' || inputs.test-infra-ref || 'main' }}
+      test-infra-ref: ${{ inputs.test-infra-ref || 'main' }}
       channel: ${{ inputs.channel || '' }}
       use-only-dl-pytorch-org: ${{ inputs.channel == 'release' && 'true' || 'false' }}
       python-versions: ${{ inputs.python-versions || '["3.11", "3.12", "3.13", "3.14", "3.15"]' }}
