@@ -107,6 +107,49 @@ class TestMultiStep:
                 ms_tensordict.get(("next", "original_reward")),
             )
 
+    def test_multistep_stops_at_padding(self):
+        done = torch.tensor([False, False, False, True, False, False]).unsqueeze(-1)
+        rollout = TensorDict(
+            {
+                ("collector", "traj_ids"): torch.tensor([0, 0, 0, 0, 1, 1]),
+                "next": {
+                    "observation": torch.arange(1, 7, dtype=torch.float).unsqueeze(-1),
+                    "reward": torch.arange(1, 7, dtype=torch.float).unsqueeze(-1),
+                    "done": done,
+                    "terminated": done.clone(),
+                    "truncated": torch.zeros_like(done),
+                },
+            },
+            batch_size=[6],
+        )
+        padded = split_trajectories(rollout)
+        result = MultiStep(0.9, 3)(padded)
+        valid = result[result["collector", "mask"]]
+
+        torch.testing.assert_close(
+            valid["steps_to_next_obs"], torch.tensor([3, 3, 2, 1, 2, 1])
+        )
+        torch.testing.assert_close(
+            valid["gamma"], torch.tensor([0.729, 0.729, 0.81, 0.9, 0.81, 0.9])
+        )
+        torch.testing.assert_close(
+            valid["next", "observation"].squeeze(-1),
+            torch.tensor([3.0, 4.0, 4.0, 4.0, 6.0, 6.0]),
+        )
+        torch.testing.assert_close(
+            valid["next", "terminated"].squeeze(-1),
+            torch.tensor([False, True, True, True, False, False]),
+        )
+        torch.testing.assert_close(
+            valid["next", "reward"].squeeze(-1),
+            torch.tensor([5.23, 7.94, 6.6, 4.0, 10.4, 6.0]),
+        )
+        for key in ("done", "truncated"):
+            torch.testing.assert_close(valid["next", key], rollout["next", key])
+        torch.testing.assert_close(
+            valid["next", "original_reward"], rollout["next", "reward"]
+        )
+
     def test_multistep_shifts_terminated(self):
         # The trajectory terminates after step 3, whose next observation (4) is
         # terminal. With n_steps=3, steps 1 and 2 are mapped to that terminal
