@@ -960,7 +960,6 @@ jobs:
         PYTHON=./env/bin/python bash .github/unittest/helpers/assert_torch_version.sh "$TORCH_VERSION"
         PYTHON=./env/bin/python bash .github/unittest/helpers/assert_torch_tensordict_versions.sh "$TORCH_VERSION"
         bash .github/unittest/linux_libs/scripts_roboset/run_test.sh
-        bash .github/unittest/linux_libs/scripts_roboset/post_process.sh
 
   unittests-sklearn:
     strategy:
