@@ -48,6 +48,8 @@ else
   exit 1
 fi
 
+python -m pip install "pyvers>=0.2.3" "hoptorch>=0.1.4"
+
 pip3 install pillow
 
 # install tensordict
