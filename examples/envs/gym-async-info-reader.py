@@ -60,7 +60,15 @@ if __name__ == "__main__":
 
     if args.use_wrapper:
         # Option 1: using GymWrapper
-        env = gym.vector.AsyncVectorEnv([lambda: CustomEnv() for _ in range(num_envs)])
+        autoreset_kwargs = (
+            {"autoreset_mode": gym.vector.AutoresetMode.DISABLED}
+            if hasattr(gym.vector, "AutoresetMode")
+            else {}
+        )
+        env = gym.vector.AsyncVectorEnv(
+            [lambda: CustomEnv() for _ in range(num_envs)],
+            **autoreset_kwargs,
+        )
         env = GymWrapper(env, device="cpu")
     else:
         # Option 2: using GymEnv directly, no need to call AsyncVectorEnv
