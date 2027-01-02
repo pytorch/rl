@@ -63,6 +63,11 @@ class MultiStepTransform(Transform):
         >>> _ = rb.extend(data[4:])
         >>> rb[:]["next", "step_count"].squeeze(-1).tolist()
         [3, 4, 5, 6, 7]
+
+    .. seealso::
+        :class:`~torchrl.trainers.algorithms.configs.MultiStepTransformConfig`
+        exposes this transform through TorchRL's structured Hydra configuration.
+
     """
 
     ENV_ERR = (
