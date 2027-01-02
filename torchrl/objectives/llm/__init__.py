@@ -5,6 +5,13 @@
 from __future__ import annotations
 
 from .distillation import DistillationLoss, DistillationLossOutput, k3_kl_token_estimate
+from .fipo import (
+    compute_discounted_future_kl,
+    compute_fipo_influence,
+    compute_fipo_token_kl,
+    FIPOLoss,
+    FIPOLossOutput,
+)
 from .grpo import (
     CISPOLoss,
     CISPOLossOutput,
@@ -25,10 +32,15 @@ from .sft import SFTLoss, SFTLossOutput
 __all__ = [
     "CISPOLoss",
     "CISPOLossOutput",
+    "compute_discounted_future_kl",
+    "compute_fipo_influence",
+    "compute_fipo_token_kl",
     "DAPO",
     "DAPOLossOutput",
     "DistillationLoss",
     "DistillationLossOutput",
+    "FIPOLoss",
+    "FIPOLossOutput",
     "GRPOLoss",
     "GRPOLossOutput",
     "GSPOLoss",

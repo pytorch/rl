@@ -516,8 +516,8 @@ Objectives
 
 LLM post-training requires specialized loss functions that are adapted to the unique characteristics of language models.
 
-GRPO, DAPO, CISPO, GSPO
-~~~~~~~~~~~~~~~~~~~~~~~
+GRPO, DAPO, CISPO, GSPO, FIPO
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. currentmodule:: torchrl.objectives.llm
 
@@ -534,6 +534,11 @@ GRPO, DAPO, CISPO, GSPO
     DAPOLossOutput
     GSPOLoss
     GSPOLossOutput
+    FIPOLoss
+    FIPOLossOutput
+    compute_fipo_token_kl
+    compute_discounted_future_kl
+    compute_fipo_influence
     MCAdvantage
 
 SFT

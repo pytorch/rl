@@ -48,6 +48,7 @@ from torchrl.objectives import (
     TransitiveQLoss,
 )
 from torchrl.objectives.deprecated import REDQLoss_deprecated
+from torchrl.objectives.llm import compute_fipo_influence
 from torchrl.objectives.utils import SoftUpdate
 from torchrl.objectives.value import GAE
 from torchrl.objectives.value.functional import (
@@ -1690,6 +1691,15 @@ def test_amp_speed(benchmark, backward, compile, n_obs=32, ncells=256, batch=409
         )
     else:
         benchmark(loss, td)
+
+
+@pytest.mark.parametrize("length", [512, 4096, 16384])
+def test_fipo_influence(benchmark, length):
+    """Measure the masked suffix scan and weighting on long responses."""
+    log_ratio = torch.randn(8, length) * 0.05
+    advantage = torch.randn(8, 1).expand_as(log_ratio)
+    mask = torch.rand_like(log_ratio) > 0.1
+    benchmark(compute_fipo_influence, log_ratio, advantage, mask)
 
 
 if __name__ == "__main__":
