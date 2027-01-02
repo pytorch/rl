@@ -960,6 +960,9 @@ class Transform(nn.Module):
     def empty_cache(self) -> None:
         self.__dict__["_parent"] = None
 
+    def _empty(self) -> None:
+        """Reset internal state when the parent replay buffer is emptied."""
+
     def set_missing_tolerance(self, mode=False) -> None:
         self._missing_tolerance = mode
 
@@ -2077,6 +2080,12 @@ class Compose(Transform):
         for t in self.transforms:
             t.empty_cache()
         super().empty_cache()
+
+    def _empty(self) -> None:
+        for t in self.transforms:
+            if hasattr(t, "_empty"):
+                t._empty()
+        super()._empty()
 
     def reset_parent(self) -> None:
         for t in self.transforms:

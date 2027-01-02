@@ -1211,6 +1211,104 @@ class TestMultiStepTransform:
             rbcontent["next", "reward"] > rbcontent["next", "original_reward"]
         ).all()
 
+    def test_multistep_transform_replay_buffer_empty(self):
+        def _make_episode(obs_start: float, reward_val: float, length: int = 5):
+            return TensorDict(
+                {
+                    "steps": torch.arange(length),
+                    "obs": torch.arange(length, dtype=torch.float32).unsqueeze(-1)
+                    + obs_start,
+                    "next": {
+                        "steps": torch.arange(1, length + 1),
+                        "obs": torch.arange(
+                            1, length + 1, dtype=torch.float32
+                        ).unsqueeze(-1)
+                        + obs_start,
+                        "reward": torch.full((length, 1), reward_val),
+                        "done": torch.tensor(
+                            [[False]] * (length - 1) + [[True]], dtype=torch.bool
+                        ),
+                        "terminated": torch.tensor(
+                            [[False]] * (length - 1) + [[True]], dtype=torch.bool
+                        ),
+                        "truncated": torch.zeros((length, 1), dtype=torch.bool),
+                    },
+                },
+                batch_size=[length],
+            )
+
+        ms = MultiStepTransform(n_steps=3, gamma=0.9)
+        rb = ReplayBuffer(storage=LazyTensorStorage(100), transform=ms)
+
+        # Emptying before any write is a safe no-op.
+        rb.empty()
+        assert ms._buffer is None
+
+        rb.extend(_make_episode(obs_start=0.0, reward_val=1.0))
+        assert len(rb) == 2
+        assert ms._buffer is not None
+
+        rb.empty()
+        assert len(rb) == 0
+        assert ms._buffer is None
+
+        ep2 = _make_episode(obs_start=100.0, reward_val=10.0)
+        rb.extend(ep2)
+
+        rb_ref = ReplayBuffer(
+            storage=LazyTensorStorage(100),
+            transform=MultiStepTransform(n_steps=3, gamma=0.9),
+        )
+        rb_ref.extend(ep2)
+
+        assert len(rb) == len(rb_ref) == 2
+        assert_allclose_td(rb[:], rb_ref[:])
+        assert (rb[:]["obs"] >= 100.0).all()
+        expected_r = torch.full((2, 1), 10.0 + 0.9 * 10.0 + 0.81 * 10.0)
+        torch.testing.assert_close(rb[:]["next", "reward"], expected_r)
+
+    def test_multistep_transform_in_compose_replay_buffer_empty(self):
+        ms = MultiStepTransform(n_steps=2, gamma=0.5)
+        identity = lambda td: td  # noqa: E731
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(100),
+            transform=Compose(ms, identity),
+        )
+        ep1 = TensorDict(
+            {
+                "obs": torch.arange(4, dtype=torch.float32).unsqueeze(-1),
+                "next": {
+                    "reward": torch.ones(4, 1),
+                    "done": torch.tensor(
+                        [[False], [False], [False], [True]], dtype=torch.bool
+                    ),
+                },
+            },
+            batch_size=[4],
+        )
+        rb.extend(ep1)
+        assert ms._buffer is not None
+        rb.empty()
+        assert ms._buffer is None
+        ep2 = TensorDict(
+            {
+                "obs": torch.arange(4, dtype=torch.float32).unsqueeze(-1) + 50.0,
+                "next": {
+                    "reward": torch.full((4, 1), 2.0),
+                    "done": torch.tensor(
+                        [[False], [False], [False], [True]], dtype=torch.bool
+                    ),
+                },
+            },
+            batch_size=[4],
+        )
+        rb.extend(ep2)
+        assert len(rb) == 2
+        assert (rb[:]["obs"] >= 50.0).all()
+        torch.testing.assert_close(
+            rb[:]["next", "reward"], torch.tensor([[3.0], [3.0]])
+        )
+
 
 class TestBatchSizeTransform(TransformBase):
     class MyEnv(EnvBase):

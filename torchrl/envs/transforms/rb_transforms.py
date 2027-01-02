@@ -153,6 +153,9 @@ class MultiStepTransform(Transform):
             raise ValueError(self.ENV_ERR)
         self._validated = True
 
+    def _empty(self) -> None:
+        self._buffer = None
+
     def _inv_call(self, tensordict: TensorDictBase) -> TensorDictBase:
         if not self._validated:
             self._validate()
