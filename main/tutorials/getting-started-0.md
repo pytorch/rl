@@ -123,7 +123,7 @@ print(reset_with_action["action"])
 ```
 
 ```
-tensor([1.1812])
+tensor([0.6785])
 ```
 
 We now need to pass this action to the environment.

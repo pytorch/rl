@@ -568,10 +568,10 @@ for i, _ in enumerate(collector):
 
 ```
 0%| | 0/200 [00:00<?, ?it/s]
- 25%|██▌ | 50/200 [00:00<00:01, 96.45it/s]
- 50%|█████ | 100/200 [00:00<00:00, 110.36it/s]
- 75%|███████▌ | 150/200 [00:01<00:00, 114.48it/s]
-100%|██████████| 200/200 [00:01<00:00, 117.03it/s]
+ 25%|██▌ | 50/200 [00:00<00:01, 106.66it/s]
+ 50%|█████ | 100/200 [00:00<00:00, 115.07it/s]
+ 75%|███████▌ | 150/200 [00:01<00:00, 115.91it/s]
+100%|██████████| 200/200 [00:01<00:00, 110.67it/s]
 ```
 
 Let's plot our results:
@@ -606,7 +606,7 @@ how hidden states move through `env.reset`, collection, replay,
 and the loss.
 - The TorchRL documentation can be found [here](https://pytorch.org/rl/).
 
-**Total running time of the script:** (0 minutes 6.544 seconds)
+**Total running time of the script:** (0 minutes 7.245 seconds)
 
 [`Download Jupyter notebook: dqn_with_rnn.ipynb`](../_downloads/28be785bad9a380ed2a853d865b074b9/dqn_with_rnn.ipynb)
 
