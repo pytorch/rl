@@ -30,6 +30,7 @@ from tensordict import (
 )
 from tensordict.base import _NESTED_TENSORS_AS_LISTS
 from tensordict.memmap import MemoryMappedTensor
+from tensordict.utils import unravel_key_to_tuple
 from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 
 from torchrl._utils import _make_ordinal_device, implement_for, logger as torchrl_logger
@@ -151,6 +152,33 @@ def _ensure_cleanup_handlers():
 
 
 from .base import Storage
+
+
+def _collect_slice_writes(
+    src, dst, writes: list[tuple[torch.Tensor, torch.Tensor]]
+) -> bool:
+    # Validate the entire batch before writing. A slice can silently cast a
+    # value or accept an overlapping view that index_put_ would reject.
+    if type(src) is TensorDict and type(dst) is TensorDict:
+        if src.batch_size[1:] != dst.batch_size[1:]:
+            return False
+        for key, value in src.items():
+            if not _collect_slice_writes(value, dst._get_str(key, None), writes):
+                return False
+        return True
+    if (
+        type(src) is torch.Tensor
+        and type(dst) is torch.Tensor
+        and src.dtype == dst.dtype
+        and src.device == dst.device
+        and src.layout == dst.layout == torch.strided
+        and not (src.is_nested or dst.is_nested)
+        and (src.ndim == dst.ndim == 1 or src.shape[1:] == dst.shape[1:])
+        and src.untyped_storage() is not dst.untyped_storage()
+    ):
+        writes.append((dst, src))
+        return True
+    return False
 
 
 class TensorStorage(Storage):
@@ -483,6 +511,34 @@ class TensorStorage(Storage):
         # fragmented trajectory index) key their validity on the revision.
         self._bump_mutation_revision()
 
+    def _content_leaves(self) -> list[torch.Tensor]:
+        storage = self._storage
+        if is_tensor_collection(storage):
+            leaves = storage.values(True, True)
+        else:
+            leaves = tree_flatten(storage)[0]
+        return [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
+
+    def _content_devices(self) -> set[torch.device]:
+        return {leaf.device for leaf in self._content_leaves()}
+
+    def _share_memory_(self) -> None:
+        if not self.initialized:
+            return
+        for leaf in self._content_leaves():
+            if leaf.device.type == "cpu" and not isinstance(leaf, MemoryMappedTensor):
+                leaf.share_memory_()
+
+    def _fork_safe(self) -> bool:
+        if self._compilable or not self.initialized:
+            return True
+        return all(
+            leaf.device.type != "cpu"
+            or leaf.is_shared()
+            or isinstance(leaf, MemoryMappedTensor)
+            for leaf in self._content_leaves()
+        )
+
     def __getstate__(self):
         state = super().__getstate__()
         if get_spawning_popen() is None:
@@ -520,7 +576,7 @@ class TensorStorage(Storage):
             if is_tensor_collection(storage):
                 storage.apply(assert_is_sharable, filter_empty=True)
             else:
-                tree_map(storage, assert_is_sharable)
+                tree_map(assert_is_sharable, storage)
 
         return state
 
@@ -620,6 +676,16 @@ class TensorStorage(Storage):
         *,
         set_cursor: bool = True,
     ):
+        self._set(cursor, data, set_cursor=set_cursor)
+
+    def _set_contiguous(self, index, data, start):
+        # Subclasses can override set() to transform the data or indices.
+        if type(self) in (TensorStorage, LazyTensorStorage) and self.ndim == 1:
+            self._set(index, data, start=start)
+        else:
+            self.set(index, data)
+
+    def _set(self, cursor, data, *, set_cursor=True, start=None):
         if set_cursor:
             self._set_last_cursor(cursor)
 
@@ -650,7 +716,17 @@ class TensorStorage(Storage):
             else:
                 self._init(data)
 
-        if is_tensor_collection(data):
+        # The logical cursor stays a tensor for samplers and checkpoints.
+        # Only the physical assignment uses the writer's contiguous span.
+        if (
+            start is not None
+            and self._storage_keys is None
+            and _collect_slice_writes(data, self._storage, writes := [])
+        ):
+            span = slice(start, start + len(cursor))
+            for dest, source in writes:
+                dest[span] = source
+        elif is_tensor_collection(data):
             # Filter data to only include keys present in storage.
             # _storage_keys is only set when storage is locked (shared memory),
             # so this handles cases where policy outputs extra keys that can't
@@ -828,6 +904,33 @@ class TensorStorage(Storage):
             )
 
         raise RuntimeError("".join(error_parts)) from original_error
+
+    def _get_at_keys(self, index, *keys):
+        # Subclasses can transform rows on read or fetch columns remotely.
+        if type(self) not in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
+            return super()._get_at_keys(index, *keys)
+
+        stop = None if self._is_full else self._len_along_dim0
+        columns = []
+        for key in keys:
+            if key is None:
+                columns.append(None)
+                continue
+            value = self._storage
+            for part in unravel_key_to_tuple(key):
+                # Lazy stacks can hide fields that exist on the selected rows.
+                if not isinstance(value, TensorDict):
+                    return super()._get_at_keys(index, *keys)
+                value = value.get(part, default=None)
+                if value is None:
+                    break
+            # Match get() for negative indices into partially filled storage.
+            if stop is not None and value is not None:
+                value = value[:stop]
+            columns.append(value)
+        return tuple(
+            column[index] if column is not None else None for column in columns
+        )
 
     def get(self, index: int | Sequence[int] | slice) -> Any:
         _storage = self._storage
@@ -1137,7 +1240,7 @@ class LazyTensorStorage(TensorStorage):
     def _wait_for_init(self) -> None:
         # wait till coordinator has initialized
         self._init_event.wait()
-        storage = TensorDict.load_memmap(self._init_directory)
+        storage = TensorDict.load_memmap(self._init_directory, allow_pickle=True)
         self._storage = storage
         self._reconcile_shared_init_device()
         self.initialized = True

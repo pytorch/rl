@@ -9,24 +9,29 @@ import contextlib
 import importlib.util
 import inspect
 import os
+import shutil
 import signal
 import sys
 import tempfile
 import warnings
 from argparse import Namespace
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from copy import deepcopy
+from functools import partial
 from operator import attrgetter
 from os import path, walk
 from time import sleep
+from unittest.mock import MagicMock
 
 import pytest
 import torch
 from torch import nn
 
 _has_tb = importlib.util.find_spec("tensorboard") is not None
+_has_hydra = importlib.util.find_spec("hydra") is not None
 
-from tensordict import TensorDict
+from tensordict import LazyStackedTensorDict, TensorDict, UnbatchedTensor
 from tensordict.nn import (
     NormalParamExtractor,
     ProbabilisticTensorDictModule,
@@ -34,45 +39,92 @@ from tensordict.nn import (
     TensorDictModule,
     TensorDictSequential,
 )
-from torchrl.checkpoint import Checkpoint, CheckpointRotation
+from torchrl.checkpoint import Checkpoint, CheckpointError, CheckpointRotation
+from torchrl.collectors import BaseCollector, Collector
 from torchrl.data import (
     Bounded,
     Composite,
     LazyMemmapStorage,
     LazyTensorStorage,
     ListStorage,
+    OfflineToOnlineReplayBuffer,
+    ReplayBuffer,
+    ReplayBufferEnsemble,
     SamplerWithoutReplacement,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
+    TensorDictRoundRobinWriter,
 )
-from torchrl.envs import Compose, RenameTransform, SerialEnv, TransformedEnv
+from torchrl.envs import (
+    Compose,
+    GymEnv,
+    ParallelEnv,
+    RenameTransform,
+    RewardScaling,
+    SerialEnv,
+    StepCounter,
+    TransformedEnv,
+)
 from torchrl.envs.libs.gym import _has_gym
-from torchrl.modules import GRUModule, ProbabilisticActor, TanhNormal, ValueOperator
+from torchrl.modules import (
+    AdditiveGaussianModule,
+    FlowMatchingPolicy,
+    GRUModule,
+    MLP,
+    OneStepPolicy,
+    ProbabilisticActor,
+    TanhNormal,
+    TdMpc2Planner,
+    ValueOperator,
+)
 from torchrl.objectives import (
     ClipPPOLoss,
     CQLLoss,
+    DQNLoss,
+    FQLLoss,
     HardUpdate,
     LossModule,
     SACLoss,
     SoftUpdate,
+    TdMpc2Loss,
 )
+from torchrl.record import CSVLogger, VideoRecorder
 from torchrl.record.loggers.common import PrefixLogger
 from torchrl.testing import PONG_VERSIONED
-from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv
+from torchrl.testing.mocking_classes import (
+    AddPixelsTransform,
+    ContinuousActionVecMockEnv,
+    CountingEnv,
+    CountingEnvCountPolicy,
+)
 from torchrl.trainers import EvaluatorHook, LogValidationReward, Trainer
 from torchrl.trainers._execution import _Learner
+from torchrl.trainers.algorithms import FQLTrainer
 from torchrl.trainers.algorithms.a2c import A2CTrainer
 from torchrl.trainers.algorithms.cql import CQLTrainer
 from torchrl.trainers.algorithms.ddpg import DDPGTrainer
 from torchrl.trainers.algorithms.dqn import DQNTrainer
 from torchrl.trainers.algorithms.grpo import GRPOTrainer
 from torchrl.trainers.algorithms.iql import IQLTrainer
-from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
+from torchrl.trainers.algorithms.offline_to_online import (
+    OfflineToOnlineReplayBufferHook,
+    OfflineToOnlineTrainer,
+)
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
+from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 from torchrl.trainers.helpers import transformed_env_constructor
+from torchrl.trainers.reward_feedback import (
+    ClaimedPositives,
+    HumanFeedbackLogger,
+    LabelProvenance,
+    OracleAnswerer,
+    RewardFeedbackHook,
+    RewardModelHook,
+    TopConfidence,
+)
 from torchrl.trainers.trainers import (
     _has_tqdm,
     _has_ts,
@@ -91,6 +143,7 @@ from torchrl.trainers.trainers import (
     REWARD_KEY,
     RewardNormalizer,
     SelectKeys,
+    TargetNetUpdaterHook,
     UpdateWeights,
     ValueEstimatorHook,
 )
@@ -837,7 +890,7 @@ class TestLoadFromFile:
             warnings.simplefilter("always")
             trainer.save_trainer(force_save=True)
         assert any(
-            item.category is FutureWarning and "v0.15" in str(item.message)
+            item.category is FutureWarning and "v0.16" in str(item.message)
             for item in caught
         )
         assert any(
@@ -1368,6 +1421,16 @@ class TestOptimizer:
 
 
 class TestLogReward:
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_log_reward_normalizes_hydra_nested_key(self):
+        from omegaconf import ListConfig
+        from torchrl.trainers.algorithms.configs.hooks import _make_log_scalar
+
+        log_reward = _make_log_scalar(ListConfig(["next", "reward"]), "reward")
+        assert log_reward.key == ("next", "reward")
+        td = TensorDict({("next", "reward"): torch.ones(3)}, [3])
+        assert log_reward(td)["reward"] == 1.0
+
     @pytest.mark.parametrize("logname", ["a", "b"])
     @pytest.mark.parametrize("pbar", [True, False])
     @pytest.mark.parametrize("dtype", [torch.float32, torch.int64])
@@ -1526,6 +1589,31 @@ class TestRewardNorm:
         RewardNormalizer.state_dict = RewardNormalizer_state_dict
         RewardNormalizer.load_state_dict = RewardNormalizer_load_state_dict
 
+    @pytest.mark.filterwarnings(
+        "error:TensorDict.load_memmap is loading a pickled:FutureWarning"
+    )
+    def test_reward_norm_save_memmap_pickled_state(self, tmp_path, monkeypatch):
+        # The reward stats are a dict of tensors and floats, which is not
+        # JSON-serializable, so the memmap backend pickles them.
+        monkeypatch.setenv("CKPT_BACKEND", "memmap")
+        torch.manual_seed(0)
+        file = tmp_path / "ckpt"
+        trainer = mocking_trainer(str(file))
+        reward_normalizer = RewardNormalizer()
+        reward_normalizer.register(trainer)
+        td = TensorDict({REWARD_KEY: torch.randn(10, 1)}, [10])
+        trainer._process_batch_hook(td)
+        trainer._process_optim_batch_hook(td)
+        trainer.save_trainer(True)
+
+        trainer2 = mocking_trainer()
+        reward_normalizer2 = RewardNormalizer()
+        reward_normalizer2.register(trainer2)
+        trainer2.load_from_file(file)
+        torch.testing.assert_close(
+            reward_normalizer2.state_dict(), reward_normalizer.state_dict()
+        )
+
 
 def test_masking():
     torch.manual_seed(0)
@@ -1575,6 +1663,70 @@ class TestSubSampler:
         # Every sampled window advances in time within a single trajectory.
         assert (td_out[key1].diff(dim=-1) == 1).all()
         assert (td_out[key1] // 10 == td_out[key1][..., :1] // 10).all()
+
+    @pytest.mark.parametrize("use_mask", [False, True])
+    def test_subsampler_samples_every_window(self, use_mask):
+        td = TensorDict({"t": torch.arange(5).expand(8, 5)}, [8, 5])
+        td["row"] = torch.arange(8)[:, None].expand(8, 5)
+        # A lazy field must agree with the dense row and timestep selection.
+        ids = TensorDict({"id": torch.arange(40).view(8, 5)}, [8, 5])
+        td["next"] = LazyStackedTensorDict.lazy_stack(ids.unbind(0))
+        if use_mask:
+            mask = torch.tensor([True, True, True, True, False]).expand(8, 5)
+            td.set(("collector", "mask"), mask)
+        subsampler = BatchSubSampler(batch_size=1000, sub_traj_len=2)
+        torch.manual_seed(0)
+        td_out = subsampler(td)
+        expected_starts = {0, 1, 2} if use_mask else {0, 1, 2, 3}
+        assert set(td_out["t"][:, 0].tolist()) == expected_starts
+        assert td_out["row"][:, 0].unique().numel() > 1
+        torch.testing.assert_close(
+            td_out["next", "id"], 5 * td_out["row"] + td_out["t"]
+        )
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_subsampler_lazy_eligible_trajectory(self, nested):
+        # Only the second trajectory fits. Its fields and feature widths differ.
+        data = LazyStackedTensorDict(
+            TensorDict({"obs": torch.zeros(4, 3)}, [4]),
+            TensorDict({"obs": torch.ones(4, 2), "extra": torch.arange(4)}, [4]),
+            stack_dim=0,
+        )
+        batch = TensorDict({"next": data}, [2, 4]) if nested else data
+        batch["step"] = torch.arange(8).view(2, 4)
+        batch["scale"] = UnbatchedTensor(torch.ones(2))
+        batch["collector", "mask"] = torch.arange(4) < torch.tensor([[1], [2]])
+        sampler = BatchSubSampler(batch_size=4, sub_traj_len=2, min_sub_traj_len=2)
+        sample = sampler(batch)
+        torch.testing.assert_close(sample["step"], torch.tensor([[4, 5], [4, 5]]))
+        result = sample["next"] if nested else sample
+        torch.testing.assert_close(result["obs"], torch.ones(2, 2, 2))
+        torch.testing.assert_close(result["extra"], torch.tensor([[0, 1], [0, 1]]))
+        sample["scale"].zero_()
+        torch.testing.assert_close(batch["scale"], torch.ones(2))
+
+    @pytest.mark.parametrize("window", [2, 5])
+    def test_subsampler_repeated_windows(self, window):
+        obs = torch.arange(10.0).view(2, 5).T.unsqueeze(0).requires_grad_()
+        td = TensorDict({("next", "obs"): obs}, [1, 5], names=["env", "time"])
+        td["collector", "mask"] = torch.arange(5)[None] < window
+        td.set_non_tensor("metadata", ["original"])
+
+        # Both samples must come from the same window.
+        sample = BatchSubSampler(batch_size=2 * window, sub_traj_len=window)(td)
+        assert sample.names == [None, None]
+        result = sample["next", "obs"]
+        torch.testing.assert_close(result, obs[:, :window].expand(2, -1, -1))
+        result.sum().backward()
+        expected = torch.zeros_like(obs)
+        expected[:, :window] = 2
+        torch.testing.assert_close(obs.grad, expected)
+
+        result[0].detach().zero_()
+        torch.testing.assert_close(result[1], obs[0, :window])
+        assert obs[0, 0, 1] == 5
+        sample["metadata"].append("sample")
+        assert td["metadata"] == ["original"]
 
     def test_subsampler_state_dict(self):
         trainer = mocking_trainer()
@@ -1652,6 +1804,24 @@ class TestTrainerCheckpointComponents:
 
         torch.testing.assert_close(optimizer.state_dict(), expected_state)
 
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_resume_warns_when_reusing_optimizer_state(self, empty):
+        model = nn.Linear(2, 1)
+        optimizer = torch.optim.Adam(model.parameters())
+        trainer = mocking_trainer(
+            optimizer=optimizer, optimization_stepper=DefaultOptimizationStepper()
+        )
+        state = mocking_trainer(optimizer=None).state_dict()
+        if empty:
+            state["optimizer"] = {}
+
+        model(torch.ones(2)).sum().backward()
+        optimizer.step()
+        expected = deepcopy(optimizer.state_dict())
+        with pytest.warns(UserWarning, match="keep the existing optimizer state"):
+            trainer.load_state_dict(state)
+        torch.testing.assert_close(optimizer.state_dict(), expected)
+
     def test_optimizer_hook_roundtrips_optimizer_state(self):
         model = nn.Linear(2, 1)
         optimizer = torch.optim.Adam(model.parameters(), lr=0.25)
@@ -1682,6 +1852,163 @@ class TestTrainerCheckpointComponents:
             checkpoint=Checkpoint(),
         )
         assert "optimizer" in trainer.checkpoint.components
+
+
+@pytest.mark.parametrize("record_frames", [None, 3, 6])
+@pytest.mark.parametrize("record_episodes", [1, 3])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_recorder_episodes(record_frames, record_episodes, batched, truncated):
+    def make_env(length):
+        env = TransformedEnv(
+            CountingEnv(max_steps=100 if truncated else length - 1),
+            RewardScaling(loc=1.0, scale=1.0),
+        )
+        if truncated:
+            env.append_transform(StepCounter(max_steps=length))
+        return env
+
+    if batched:
+        environment = TransformedEnv(
+            SerialEnv(2, [lambda: make_env(2), lambda: make_env(4)])
+        )
+    else:
+        environment = make_env(2)
+    policy = TensorDictModule(torch.ones_like, ["observation"], ["action"])
+    recorder = LogValidationReward(
+        record_interval=2,
+        record_episodes=record_episodes,
+        record_frames=record_frames,
+        frame_skip=2,
+        policy_exploration=policy,
+        environment=environment,
+        log_keys=[("next", "reward"), ("next", "done")],
+    )
+    result = recorder(None)
+    finished = 2 if batched and record_frames != 3 else 1
+    assert result[("next", "done")].sum() == record_episodes * finished
+    assert result["r_evaluation"] == 0.5
+    expected_total = (2.5 if record_frames == 3 else 3.0) if batched else 2.0
+    assert result["total_r_evaluation"] == expected_total
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_recorder_episodes_nonterminating(batched):
+    def make_env(max_steps):
+        return TransformedEnv(
+            CountingEnv(max_steps=max_steps), RewardScaling(loc=1.0, scale=1.0)
+        )
+
+    environment = (
+        TransformedEnv(
+            SerialEnv(2, [lambda: make_env(1), lambda: make_env(float("inf"))])
+        )
+        if batched
+        else make_env(float("inf"))
+    )
+    calls = 0
+
+    def policy(td):
+        nonlocal calls
+        calls += 1
+        assert calls <= 6, "Evaluation exceeded the per-episode step cap"
+        return td.set("action", torch.ones_like(td["observation"]))
+
+    recorder = LogValidationReward(
+        record_interval=1,
+        record_episodes=2,
+        record_frames=3,
+        policy_exploration=policy,
+        environment=environment,
+        log_keys=[("next", "reward"), ("next", "done")],
+    )
+    result = recorder(None)
+    assert calls == 6
+    assert result[("next", "done")].sum() == (2 if batched else 0)
+    assert result["r_evaluation"] == 1.0
+    assert result["total_r_evaluation"] == (2.5 if batched else 3.0)
+
+
+def _make_validation_recorder(env, *, record_interval=1):
+    return LogValidationReward(
+        record_interval=record_interval,
+        record_frames=3,
+        policy_exploration=CountingEnvCountPolicy(env.action_spec),
+        environment=env,
+        suffix="validation",
+    )
+
+
+def test_recorder_direct_transform(tmp_path):
+    class RecordingEnv(CountingEnv):
+        def _step(self, td):
+            data = super()._step(td)
+            data["pixels"] = data["observation"].expand(3, 8, 8)
+            self.transform(data)
+            return data.exclude("pixels")
+
+    env = RecordingEnv()
+    env.transform = VideoRecorder(
+        CSVLogger("eval", log_dir=str(tmp_path)), tag="custom", skip=1, make_grid=False
+    )
+    recorder = _make_validation_recorder(env)
+    recorder(None)
+    video = tmp_path / "eval" / "videos" / "custom_validation_0.pt"
+    frames = torch.load(video, weights_only=True)
+    assert frames[0, :, 0, 0, 0].tolist() == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "make_env",
+    [
+        CountingEnv,
+        pytest.param(partial(SerialEnv, 2, CountingEnv), id="serial"),
+        pytest.param(partial(ParallelEnv, 2, CountingEnv), id="parallel"),
+    ],
+)
+def test_recorder_env_without_transforms(make_env):
+    recorder = _make_validation_recorder(make_env(), record_interval=2)
+    result = recorder(None)
+    assert result["r_evaluation"] == 0
+    assert result["total_r_evaluation"] == 0
+    assert recorder(None) is None  # Skipping must not close the environment twice.
+    assert recorder(None) == result
+
+
+@pytest.mark.parametrize(
+    "env_cls",
+    [
+        SerialEnv,
+        ParallelEnv,
+        pytest.param(partial(ParallelEnv, use_buffers=False), id="parallel-direct"),
+    ],
+)
+def test_recorder_worker_videos(env_cls, tmp_path):
+    def make_env(tag):
+        logger = CSVLogger("eval", log_dir=str(tmp_path))
+        video = VideoRecorder(logger, tag=tag, skip=1, make_grid=False)
+        return TransformedEnv(CountingEnv(), Compose(AddPixelsTransform(), video))
+
+    tags = ("a", "b")
+    env = env_cls(len(tags), [partial(make_env, tag) for tag in tags])
+    recorder = _make_validation_recorder(env)
+    recorder(None)
+    for tag in tags:
+        video = tmp_path / "eval" / "videos" / f"{tag}_validation_0.pt"
+        frames = torch.load(video, weights_only=True)
+        # One reset frame and three steps per worker.
+        torch.testing.assert_close(
+            frames, torch.zeros(1, 4, 3, 8, 8, dtype=torch.uint8)
+        )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"record_frames": 0, "record_episodes": 1}, {"record_episodes": 0}],
+)
+def test_recorder_recording_mode(kwargs):
+    with pytest.raises(ValueError, match="record_frames|record_episodes"):
+        LogValidationReward(record_interval=1, policy_exploration=None, **kwargs)
 
 
 @pytest.mark.skipif(not _has_gym, reason="No gym library")
@@ -1983,6 +2310,14 @@ class _CountingStepper(OptimizationStepper):
         self.calls = state_dict["calls"]
 
 
+class _IncreasingLossStepper(_CountingStepper):
+    """Returns 1.0, 2.0, 3.0, ... as the loss of successive steps."""
+
+    def step(self, trainer: Trainer, sub_batch: TensorDict) -> TensorDict:
+        self.calls += 1
+        return TensorDict({"loss": torch.tensor(float(self.calls))}, [])
+
+
 class TestOptimizationStepper:
     def _make_trainer(self, loss_module, optimization_stepper=None, optimizer=None):
         trainer = Trainer(
@@ -2024,6 +2359,48 @@ class TestOptimizationStepper:
         assert trainer.optim_steps_per_batch == 1
         assert trainer.num_epochs == 2
 
+    @pytest.mark.parametrize("unified", [False, True])
+    def test_resume_without_stepper_state(self, tmp_path, monkeypatch, unified):
+        monkeypatch.setenv("CKPT_BACKEND", "torch")
+        path = tmp_path / "trainer"
+
+        def make_trainer(stepper):
+            loss = TensorDictModule(nn.Linear(2, 1), ["x"], ["loss"], inplace=False)
+            return Trainer(
+                collector=MockingCollector(),
+                total_frames=10,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                optimizer=torch.optim.Adam(loss.parameters()),
+                optimization_stepper=stepper,
+                checkpoint=Checkpoint() if unified else None,
+                save_trainer_file=path,
+            )
+
+        source = make_trainer(None)
+        source.collected_frames = 5
+        source.optim_steps(TensorDict({"x": torch.tensor([1.0, 0.0])}, []))
+        source.save_trainer(force_save=True)
+
+        resumed = make_trainer(DefaultOptimizationStepper(compile={"backend": "eager"}))
+        resumed.load_from_file(path)
+        assert resumed.collected_frames == source.collected_frames
+        batch = TensorDict({"x": torch.tensor([0.0, 1.0])}, [])
+        source.optim_steps(batch)
+        resumed.optim_steps(batch)
+        torch.testing.assert_close(
+            resumed.loss_module.state_dict(), source.loss_module.state_dict()
+        )
+        torch.testing.assert_close(
+            resumed.optimizer.state_dict(), source.optimizer.state_dict()
+        )
+
+        with pytest.raises(
+            CheckpointError if unified else KeyError, match="optimization_stepper"
+        ):
+            make_trainer(_CountingStepper()).load_from_file(path)
+
     def test_stepper_checkpoint_roundtrip(self, tmp_path):
         """Stepper state survives save/load via Trainer checkpointing."""
         os.environ["CKPT_BACKEND"] = "torch"
@@ -2052,6 +2429,37 @@ class TestOptimizationStepper:
         assert stepper2.calls == 5
         sd = torch.load(file)
         assert "optimization_stepper" in sd
+
+    @pytest.mark.parametrize("updates_replay_priority", [False, True])
+    def test_stepper_updates_replay_priority(self, updates_replay_priority):
+        """post_loss ops (e.g. priority updates) run after a stepper's step,
+        unless the stepper updates the replay priorities itself."""
+
+        class TDErrorStepper(_CountingStepper):
+            def step(self, trainer: Trainer, sub_batch: TensorDict) -> TensorDict:
+                self.index = sub_batch.get("index").clone()
+                sub_batch.set("td_error", torch.full(sub_batch.shape, 2.0))
+                return super().step(trainer, sub_batch)
+
+        stepper = TDErrorStepper()
+        stepper.updates_replay_priority = updates_replay_priority
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=stepper,
+        )
+        S = 8
+        replay_buffer = TensorDictPrioritizedReplayBuffer(
+            alpha=0.7, beta=0.5, storage=ListStorage(S)
+        )
+        replay_buffer.extend(TensorDict({"x": torch.randn(S, 3)}, [S]))
+        ReplayBufferTrainer(replay_buffer=replay_buffer, batch_size=4).register(trainer)
+
+        trainer.optim_steps(TensorDict())
+
+        assert stepper.calls == 1
+        for idx in range(S):
+            updated = not updates_replay_priority and idx in stepper.index
+            assert (replay_buffer._sampler._sum_tree[idx] != 1.0) == updated
 
 
 class TestPostOptimCompleteLog:
@@ -2143,6 +2551,107 @@ class TestPostOptimCompleteLog:
         assert "optim_steps" not in trainer._log_dict
         assert "loss" not in trainer._log_dict
 
+    def test_average_losses_span_all_epochs(self):
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_IncreasingLossStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        td = TensorDict({"x": torch.randn(3)}, [])
+        # 3 epochs x 2 steps: losses 1, 2, ..., 6
+        trainer.optim_steps(td, optim_steps_per_batch=2, num_epochs=3)
+
+        torch.testing.assert_close(
+            captured["average_losses"]["loss"], torch.tensor(3.5)
+        )
+
+    def test_average_losses_do_not_overflow_float16(self):
+        class _Float16LossStepper(_CountingStepper):
+            def step(self, trainer, sub_batch):
+                self.calls += 1
+                return TensorDict({"loss": torch.tensor(1024.0, dtype=torch.float16)})
+
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_Float16LossStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        # 2 epochs x 40 steps: 1024 * (num_steps - 1) passes the float16 max
+        # (65504) at num_steps = 65.
+        trainer.optim_steps(TensorDict(), optim_steps_per_batch=40, num_epochs=2)
+
+        torch.testing.assert_close(
+            captured["average_losses"]["loss"],
+            torch.tensor(1024.0, dtype=torch.float16),
+        )
+
+    def test_average_losses_nested_keys(self):
+        class _NestedMetricsStepper(_CountingStepper):
+            def step(self, trainer, sub_batch):
+                self.calls += 1
+                metrics = {"a": torch.tensor(float(self.calls))}
+                # Only the even steps report the nested "b".
+                if self.calls % 2 == 0:
+                    metrics["b"] = torch.tensor(10.0 * self.calls)
+                return TensorDict({"loss": torch.tensor(1.0), "metrics": metrics})
+
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["average_losses"] = average_losses.clone()
+
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=_NestedMetricsStepper(),
+        )
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        trainer.optim_steps(TensorDict(), optim_steps_per_batch=4)
+
+        average_losses = captured["average_losses"]
+        # "a" is reported on steps 1-4, "b" on steps 2 and 4 only.
+        torch.testing.assert_close(average_losses["metrics", "a"], torch.tensor(2.5))
+        torch.testing.assert_close(average_losses["metrics", "b"], torch.tensor(30.0))
+        torch.testing.assert_close(average_losses["loss"], torch.tensor(1.0))
+
+    def test_exhausted_sampler_does_not_count_a_step(self):
+        # PPO-style schedule: each epoch iterates the buffer until the sampler
+        # is exhausted (optim_steps_per_batch=None).
+        captured = {}
+
+        def capture_hook(optim_steps, average_losses):
+            captured["optim_steps"] = optim_steps
+
+        stepper = _CountingStepper()
+        trainer = self._make_trainer(
+            loss_module=_CountingLossModule(),
+            optimization_stepper=stepper,
+        )
+        replay_buffer = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(4),
+            sampler=SamplerWithoutReplacement(),
+            batch_size=2,
+        )
+        rb_trainer = ReplayBufferTrainer(replay_buffer, iterate=True)
+        trainer.register_op("pre_epoch", rb_trainer.extend)
+        trainer.register_op("process_optim_batch", rb_trainer.sample)
+        trainer.register_op("post_optim_complete_log", capture_hook)
+        td = TensorDict({"x": torch.randn(4, 3)}, [4])
+        # 3 epochs x (4 items / batch of 2) = 6 optimizer steps
+        trainer.optim_steps(td, optim_steps_per_batch=None, num_epochs=3)
+
+        assert stepper.calls == 6
+        assert captured["optim_steps"] == 6
+
     @pytest.mark.parametrize(
         "trainer_cls",
         [
@@ -2188,6 +2697,264 @@ class TestPostOptimCompleteLog:
 
 
 class TestDefaultOptimizationStepper:
+    @staticmethod
+    def _trainer(device, **options):
+        class Loss(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.actor_network = nn.Linear(2, 1, device=device)
+                self.register_buffer("count", torch.zeros((), device=device))
+
+            def forward(self, td):
+                self.count.add_(1)
+                pred = self.actor_network(td["agent", "x"])
+                return TensorDict(
+                    {
+                        "loss_actor": pred.square().mean(),
+                        "loss_aux": pred.mean(),
+                        "count": self.count.clone(),
+                        "random": torch.rand((), device=device),
+                    },
+                    [],
+                )
+
+        loss = Loss()
+        optimizer = torch.optim.Adam(loss.parameters(), lr=0.01)
+        return PPOTrainer(
+            collector=MockingCollector(),
+            total_frames=12,
+            frame_skip=1,
+            optim_steps_per_batch=1,
+            loss_module=loss,
+            optimizer=optimizer,
+            optimization_stepper=DefaultOptimizationStepper(["loss_actor"], **options),
+            add_gae=False,
+            clip_norm=0.1,
+            enable_logging=False,
+        )
+
+    def _check_updates(self, device, **options):
+        eager = self._trainer(device)
+        fast = self._trainer(device, **options)
+        fast.loss_module.load_state_dict(eager.loss_module.state_dict())
+        for index in range(4):
+            if index == 2:
+                checkpoint = deepcopy(fast.state_dict())
+                fast.optimizer.zero_grad(set_to_none=True)
+                fast.load_state_dict(checkpoint)
+            data = TensorDict({("agent", "x"): torch.randn(4, 2, device=device)}, [4])
+            torch.manual_seed(10 + index)
+            expected = eager.optimization_stepper.step(eager, data)
+            torch.manual_seed(10 + index)
+            actual = fast.optimization_stepper.step(fast, data)
+            assert expected["grad_norm"].device.type == "cpu"
+            assert expected["grad_norm"].dtype == torch.get_default_dtype()
+            assert actual["grad_norm"].device == data["agent", "x"].device
+            for key, value in expected.items():
+                if key == "grad_norm":
+                    value = value.to(actual[key].device)
+                torch.testing.assert_close(actual[key], value)
+                assert not actual[key].requires_grad
+            torch.testing.assert_close(
+                fast.loss_module.state_dict(), eager.loss_module.state_dict()
+            )
+            torch.testing.assert_close(
+                fast.optimizer.state_dict(), eager.optimizer.state_dict()
+            )
+            if index == 0:
+                first = actual
+                saved = actual.clone()
+        for key in saved.keys():
+            torch.testing.assert_close(first[key], saved[key])
+        return fast
+
+    @pytest.mark.parametrize("compile", [False, {"backend": "eager"}])
+    @pytest.mark.parametrize(
+        "dtype,magnitude,by_norm,limit,expected_grad",
+        [
+            (torch.float16, 512.0, True, None, 512.0),
+            (torch.float16, 512.0, False, 5.0, 5.0),
+            (torch.float16, 512.0, True, 256.0, 1.0),
+            (torch.float32, 2.0**60, True, 256.0, 1.0),
+            (torch.float32, 2.0**122, True, 256.0, 1.0),
+        ],
+    )
+    def test_large_gradients(
+        self, compile, dtype, magnitude, by_norm, limit, expected_grad
+    ):
+        module = TensorDictModule(
+            nn.Linear(65536, 1, bias=False, dtype=dtype), ["x"], ["loss"]
+        )
+        optimizer = torch.optim.SGD(module.parameters(), lr=0.1)
+        compute = DefaultOptimizationStepper(compile=compile).make_forward_backward(
+            module, optimizer, clip_grad_norm=by_norm, clip_norm=limit
+        )
+        metrics = compute(
+            TensorDict({"x": torch.full((65536,), magnitude, dtype=dtype)}, [])
+        )
+        torch.testing.assert_close(metrics["grad_norm"], torch.tensor(256 * magnitude))
+        grad = module.module.weight.grad
+        torch.testing.assert_close(grad, torch.full_like(grad, expected_grad))
+
+    def test_eager_grad_norm_uses_default_dtype(self):
+        trainer = self._trainer("cpu")
+        trainer.loss_module.double()
+        data = TensorDict({("agent", "x"): torch.ones(4, 2, dtype=torch.double)}, [4])
+        metrics = trainer.optimization_stepper.step(trainer, data)
+        assert metrics["grad_norm"].dtype == torch.get_default_dtype()
+
+    def test_compiled_ppo_stepper(self):
+        trainer = self._check_updates("cpu", compile={"backend": "eager"})
+        scheduler = torch.optim.lr_scheduler.StepLR(
+            trainer.optimizer, step_size=1, gamma=0.5
+        )
+        LRSchedulerHook(scheduler, interval="optim").register(trainer)
+        trainer.optim_steps(
+            TensorDict({("agent", "x"): torch.randn(4, 2)}, [4]),
+            optim_steps_per_batch=1,
+            num_epochs=1,
+        )
+        assert trainer.optimizer.param_groups[0]["lr"] == pytest.approx(0.005)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    @pytest.mark.parametrize("compile", [False, {"backend": "eager"}])
+    def test_cudagraph_updates(self, compile):
+        trainer = self._check_updates(
+            "cuda", cudagraph=True, compile=compile, warmup_steps=2
+        )
+        changed = TensorDict({("agent", "x"): torch.randn(3, 2, device="cuda")}, [3])
+        with pytest.raises(ValueError, match="must stay fixed"):
+            trainer.optimization_stepper.step(trainer, changed)
+
+        if compile:
+            grad = next(trainer.loss_module.parameters()).grad
+            grad.set_(torch.zeros_like(grad))
+        else:
+            trainer.optimizer.zero_grad(set_to_none=True)
+        with pytest.raises(RuntimeError, match="gradient buffers changed"):
+            trainer.optimization_stepper.step(
+                trainer,
+                TensorDict({("agent", "x"): torch.randn(4, 2, device="cuda")}, [4]),
+            )
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_capture_rejects_batch_writeback(self):
+        trainer = self._trainer("cuda", cudagraph=True)
+        data = TensorDict({("agent", "x"): torch.randn(4, 2, device="cuda")}, [4])
+
+        def write_priority(module, args, output):
+            args[0].set("td_error", args[0]["agent", "x"].sum(-1))
+
+        trainer.loss_module.register_forward_hook(write_priority)
+        rng = torch.cuda.get_rng_state()
+        with pytest.raises(RuntimeError, match="must not modify"):
+            trainer.optimization_stepper.step(trainer, data)
+        assert "td_error" not in data.keys()
+        assert not trainer.optimizer.state
+        assert trainer.loss_module.count.item() == 0
+        assert torch.equal(torch.cuda.get_rng_state(), rng)
+
+    def test_standalone_update(self):
+        self._check_standalone("cpu", compile={"backend": "eager"})
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_standalone_capture(self):
+        self._check_standalone("cuda", cudagraph=True)
+
+    def _check_standalone(self, device, **options):
+        trainer = self._trainer(device)
+        module = deepcopy(trainer.loss_module)
+        optimizer = torch.optim.Adam(module.parameters(), lr=0.01)
+        stepper = DefaultOptimizationStepper(["loss_actor"], **options)
+        compute = stepper.make_forward_backward(module, optimizer, clip_norm=0.1)
+        batch = TensorDict({("agent", "x"): torch.ones(8, 2, device=device)}, [8])
+        for lr in (0.1, 0.01):
+            metrics = compute(batch)
+            assert not metrics["loss_actor"].requires_grad
+            torch.testing.assert_close(
+                optimizer.state_dict(), trainer.optimizer.state_dict()
+            )
+            trainer.optimizer.param_groups[0]["lr"] = optimizer.param_groups[0][
+                "lr"
+            ] = lr
+            optimizer.step()
+            trainer.optimization_stepper.step(trainer, batch)
+            torch.testing.assert_close(
+                module.state_dict(), trainer.loss_module.state_dict()
+            )
+            torch.testing.assert_close(
+                optimizer.state_dict(), trainer.optimizer.state_dict()
+            )
+        if options.get("cudagraph"):
+            module.actor_network.eval()
+            with pytest.raises(ValueError, match="training modes"):
+                compute(batch)
+            module.actor_network.train()
+            module.count = module.count.clone()
+            with pytest.raises(RuntimeError, match="parameters or buffers changed"):
+                compute(batch)
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_capture_expanded_buffer_and_grad_layout(self):
+        trainer = self._trainer("cuda", cudagraph=True, warmup_steps=2)
+        module = trainer.loss_module
+        module.register_buffer("expanded", torch.ones(1, device="cuda").expand(4))
+        batch = TensorDict({("agent", "x"): torch.ones(4, 2, device="cuda")}, [4])
+        trainer.optimization_stepper.step(trainer, batch)
+        torch.testing.assert_close(module.count, module.count.new_ones(()))
+        torch.testing.assert_close(module.expanded, torch.ones_like(module.expanded))
+        module.actor_network.weight.grad.t_()
+        with pytest.raises(RuntimeError, match="gradient buffers changed"):
+            trainer.optimization_stepper.step(trainer, batch)
+
+    def test_capture_requirements(self):
+        with pytest.raises(ValueError, match="warmup_steps"):
+            DefaultOptimizationStepper(warmup_steps=0)
+        with pytest.raises(ValueError, match="compiler CUDA graphs"):
+            DefaultOptimizationStepper(
+                cudagraph=True, compile={"mode": "reduce-overhead"}
+            )
+        trainer = self._trainer("cpu", cudagraph=True)
+        with pytest.raises(ValueError, match="detached CUDA tensors"):
+            trainer.optimization_stepper.step(
+                trainer, TensorDict({"x": torch.ones(2)}, [2])
+            )
+
+    def test_returns_detached_metrics(self):
+        model = nn.Linear(1, 1, bias=False)
+
+        class LossWithMetric(nn.Module):
+            def forward(self, td):
+                prediction = model(td["x"])
+                return TensorDict(
+                    {
+                        "loss": prediction.square().mean(),
+                        "metric": prediction.mean(),
+                    },
+                    [],
+                )
+
+        stepper = DefaultOptimizationStepper()
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=LossWithMetric(),
+            optimizer=torch.optim.SGD(model.parameters(), lr=1e-3),
+            optimization_stepper=stepper,
+        )
+        trainer._pbar_str = OrderedDict()
+
+        metrics = stepper.step(trainer, TensorDict({"x": torch.ones(2, 1)}, []))
+
+        assert not metrics["loss"].requires_grad
+        assert not metrics["metric"].requires_grad
+
     def test_loss_components_partial(self):
         torch.manual_seed(0)
         x = torch.randn(5, 10)
@@ -2583,6 +3350,32 @@ class TestOnPolicyTargetNetUpdater:
         assert any(
             not torch.allclose(after.get(key), current.get(key)) for key in before
         )
+
+
+class TestTrainerHookRegistration:
+    def test_target_net_updater_steps_after_every_optim_step(self):
+        loss_module = DQNLoss(
+            TensorDictModule(nn.Linear(3, 2), ["observation"], ["action_value"]),
+            action_space="one-hot",
+            delay_value=True,
+        )
+        updater = HardUpdate(loss_module, value_network_update_interval=100)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=3,
+            loss_module=loss_module,
+            optimization_stepper=_CountingStepper(),
+        )
+        trainer._pbar_str = OrderedDict()
+        hook = TargetNetUpdaterHook(updater)
+        with pytest.warns(UserWarning, match="registers the hook at 'post_optim'"):
+            hook.register(trainer, "target_net_updater")
+
+        trainer.optim_steps(TensorDict())
+
+        assert updater.counter == 3
 
 
 class TestValueEstimatorHook:
@@ -3397,6 +4190,46 @@ class TestGRPOTrainer:
         assert stepper.optimizer_step_count == 2
         assert sender.update_calls == 1
 
+    @pytest.mark.parametrize(
+        "micro_steps, expected_loss, expected_norm, expected_weight",
+        [(2, 10.0, 10.0, 0.05), (4, 9.753125, 9.875, 0.1)],
+    )
+    def test_gradient_accumulation_within_a_batch(
+        self, micro_steps, expected_loss, expected_norm, expected_weight
+    ):
+        # Every second micro-step steps the optimizer and reports grad_norm; the
+        # others don't report it. Four micro-steps report two different norms
+        # (10 and 9.75), so they also check that each key is averaged over the
+        # steps that reported it.
+        model = nn.Linear(1, 1, bias=False)
+        nn.init.zeros_(model.weight)
+        collector = MockingIterableCollector([_make_grpo_batch()])
+        collector.init_random_frames = 0
+        with pytest.warns(UserWarning, match="experimental"):
+            trainer = GRPOTrainer(
+                collector=collector,
+                total_frames=2,
+                frame_skip=1,
+                optim_steps_per_batch=micro_steps,
+                loss_module=_GRPORegressionLoss(model),
+                optimizer=torch.optim.SGD(model.parameters(), lr=0.05),
+                gradient_accumulation_steps=2,
+                progress_bar=False,
+            )
+        reported = {}
+
+        def capture(optim_steps, average_losses):
+            reported.update(average_losses.to_dict())
+
+        trainer.register_op("post_optim_complete_log", capture)
+
+        trainer.train()
+
+        assert trainer.optimization_stepper.optimizer_step_count == micro_steps // 2
+        assert reported["loss_objective"] == pytest.approx(expected_loss)
+        assert reported["grad_norm"] == pytest.approx(expected_norm)
+        assert model.weight.item() == pytest.approx(expected_weight)
+
     def test_buffer_writing_collector_trains_from_replay_buffer(self):
         # LLM collectors created with a replay_buffer write to it directly and
         # yield None; the trainer must sample from the buffer and track frames
@@ -3570,6 +4403,1799 @@ class TestGRPOTrainer:
             stepper.step(trainer, _make_grpo_batch())
 
 
+def _make_tdmpc2_loss_for_stepper():
+    from hydra.utils import instantiate
+
+    from torchrl.trainers.algorithms.configs import (
+        TdMpc2PolicyPriorConfig,
+        TdMpc2QEnsembleConfig,
+        TdMpc2WorldModelConfig,
+    )
+
+    world_model = instantiate(
+        TdMpc2WorldModelConfig(
+            observation_dim=5,
+            action_dim=2,
+            latent_dim=8,
+            encoder_dim=12,
+            mlp_dim=16,
+            simnorm_dim=4,
+            num_bins=5,
+        )
+    )
+    policy_prior = instantiate(
+        TdMpc2PolicyPriorConfig(latent_dim=8, action_dim=2, mlp_dim=16)
+    )
+    q_ensemble = instantiate(
+        TdMpc2QEnsembleConfig(
+            latent_dim=8,
+            action_dim=2,
+            mlp_dim=16,
+            num_q=2,
+            num_bins=5,
+            dropout=0.0,
+        )
+    )
+    return TdMpc2Loss(world_model, policy_prior, q_ensemble, horizon=3)
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+class TestTdMpc2OptimizationStepper:
+    def test_step(self):
+        loss = _make_tdmpc2_loss_for_stepper()
+        optimizer_model = torch.optim.Adam(
+            [*loss.world_model.parameters(), *loss.q_ensemble.q_params.parameters()],
+            lr=1e-3,
+        )
+        optimizer_actor = torch.optim.Adam(loss.policy_prior.parameters(), lr=1e-3)
+        stepper = TdMpc2OptimizationStepper(
+            loss,
+            optimizer_model,
+            optimizer_actor,
+            target_tau=0.5,
+        )
+        batch_size = [2, loss.horizon]
+        sample = TensorDict(
+            {
+                "observation": torch.randn(*batch_size, 5),
+                "action": torch.randn(*batch_size, 2).tanh(),
+                ("next", "observation"): torch.randn(*batch_size, 5),
+                ("next", "reward"): torch.randn(*batch_size, 1),
+                ("next", "terminated"): torch.zeros(*batch_size, 1),
+            },
+            batch_size=batch_size,
+        )
+
+        world_model_before = [
+            parameter.detach().clone() for parameter in loss.world_model.parameters()
+        ]
+        q_before = [
+            parameter.detach().clone()
+            for parameter in loss.q_ensemble.q_params.parameters()
+        ]
+        actor_before = [
+            parameter.detach().clone() for parameter in loss.policy_prior.parameters()
+        ]
+        target_before = [
+            parameter.detach().clone()
+            for parameter in loss.q_ensemble.target_q_params.parameters()
+        ]
+        trainer = Namespace(
+            loss_module=loss,
+            process_group=None,
+            target_net_updater=None,
+            clip_grad_norm=True,
+            clip_norm=20.0,
+        )
+        loss.eval()
+        metrics = stepper.step(trainer, sample)
+
+        assert stepper.update_count == 1
+        assert not loss.training
+        assert metrics["pi_entropy"].ndim == 0
+        assert metrics["pi_scaled_entropy"].ndim == 0
+        assert any(
+            not torch.equal(before, after)
+            for before, after in zip(world_model_before, loss.world_model.parameters())
+        )
+        assert any(
+            not torch.equal(before, after)
+            for before, after in zip(q_before, loss.q_ensemble.q_params.parameters())
+        )
+        assert any(
+            not torch.equal(before, after)
+            for before, after in zip(actor_before, loss.policy_prior.parameters())
+        )
+        for before, target, online in zip(
+            target_before,
+            loss.q_ensemble.target_q_params.parameters(),
+            loss.q_ensemble.q_params.parameters(),
+        ):
+            torch.testing.assert_close(target, before.lerp(online, 0.5))
+        torch.testing.assert_close(
+            metrics["loss_model"],
+            metrics["loss_consistency"]
+            + metrics["loss_reward"]
+            + metrics["loss_value"],
+        )
+
+
+_TDMPC2_OBSERVATION_DIM = 5
+_TDMPC2_ACTION_DIM = 2
+_TDMPC2_LATENT_DIM = 8
+_TDMPC2_HORIZON = 3
+
+
+class _TdMpc2Collector:
+    total_frames = 100
+    init_random_frames = 0
+
+    def update_policy_weights_(self, weights=None):
+        del weights
+
+    def set_seed(self, seed, **kwargs):
+        return seed
+
+    def shutdown(self):
+        pass
+
+    def state_dict(self):
+        return {}
+
+    def load_state_dict(self, state_dict):
+        del state_dict
+
+
+class _TdMpc2BatchCollector(_TdMpc2Collector):
+    init_random_frames = 32
+
+    def __init__(self, batches):
+        self.batches = batches
+        self.shutdown_called = False
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def shutdown(self):
+        self.shutdown_called = True
+
+
+class _TdMpc2FactoryCollector(_TdMpc2Collector):
+    def __init__(self, policy, total_frames=100, auto_register_policy_transforms=False):
+        self.policy = policy
+        self.total_frames = total_frames
+        self.auto_register_policy_transforms = auto_register_policy_transforms
+
+
+def _tdmpc2_make_factory_collector(*, policy, total_frames=100, **kwargs):
+    return _TdMpc2FactoryCollector(policy, total_frames=total_frames, **kwargs)
+
+
+def _tdmpc2_make_loss():
+    from hydra.utils import instantiate
+
+    from torchrl.trainers.algorithms.configs import (
+        TdMpc2PolicyPriorConfig,
+        TdMpc2QEnsembleConfig,
+        TdMpc2WorldModelConfig,
+    )
+
+    world_model = instantiate(
+        TdMpc2WorldModelConfig(
+            observation_dim=_TDMPC2_OBSERVATION_DIM,
+            action_dim=_TDMPC2_ACTION_DIM,
+            latent_dim=_TDMPC2_LATENT_DIM,
+            encoder_dim=12,
+            mlp_dim=16,
+            simnorm_dim=4,
+            num_bins=5,
+        )
+    )
+    policy_prior = instantiate(
+        TdMpc2PolicyPriorConfig(
+            latent_dim=_TDMPC2_LATENT_DIM,
+            action_dim=_TDMPC2_ACTION_DIM,
+            mlp_dim=16,
+        )
+    )
+    q_ensemble = instantiate(
+        TdMpc2QEnsembleConfig(
+            latent_dim=_TDMPC2_LATENT_DIM,
+            action_dim=_TDMPC2_ACTION_DIM,
+            mlp_dim=16,
+            num_q=2,
+            num_bins=5,
+            dropout=0.0,
+        )
+    )
+    return TdMpc2Loss(
+        world_model,
+        policy_prior,
+        q_ensemble,
+        horizon=_TDMPC2_HORIZON,
+        discount=0.97,
+        rho=0.5,
+    )
+
+
+def _tdmpc2_make_planner(loss):
+    return TdMpc2Planner(
+        loss.world_model,
+        loss.policy_prior,
+        loss.q_ensemble,
+        horizon=loss.horizon,
+        discount=loss.discount.item(),
+        num_samples=4,
+        num_elites=2,
+        num_pi_trajs=1,
+        iterations=1,
+    )
+
+
+def _tdmpc2_make_raw_batch(num_episodes=4):
+    num_items = num_episodes * _TDMPC2_HORIZON
+    terminated = torch.zeros(num_items, dtype=torch.bool)
+    terminated[_TDMPC2_HORIZON - 1 :: _TDMPC2_HORIZON] = True
+    truncated = torch.zeros_like(terminated)
+    return TensorDict(
+        {
+            "observation": torch.randn(num_items, _TDMPC2_OBSERVATION_DIM),
+            "action": torch.randn(num_items, _TDMPC2_ACTION_DIM),
+            ("next", "observation"): torch.randn(num_items, _TDMPC2_OBSERVATION_DIM),
+            ("next", "reward"): torch.randn(num_items, 1),
+            ("next", "terminated"): terminated.unsqueeze(-1),
+            ("next", "truncated"): truncated.unsqueeze(-1),
+            ("next", "done"): terminated.unsqueeze(-1),
+            "episode": torch.arange(num_episodes).repeat_interleave(_TDMPC2_HORIZON),
+        },
+        batch_size=[num_items],
+    )
+
+
+def _tdmpc2_make_replay_buffer(num_episodes=4, batch_size=2, strict_length=True):
+    from torchrl.data import LazyTensorStorage, ReplayBuffer, SliceSampler
+
+    return ReplayBuffer(
+        storage=LazyTensorStorage(num_episodes * _TDMPC2_HORIZON),
+        sampler=SliceSampler(
+            slice_len=_TDMPC2_HORIZON,
+            output_layout="batch_time",
+            end_key=("next", "done"),
+            truncated_key=("next", "truncated"),
+            strict_length=strict_length,
+            init_key=None,
+        ),
+        batch_size=batch_size * _TDMPC2_HORIZON,
+    )
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+class TestTdMpc2Trainer:
+    def test_replay_optimization(self):
+        loss = _tdmpc2_make_loss()
+        replay_buffer = _tdmpc2_make_replay_buffer()
+        trainer = TdMpc2Trainer(
+            collector=_TdMpc2Collector(),
+            total_frames=100,
+            loss_module=loss,
+            planner=_tdmpc2_make_planner(loss),
+            optimizer_model=torch.optim.SGD(
+                [
+                    *loss.world_model.parameters(),
+                    *loss.q_ensemble.q_params.parameters(),
+                ],
+                lr=1e-3,
+            ),
+            optimizer_actor=torch.optim.SGD(loss.policy_prior.parameters(), lr=1e-3),
+            replay_buffer=replay_buffer,
+            batch_size=2,
+            progress_bar=False,
+        )
+
+        batch = _tdmpc2_make_raw_batch()
+        trainer._process_batch_hook(batch)
+        trainer.optim_steps(batch)
+
+        assert trainer.optimization_stepper.update_count == 1
+        assert trainer._tdmpc2_replay_buffer is not None
+        sampled = trainer._tdmpc2_replay_buffer.replay_buffer.sample()
+        assert sampled.batch_size == torch.Size([2, _TDMPC2_HORIZON])
+        assert torch.isfinite(sampled["next", "reward"]).all()
+
+    def test_seed_schedule(self):
+        loss = _tdmpc2_make_loss()
+        batches = []
+        for index in range(3):
+            batch = _tdmpc2_make_raw_batch()
+            batch["episode"] += index * 4
+            batch.set(
+                ("collector", "mask"),
+                torch.ones(batch.batch_size[0], dtype=torch.bool),
+            )
+            batches.append(batch)
+        collector = _TdMpc2BatchCollector(batches)
+        trainer = TdMpc2Trainer(
+            collector=collector,
+            total_frames=36,
+            loss_module=loss,
+            planner=_tdmpc2_make_planner(loss),
+            optimizer_model=torch.optim.SGD(
+                [
+                    *loss.world_model.parameters(),
+                    *loss.q_ensemble.q_params.parameters(),
+                ],
+                lr=1e-3,
+            ),
+            optimizer_actor=torch.optim.SGD(loss.policy_prior.parameters(), lr=1e-3),
+            replay_buffer=_tdmpc2_make_replay_buffer(num_episodes=12),
+            batch_size=2,
+            seed_pretrain_steps=3,
+            progress_bar=False,
+        )
+
+        trainer.train()
+
+        assert trainer.collected_frames == 36
+        assert trainer._optim_count == 3
+        assert trainer.optimization_stepper.update_count == 3
+        assert trainer.collector.shutdown_called
+
+    def test_checkpoint_roundtrip(self, tmp_path):
+        path = tmp_path / "tdmpc2-checkpoint"
+        source_loss = _tdmpc2_make_loss()
+        source = TdMpc2Trainer(
+            collector=_TdMpc2Collector(),
+            total_frames=100,
+            loss_module=source_loss,
+            planner=_tdmpc2_make_planner(source_loss),
+            optimizer_model=torch.optim.Adam(
+                [
+                    *source_loss.world_model.parameters(),
+                    *source_loss.q_ensemble.q_params.parameters(),
+                ],
+                lr=1e-3,
+            ),
+            optimizer_actor=torch.optim.Adam(
+                source_loss.policy_prior.parameters(), lr=1e-3
+            ),
+            replay_buffer=_tdmpc2_make_replay_buffer(),
+            batch_size=2,
+            progress_bar=False,
+            seed_pretrain_steps=3,
+            checkpoint=Checkpoint(format="directory"),
+            save_trainer_file=path,
+        )
+        batch = _tdmpc2_make_raw_batch()
+        source._process_batch_hook(batch)
+        source.collected_frames = 4
+        source.optim_steps(batch)
+        source.collected_frames = 7
+        source.save_trainer(force_save=True)
+
+        restored_loss = _tdmpc2_make_loss()
+        restored = TdMpc2Trainer(
+            collector=_TdMpc2Collector(),
+            total_frames=100,
+            loss_module=restored_loss,
+            planner=_tdmpc2_make_planner(restored_loss),
+            optimizer_model=torch.optim.Adam(
+                [
+                    *restored_loss.world_model.parameters(),
+                    *restored_loss.q_ensemble.q_params.parameters(),
+                ],
+                lr=1e-3,
+            ),
+            optimizer_actor=torch.optim.Adam(
+                restored_loss.policy_prior.parameters(), lr=1e-3
+            ),
+            replay_buffer=_tdmpc2_make_replay_buffer(),
+            batch_size=2,
+            progress_bar=False,
+            seed_pretrain_steps=3,
+            checkpoint=Checkpoint(),
+        )
+        restored.load_from_file(path)
+
+        assert restored.collected_frames == 7
+        assert restored._optim_count == source._optim_count == 3
+        assert restored.optimization_stepper.update_count == 3
+        assert not restored._seed_pretraining_pending()
+        assert len(restored._tdmpc2_replay_buffer.replay_buffer) == len(
+            source._tdmpc2_replay_buffer.replay_buffer
+        )
+        for parameter, restored_parameter in zip(
+            source.loss_module.parameters(), restored.loss_module.parameters()
+        ):
+            torch.testing.assert_close(parameter, restored_parameter)
+
+        torch.manual_seed(2718)
+        source.optim_steps(batch)
+        torch.manual_seed(2718)
+        restored.optim_steps(batch)
+
+        assert (
+            restored.optimization_stepper.update_count
+            == source.optimization_stepper.update_count
+        )
+        assert restored._optim_count == source._optim_count
+        torch.testing.assert_close(
+            source.loss_module.state_dict(),
+            restored.loss_module.state_dict(),
+            atol=1e-6,
+            rtol=1e-6,
+        )
+        torch.testing.assert_close(
+            source.optimization_stepper.state_dict(),
+            restored.optimization_stepper.state_dict(),
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+    @pytest.mark.parametrize("with_collector_mask", [False, True])
+    def test_timeout_flags(self, with_collector_mask):
+        loss = _tdmpc2_make_loss()
+        replay_buffer = _tdmpc2_make_replay_buffer(num_episodes=1, batch_size=1)
+        trainer = TdMpc2Trainer(
+            collector=_TdMpc2Collector(),
+            total_frames=100,
+            loss_module=loss,
+            planner=_tdmpc2_make_planner(loss),
+            optimizer_model=torch.optim.SGD(
+                [
+                    *loss.world_model.parameters(),
+                    *loss.q_ensemble.q_params.parameters(),
+                ],
+                lr=1e-3,
+            ),
+            optimizer_actor=torch.optim.SGD(loss.policy_prior.parameters(), lr=1e-3),
+            replay_buffer=replay_buffer,
+            batch_size=1,
+            progress_bar=False,
+        )
+        truncated = torch.zeros(_TDMPC2_HORIZON, 1, dtype=torch.bool)
+        truncated[-1] = True
+        batch = TensorDict(
+            {
+                "observation": torch.randn(_TDMPC2_HORIZON, 1, _TDMPC2_OBSERVATION_DIM),
+                "action": torch.randn(_TDMPC2_HORIZON, 1, _TDMPC2_ACTION_DIM),
+                "episode": torch.zeros(_TDMPC2_HORIZON, 1, dtype=torch.long),
+                ("next", "observation"): torch.randn(
+                    _TDMPC2_HORIZON, 1, _TDMPC2_OBSERVATION_DIM
+                ),
+                ("next", "reward"): torch.randn(_TDMPC2_HORIZON, 1, 1),
+                ("next", "terminated"): torch.zeros(
+                    _TDMPC2_HORIZON, 1, 1, dtype=torch.bool
+                ),
+                ("next", "truncated"): truncated,
+                ("next", "done"): truncated,
+            },
+            batch_size=[_TDMPC2_HORIZON, 1],
+        )
+        if with_collector_mask:
+            batch.set(
+                ("collector", "mask"),
+                torch.ones(_TDMPC2_HORIZON, 1, dtype=torch.bool),
+            )
+
+        trainer._process_batch_hook(batch)
+        sample = replay_buffer.sample()
+
+        assert sample.batch_size == torch.Size([1, _TDMPC2_HORIZON])
+        assert not sample["next", "truncated"][..., :-1].any()
+        assert sample["next", "truncated"][..., -1].all()
+        assert not sample["next", "terminated"][..., -1].any()
+        assert sample["next", "done"][..., -1].all()
+
+    @pytest.mark.parametrize(
+        "sampler_kwargs, error",
+        [
+            ({"slice_len": _TDMPC2_HORIZON - 1}, "slice_len"),
+            ({"slice_len": _TDMPC2_HORIZON, "output_layout": "flat"}, "output_layout"),
+            (
+                {
+                    "slice_len": _TDMPC2_HORIZON,
+                    "strict_length": False,
+                    "output_layout": "batch_time",
+                },
+                "strict_length",
+            ),
+            (
+                {
+                    "slice_len": _TDMPC2_HORIZON,
+                    "strict_length": False,
+                    "pad_output": True,
+                    "output_layout": "batch_time",
+                },
+                "strict_length",
+            ),
+            ({"num_slices": 2, "output_layout": "batch_time"}, "slice_len"),
+        ],
+    )
+    def test_replay_validation(self, sampler_kwargs, error):
+        from torchrl.data import LazyTensorStorage, ReplayBuffer, SliceSampler
+
+        loss = _tdmpc2_make_loss()
+        replay_buffer = ReplayBuffer(
+            storage=LazyTensorStorage(16),
+            sampler=SliceSampler(
+                end_key=("next", "done"),
+                truncated_key=("next", "truncated"),
+                init_key=None,
+                **sampler_kwargs,
+            ),
+            batch_size=2 * _TDMPC2_HORIZON,
+        )
+        with pytest.raises((TypeError, ValueError), match=error):
+            TdMpc2Trainer(
+                collector=_TdMpc2Collector(),
+                total_frames=100,
+                loss_module=loss,
+                planner=_tdmpc2_make_planner(loss),
+                optimizer_model=torch.optim.SGD(
+                    [
+                        *loss.world_model.parameters(),
+                        *loss.q_ensemble.q_params.parameters(),
+                    ],
+                    lr=1e-3,
+                ),
+                optimizer_actor=torch.optim.SGD(
+                    loss.policy_prior.parameters(), lr=1e-3
+                ),
+                replay_buffer=replay_buffer,
+                batch_size=2,
+                progress_bar=False,
+            )
+
+
+def _feedback_ensemble(capacity: int = 16) -> ReplayBufferEnsemble:
+    members = [
+        TensorDictReplayBuffer(
+            storage=LazyTensorStorage(capacity),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+        )
+        for _ in range(2)
+    ]
+    return ReplayBufferEnsemble(
+        *members, routing_key="route", routing_mode="mask", fractions=[0.5, 0.5]
+    )
+
+
+def _feedback_batch(reward, success, observation=None, terminated=None, truncated=None):
+    n = len(reward)
+    reward = torch.tensor(reward, dtype=torch.bool).unsqueeze(-1)
+    terminated = (
+        reward.clone() if terminated is None else torch.tensor(terminated).unsqueeze(-1)
+    )
+    truncated = (
+        torch.zeros(n, 1, dtype=torch.bool)
+        if truncated is None
+        else torch.tensor(truncated).unsqueeze(-1)
+    )
+    data = TensorDict(
+        {
+            ("next", "observation"): observation
+            if observation is not None
+            else torch.arange(n, dtype=torch.float).unsqueeze(-1),
+            ("next", "reward"): reward.float(),
+            ("next", "done"): terminated | truncated,
+            ("next", "terminated"): terminated,
+            ("next", "truncated"): truncated,
+            ("next", "success"): torch.tensor(success, dtype=torch.bool).unsqueeze(-1),
+            ("next", "success_prob"): reward.float(),
+        },
+        [n],
+    )
+    return LabelProvenance()(data)
+
+
+def _write(replay, data, copy):
+    data = data.clone()
+    data.set("intervention", torch.tensor(copy).unsqueeze(-1))
+    hook = OfflineToOnlineReplayBufferHook(replay, offline_copy_key="intervention")
+    return hook.extend(data)
+
+
+def _stored(member, key):
+    return member.storage.get(torch.arange(len(member))).get(key).reshape(-1).tolist()
+
+
+class _ThresholdClassifier(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(()))
+
+    def logits(self, observation):
+        return self.scale * (observation[..., :1] - 2.5)
+
+    def forward(self, observation):
+        prob = torch.sigmoid(self.logits(observation))
+        return prob, prob > 0.5
+
+
+def _feedback_trainer(replay):
+    loss = make_fql_loss()
+    return OfflineToOnlineTrainer(
+        loss_module=loss,
+        optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+        replay_buffer=replay,
+        target_net_updater=SoftUpdate(loss, tau=0.1),
+        offline_copy_key="intervention",
+        enable_logging=False,
+        progress_bar=False,
+    )
+
+
+def _collect(trainer, data, intervention=None):
+    data = data.clone()
+    if intervention is None:
+        intervention = [False] * data.shape[0]
+    data.set("intervention", torch.tensor(intervention).unsqueeze(-1))
+    trainer.optim_steps(data, optim_steps_per_batch=0)
+
+
+class TestRewardFeedback:
+    def test_answers_keep_observations_from_the_checked_generation(self, monkeypatch):
+        replay = _feedback_ensemble(capacity=1)
+        batch = _write(
+            replay,
+            _feedback_batch([1], [0], observation=torch.tensor([[4.0]])),
+            [False],
+        )
+        replacement = _feedback_batch([1], [1], observation=torch.tensor([[8.0]]))
+        hook = RewardFeedbackHook(
+            replay,
+            TensorDictModule(
+                nn.Identity(), in_keys=[("next", "observation")], out_keys=["score"]
+            ),
+            OracleAnswerer(),
+            rate=1000.0,
+        )
+        member = replay[1]
+        generations_of = member.writer.generations_of
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            overwrites = []
+
+            def overwrite_after_generation_read(index):
+                generation = generations_of(index)
+                if not overwrites:
+                    overwrites.append(executor.submit(member.extend, replacement))
+                    try:
+                        overwrites[0].result(timeout=0.1)
+                    except FuturesTimeoutError:
+                        pass  # A consistent read holds the writer out until it finishes.
+                return generation
+
+            monkeypatch.setattr(
+                member.writer, "generations_of", overwrite_after_generation_read
+            )
+            hook(batch)
+            overwrites[0].result(timeout=10)
+
+        assert hook.questions == 1
+        assert hook.answers["observation"].tolist() == [[4.0]]
+        assert hook.answers["label"].tolist() == [False]
+        assert _stored(member, ("next", "observation")) == [8.0]
+        assert _stored(member, ("next", "reward")) == [1.0]
+
+    @pytest.mark.parametrize("write_back", [True, False])
+    def test_answers_and_optional_writeback(self, write_back):
+        replay = _feedback_ensemble()
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0, 1, 1], [0, 0, 1, 0]),
+            [True, False, False, True],
+        )
+        hook = RewardFeedbackHook(
+            replay,
+            ClaimedPositives(),
+            OracleAnswerer(),
+            rate=750.0,
+            write_back=write_back,
+        )
+        hook(batch)
+        # More credit must not cause an answered transition to be queried again.
+        hook(_write(replay, _feedback_batch([0, 0], [0, 0]), [False, False]))
+        online, demo = replay[1], replay[0]
+        rewards = (
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            if write_back
+            else [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]
+        )
+        checked = [True, False, True, True, False, False] if write_back else [False] * 6
+        truncated = (
+            [True, False, False, True, False, False] if write_back else [False] * 6
+        )
+        assert _stored(online, ("next", "reward")) == rewards
+        assert _stored(online, ("next", "truncated")) == truncated
+        assert _stored(online, ("next", "done")) == [
+            True,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ]
+        assert _stored(online, ("label", "checked")) == checked
+        assert _stored(demo, ("next", "reward")) == [float(not write_back)] * 2
+        assert _stored(demo, ("label", "checked")) == [write_back] * 2
+        assert hook.questions == 3
+        assert hook.corrected == hook.false_positives == 2
+        assert sorted(hook.answers.get("label").tolist()) == [False, False, True]
+
+    def test_restored_candidates_and_fractional_budget(self):
+        replay = _feedback_ensemble()
+        first = _write(replay, _feedback_batch([1, 0, 0], [0, 0, 0]), [False] * 3)
+        hook = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
+        )
+        hook(first)
+        assert hook.questions == 0  # Three frames earn three quarters of a question.
+        restored = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=250.0
+        )
+        restored.load_state_dict(hook.state_dict())
+        restored(_write(replay, _feedback_batch([0], [0]), [False]))
+        assert restored.questions == 1
+        assert _stored(replay[1], ("next", "reward")) == [0.0] * 4
+        assert _stored(replay[1], ("label", "checked")) == [True, False, False, False]
+
+    @pytest.mark.parametrize(
+        "rule,expected",
+        [
+            (ClaimedPositives(), [4.0, 0.0, 1.0]),
+            (ClaimedPositives(order="newest"), [0.25, 0.0, 1.0]),
+            (TopConfidence(prob_key=("model", "prob")), [0.2, 0.8, 0.5]),
+        ],
+    )
+    def test_query_rules_rank_candidates(self, rule, expected):
+        data = TensorDict(
+            {
+                ("next", "reward"): torch.tensor([1.0, 0.0, 1.0]),
+                "age": torch.tensor([3, 2, 0]),
+                ("model", "prob"): torch.tensor([0.2, 0.8, 0.5]),
+            },
+            [3],
+        )
+        torch.testing.assert_close(
+            rule(data)["score"], torch.tensor(expected), atol=2e-6, rtol=0
+        )
+
+    def test_reward_model_skips_records_overwritten_during_inference(self):
+        replay = _feedback_ensemble(capacity=2)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([0, 0], [1, 1], observation=observation),
+            [False, False],
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+            assumed_negatives=0,
+        )
+        replacement = _feedback_batch([0], [0], observation=torch.zeros(1, 1))
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def overwrite_during_inference(module, inputs):
+                executor.submit(_write, replay, replacement, [False]).result(timeout=10)
+                # Inference must retain the observations it was asked to classify.
+                torch.testing.assert_close(inputs[0], observation)
+
+            handle = classifier.register_forward_pre_hook(overwrite_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        online = replay[1]
+        assert _stored(online, ("next", "observation")) == [0.0, 4.0]
+        assert _stored(online, ("next", "reward")) == [0.0, 1.0]
+        assert _stored(online, ("next", "terminated")) == [False, True]
+        assert _stored(online, ("label", "version")) == [0, 1]
+        assert _stored(online, ("next", "success_prob"))[0] == 0.0
+        assert model.relabelled == 1
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_reward_model_preserves_answers_received_during_inference(self, shared):
+        replay = _feedback_ensemble()
+        for member_id in range(2):
+            replay[member_id].share(shared)
+        observation = torch.full((2, 1), 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([1, 0], [0, 1], observation=observation),
+            [True, False],
+        )
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.ones(2, dtype=torch.bool),
+                batch_size=[2],
+            ),
+            steps=0,
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def answer_during_inference(module, inputs):
+                executor.submit(feedback, batch).result(timeout=10)
+                assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0]
+
+            handle = classifier.register_forward_pre_hook(answer_during_inference)
+            try:
+                model(batch)
+            finally:
+                handle.remove()
+
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 1.0]
+        assert _stored(replay[1], ("next", "terminated")) == [False, True]
+        assert _stored(replay[1], ("label", "checked")) == [True, False]
+        assert _stored(replay[1], ("label", "version")) == [0, 1]
+        assert _stored(replay[0], ("next", "reward")) == [0.0]
+        assert model.relabelled == 1
+
+    @pytest.mark.parametrize("label", [False, True])
+    def test_reward_model_learns_from_single_class_answers(self, label):
+        replay = _feedback_ensemble()
+        observation = torch.full((4, 1), 0.0 if label else 4.0)
+        batch = _write(
+            replay,
+            _feedback_batch([not label] * 4, [label] * 4, observation=observation),
+            [False] * 4,
+        )
+        classifier = _ThresholdClassifier()
+        model = RewardModelHook(
+            classifier,
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=observation,
+                label=torch.full((4,), label, dtype=torch.bool),
+                batch_size=[4],
+            ),
+            steps=40,
+            lr=0.1,
+        )
+        model(batch)
+        assert (classifier(observation)[1] == label).all()
+        assert _stored(replay[1], ("next", "reward")) == [float(label)] * 4
+
+    def test_logger_reports_false_claims_and_refreshes_replay_audit(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch([1, 1, 0, 0], [1, 0, 0, 1])
+        data.set("intervention", torch.tensor([[True], [False], [False], [False]]))
+        _write(replay, data, [False] * 4)
+        logger = HumanFeedbackLogger(
+            control_freq=2.0,
+            oracle_key=("next", "success"),
+            replay_buffer=replay,
+            audit_every=1,
+        )
+        out = logger(data)
+        assert out["human/intervention_rate"] == 0.25
+        assert out["human/seconds"] == 0.5
+        assert out["reward/claims"] == 2.0
+        assert out["reward/false_claims"] == 1.0
+        assert out["reward/false_claim_rate"] == 0.5
+        assert out["reward/missed"] == 1.0
+        assert out["replay/label_error_online"] == 0.5
+        assert out["replay/false_positive_rows_online"] == 1.0
+        # A second audit must reflect corrections made since the first one.
+        corrected = data.clone().set(
+            ("next", "reward"), data["next", "success"].float()
+        )
+        replay[1].empty()
+        replay[1].extend(corrected)
+        assert logger(data)["replay/label_error_online"] == 0.0
+
+    def test_questions_follow_rewards_relabelled_since_collection(self):
+        replay = _feedback_ensemble()
+        trainer = _feedback_trainer(replay)
+        provenance = LabelProvenance()
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=200.0
+        )
+        feedback.register(trainer)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        ).register(trainer)
+        _collect(trainer, _feedback_batch([1, 0, 0], [0, 0, 0]))
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0]
+        _collect(trainer, _feedback_batch([0, 0, 0], [0, 0, 0]))
+        assert feedback.questions == 0
+        assert feedback.corrected == 0
+        assert feedback.false_positives == 0
+
+    def test_reward_model_keeps_offline_rewards(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1], observation=torch.zeros(2, 1))
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )
+        model.register(trainer)
+        _collect(
+            trainer,
+            _feedback_batch([0, 0, 0, 0], [0, 0, 0, 0]),
+            intervention=[True, False, False, False],
+        )
+        assert _stored(replay[0], ("next", "reward")) == [1.0, 1.0, 0.0]
+        assert _stored(replay[1], ("next", "reward")) == [0.0, 0.0, 0.0, 1.0]
+
+    def test_offline_data_without_provenance(self):
+        replay = _feedback_ensemble()
+        demos = _feedback_batch([1, 1], [1, 1]).exclude("label")
+        demos.set("intervention", torch.zeros(2, 1, dtype=torch.bool))
+        replay[0].extend(demos)
+        trainer = _feedback_trainer(replay)
+        feedback = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=500.0, write_back=False
+        )
+        feedback.register(trainer)
+        _collect(trainer, _feedback_batch([1, 0], [0, 0]))
+        assert feedback.questions == 1
+        assert feedback.false_positives == 1
+        batch = _feedback_batch([1], [0])
+        batch.set("intervention", torch.zeros(1, 1, dtype=torch.bool))
+        stored = trainer.replay_hook.extend(batch)
+        with pytest.raises(ValueError, match="LabelProvenance"):
+            RewardFeedbackHook(
+                replay, ClaimedPositives(), OracleAnswerer(), rate=500.0
+            )(stored)
+
+    def test_feedback_rejects_buffers_without_write_addresses(self):
+        replay = _feedback_ensemble()
+        with pytest.raises(ValueError, match="routing_mode='mask'"):
+            RewardFeedbackHook(
+                ReplayBufferEnsemble(replay[0], replay[1], routing_key="route"),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+        offline = ReplayBuffer(storage=LazyTensorStorage(4))
+        offline.extend(_feedback_batch([0], [0]))
+        with pytest.raises(TypeError, match="ReplayBufferEnsemble"):
+            RewardFeedbackHook(
+                OfflineToOnlineReplayBuffer(offline_dataset=offline, online_capacity=4),
+                ClaimedPositives(),
+                OracleAnswerer(),
+                rate=1.0,
+            )
+
+    def test_reward_key_is_read_and_written(self):
+        key = ("next", "task", "reward")
+        claimed = torch.tensor([[1.0], [0.0], [1.0]])
+        data = TensorDict(
+            {
+                ("next", "observation"): torch.tensor([[0.0], [3.0], [1.0]]),
+                ("next", "reward"): torch.zeros(3, 1),
+                ("next", "done"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "task", "reward"): claimed,
+                ("next", "task", "done"): claimed.bool(),
+                ("next", "task", "terminated"): claimed.bool(),
+                ("next", "task", "truncated"): torch.zeros(3, 1, dtype=torch.bool),
+                ("next", "success"): torch.tensor([[False], [False], [True]]),
+                ("next", "success_prob"): claimed.clone(),
+            },
+            [3],
+        )
+        provenance = LabelProvenance(reward_key=key)
+        data = provenance(data)
+        replay = _feedback_ensemble()
+        batch = _write(replay, data, [False] * 3)
+        feedback = RewardFeedbackHook(
+            replay,
+            ClaimedPositives(reward_key=key),
+            OracleAnswerer(),
+            rate=1000.0,
+            reward_key=key,
+        )
+        model = RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            provenance,
+            feedback=feedback,
+            refit_every=1,
+            steps=0,
+            reward_key=key,
+        )
+        logger = HumanFeedbackLogger(control_freq=1.0, reward_key=key)
+
+        model(feedback(batch))
+        out = logger(data)
+
+        online = replay[1]
+        assert feedback.questions == 2
+        assert feedback.false_positives == 1
+        assert _stored(online, key) == [0.0, 1.0, 1.0]
+        assert _stored(online, ("label", "checked")) == [True, False, True]
+        assert _stored(online, ("label", "version")) == [0, 1, 0]
+        assert provenance.version == 1
+        assert model.relabelled == 1
+        assert _stored(online, ("next", "task", "terminated")) == [False, True, True]
+        assert _stored(online, ("next", "task", "truncated")) == [True, False, False]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "done")) == [False, False, False]
+        assert out["reward/claims"] == 2.0
+        assert out["human/intervention_rate"] == 0.0
+
+    def test_relabelling_keeps_failure_terminations(self):
+        replay = _feedback_ensemble()
+        data = _feedback_batch(
+            [0, 1, 0, 0],
+            [0, 0, 0, 0],
+            observation=torch.zeros(4, 1),
+            terminated=[True, True, False, False],
+            truncated=[False, False, True, False],
+        )
+        batch = _write(replay, data, [False] * 4)
+        RewardModelHook(
+            _ThresholdClassifier(),
+            replay,
+            LabelProvenance(),
+            labelled=TensorDict(
+                observation=torch.zeros(1, 1), label=torch.zeros(1, dtype=torch.bool)
+            ).auto_batch_size_(),
+            refit_every=1,
+            steps=0,
+        )(batch)
+        online = replay[1]
+        assert _stored(online, ("next", "reward")) == [0.0, 0.0, 0.0, 0.0]
+        assert _stored(online, ("next", "terminated")) == [True, False, False, False]
+        assert _stored(online, ("next", "truncated")) == [False, True, True, False]
+        assert _stored(online, ("next", "done")) == [True, True, True, False]
+
+    def test_overwritten_candidates_are_never_asked(self):
+        replay = _feedback_ensemble(capacity=2)
+        first = _write(replay, _feedback_batch([1, 1], [0, 0]), [False, False])
+        second = _write(replay, _feedback_batch([1, 1], [1, 1]), [False, False])
+        hook = RewardFeedbackHook(
+            replay, ClaimedPositives(), OracleAnswerer(), rate=1000.0
+        )
+        hook(first)
+        hook(second)
+        assert hook.questions == 2
+        assert hook.false_positives == 0
+        assert _stored(replay[1], ("label", "checked")) == [True, True]
+
+    def test_reward_model_state_dict_roundtrip(self):
+        def make(replay):
+            return RewardModelHook(
+                _ThresholdClassifier(),
+                replay,
+                LabelProvenance(),
+                labelled=TensorDict(
+                    observation=torch.arange(4.0).unsqueeze(-1),
+                    label=torch.tensor([True, False, True, False]),
+                ).auto_batch_size_(),
+                refit_every=2,
+                steps=3,
+                batch_size=2,
+                seed=1,
+            )
+
+        replay = _feedback_ensemble()
+        batch = _write(replay, _feedback_batch([0], [0]), [False])
+        model = make(replay)
+        model(batch)
+        restored = make(replay)
+        restored.load_state_dict(model.state_dict())
+        for hook in (model, restored):
+            hook(batch)
+            hook(batch)
+        assert restored.provenance.version == model.provenance.version == 2
+        assert restored.refits == model.refits == 2
+        torch.testing.assert_close(
+            restored.classifier.state_dict(), model.classifier.state_dict()
+        )
+
+
+def _small_sac_loss(
+    obs_dim: int = 3, act_dim: int = 2, value_network: bool = False
+) -> SACLoss:
+    actor = ProbabilisticActor(
+        TensorDictModule(
+            nn.Sequential(nn.Linear(obs_dim, 2 * act_dim), NormalParamExtractor()),
+            in_keys=["observation"],
+            out_keys=["loc", "scale"],
+        ),
+        in_keys=["loc", "scale"],
+        distribution_class=TanhNormal,
+        spec=Bounded(-1.0, 1.0, (act_dim,)),
+    )
+    qvalue = ValueOperator(
+        MLP(in_features=obs_dim + act_dim, out_features=1, num_cells=[8]),
+        in_keys=["observation", "action"],
+    )
+    value = None
+    if value_network:
+        value = ValueOperator(
+            MLP(in_features=obs_dim, out_features=1, num_cells=[8]),
+            in_keys=["observation"],
+        )
+    loss = SACLoss(actor, qvalue, value_network=value, num_qvalue_nets=2)
+    loss.make_value_estimator(gamma=0.9)
+    return loss
+
+
+def _sac_batch(n: int = 8, obs_dim: int = 3, act_dim: int = 2) -> TensorDict:
+    return TensorDict(
+        {
+            "observation": torch.randn(n, obs_dim),
+            "action": torch.rand(n, act_dim) * 2 - 1,
+            ("next", "observation"): torch.randn(n, obs_dim),
+            ("next", "reward"): torch.randn(n, 1),
+            ("next", "done"): torch.zeros(n, 1, dtype=torch.bool),
+            ("next", "terminated"): torch.zeros(n, 1, dtype=torch.bool),
+        },
+        [n],
+    )
+
+
+def _sac_stepper(
+    loss: SACLoss, interval: int, alpha: bool = True
+) -> SACOptimizationStepper:
+    return SACOptimizationStepper(
+        torch.optim.SGD(loss.qvalue_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD(loss.actor_network_params.flatten_keys().values(), lr=0.1),
+        torch.optim.SGD([loss.log_alpha], lr=0.1) if alpha else None,
+        actor_update_interval=interval,
+    )
+
+
+class TestSACOptimizationStepper:
+    def _make(self, interval, alpha=True):
+        loss = _small_sac_loss()
+        stepper = _sac_stepper(loss, interval, alpha)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        return loss, stepper, trainer
+
+    @staticmethod
+    def _moved(loss, stepper, trainer, batch):
+        actor = loss.actor_network_params.detach().clone()
+        critic = loss.qvalue_network_params.detach().clone()
+        alpha = loss.log_alpha.detach().clone()
+        stepper.step(trainer, batch)
+        assert all(p.grad is None for p in loss.parameters())
+        return (
+            not (loss.actor_network_params == actor).all(),
+            not (loss.qvalue_network_params == critic).all(),
+            not torch.equal(loss.log_alpha.detach(), alpha),
+        )
+
+    def test_actor_and_temperature_update_every_interval(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=3)
+        batch = _sac_batch()
+        moved = [self._moved(loss, stepper, trainer, batch) for _ in range(6)]
+        assert [actor for actor, _, _ in moved] == [True, False, False] * 2
+        assert [alpha for _, _, alpha in moved] == [True, False, False] * 2
+        assert all(critic for _, critic, _ in moved)
+
+    def test_state_dict_resumes_schedule_and_optimizer_state(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=2)
+        stepper.critic_optimizer.param_groups[0]["momentum"] = 0.9
+        batch = _sac_batch()
+        stepper.step(trainer, batch)
+        state = deepcopy(stepper.state_dict())
+        loss_b, stepper_b, trainer_b = self._make(interval=2)
+        loss_b.load_state_dict(loss.state_dict())
+        stepper_b.load_state_dict(state)
+        for update_actor in (False, True):
+            torch.manual_seed(1)
+            stepper.step(trainer, batch)
+            torch.manual_seed(1)
+            assert self._moved(loss_b, stepper_b, trainer_b, batch)[0] == update_actor
+            torch.testing.assert_close(loss_b.state_dict(), loss.state_dict())
+
+    def test_fixed_temperature_receives_no_gradient(self):
+        torch.manual_seed(0)
+        loss, stepper, trainer = self._make(interval=1, alpha=False)
+        alpha = loss.log_alpha.detach().clone()
+        for _ in range(3):
+            stepper.step(trainer, _sac_batch())
+        assert loss.log_alpha.grad is None
+        assert torch.equal(loss.log_alpha.detach(), alpha)
+
+    def test_parameters_outside_every_optimizer_raise(self):
+        loss = _small_sac_loss(value_network=True)
+        stepper = _sac_stepper(loss, interval=2)
+        trainer = Trainer(
+            collector=MockingCollector(),
+            total_frames=None,
+            frame_skip=None,
+            optim_steps_per_batch=None,
+            loss_module=loss,
+            optimization_stepper=stepper,
+        )
+        with pytest.raises(ValueError, match="value_network_params"):
+            stepper.step(trainer, _sac_batch())
+
+    def test_state_dict_rejects_mismatched_temperature_optimizer(self):
+        _, with_alpha, _ = self._make(interval=2)
+        _, without_alpha, _ = self._make(interval=2, alpha=False)
+        with pytest.raises(ValueError, match="optimizers"):
+            without_alpha.load_state_dict(with_alpha.state_dict())
+        with pytest.raises(ValueError, match="optimizers"):
+            with_alpha.load_state_dict(without_alpha.state_dict())
+
+
+class TestSACTrainerOptimizationStepper:
+    obs_dim = act_dim = 7
+
+    def _make(self):
+        torch.manual_seed(0)
+        loss = _small_sac_loss(self.obs_dim, self.act_dim)
+        policy = TensorDictSequential(
+            loss.actor_network,
+            AdditiveGaussianModule(Bounded(-1.0, 1.0, (self.act_dim,)), sigma_init=0.1),
+        )
+        remote_policy = deepcopy(policy)
+        collector = Collector(
+            ContinuousActionVecMockEnv(),
+            remote_policy,
+            frames_per_batch=4,
+            total_frames=8,
+            auto_register_policy_transforms=True,
+        )
+        with pytest.warns(UserWarning, match="experimental/prototype"):
+            trainer = SACTrainer(
+                collector=collector,
+                total_frames=8,
+                frame_skip=1,
+                optim_steps_per_batch=2,
+                loss_module=loss,
+                optimization_stepper=_sac_stepper(loss, interval=2),
+                collector_policy=policy,
+                replay_buffer=TensorDictReplayBuffer(
+                    storage=LazyTensorStorage(16), batch_size=4
+                ),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+        return trainer, policy, remote_policy
+
+    def test_scheduled_updates_sync_collector_policy(self):
+        trainer, policy, remote_policy = self._make()
+        initial = deepcopy(policy.state_dict())
+        actor = trainer.loss_module.actor_network_params
+        snapshots = [actor.detach().clone()]
+        trainer.register_op(
+            "post_optim", lambda: snapshots.append(actor.detach().clone())
+        )
+        trainer.train()
+        moved = [not (a == b).all() for a, b in zip(snapshots, snapshots[1:])]
+        assert moved == [True, False, True, False]
+        assert any(
+            not torch.equal(value, initial[key])
+            for key, value in policy.state_dict().items()
+        )
+        torch.testing.assert_close(remote_policy.state_dict(), policy.state_dict())
+
+    def test_collector_policy_copy_rejected(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="not a copy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=deepcopy(TensorDictSequential(loss.actor_network)),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+    def test_collector_policy_rejected_with_ray_learner(self):
+        loss = _small_sac_loss()
+        with pytest.raises(ValueError, match="collector_policy"):
+            SACTrainer(
+                collector=MockingCollector(),
+                total_frames=1,
+                frame_skip=1,
+                optim_steps_per_batch=1,
+                loss_module=loss,
+                collector_policy=TensorDictSequential(loss.actor_network),
+                target_net_updater=SoftUpdate(loss, eps=0.99),
+                learner_backend="ray",
+                progress_bar=False,
+                enable_logging=False,
+            )
+
+
 if __name__ == "__main__":
     args, unknown = argparse.ArgumentParser().parse_known_args()
     pytest.main([__file__, "--capture", "no", "--exitfirst"] + unknown)
+
+
+def make_fql_loss(device="cpu", action_dim=2):
+    loss = FQLLoss(
+        FlowMatchingPolicy(
+            MLP(4 + action_dim, action_dim, num_cells=[8], device=device),
+            action_dim,
+            num_steps=2,
+        ),
+        OneStepPolicy(
+            MLP(3 + action_dim, action_dim, num_cells=[8], device=device), action_dim
+        ),
+        [
+            ValueOperator(
+                MLP(3 + action_dim, 1, num_cells=[8], device=device),
+                in_keys=["observation", "action"],
+            )
+            for _ in range(2)
+        ],
+    )
+    loss.make_value_estimator(gamma=0.9)
+    return loss
+
+
+def make_fql_replay(action_dim=2):
+    batch = TensorDict(
+        {
+            "observation": torch.randn(8, 3),
+            "action": torch.randn(8, action_dim).tanh(),
+            ("next", "observation"): torch.randn(8, 3),
+            ("next", "reward"): torch.randn(8, 1),
+            ("next", "done"): torch.zeros(8, 1, dtype=torch.bool),
+            ("next", "terminated"): torch.zeros(8, 1, dtype=torch.bool),
+            ("next", "truncated"): torch.zeros(8, 1, dtype=torch.bool),
+        },
+        [8],
+    )
+    replay = TensorDictReplayBuffer(storage=LazyTensorStorage(16), batch_size=4)
+    replay.extend(batch)
+    return replay
+
+
+def make_fql_trainer(
+    device="cpu",
+    action_dim=2,
+    updater=None,
+    replay_buffer=None,
+    offline_steps=3,
+    **kwargs,
+):
+    loss = make_fql_loss(device, action_dim)
+    if updater is None:
+        updater = partial(SoftUpdate, tau=0.1)
+    return FQLTrainer(
+        loss_module=loss,
+        optimizer=torch.optim.Adam(loss.parameters(), lr=1e-3),
+        replay_buffer=make_fql_replay(action_dim)
+        if replay_buffer is None
+        else replay_buffer,
+        target_net_updater=updater(loss),
+        offline_steps=offline_steps,
+        device=device,
+        **kwargs,
+    )
+
+
+@pytest.fixture
+def fql_matmul_precision():
+    previous = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        yield
+    finally:
+        torch.set_float32_matmul_precision(previous)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.gpu,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA is unavailable"
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "compile_loss",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                sys.platform == "win32" and shutil.which("cl") is None,
+                reason="Inductor needs the MSVC compiler (cl) on Windows.",
+            ),
+        ),
+    ],
+)
+def test_fql_update_matches_recipe(
+    device, compile_loss, monkeypatch, fql_matmul_precision
+):
+    torch.manual_seed(0)
+    if compile_loss:
+        monkeypatch.setattr(torch, "randn_like", lambda x: torch.full_like(x, 0.2))
+        monkeypatch.setattr(torch, "rand_like", lambda x: torch.full_like(x, 0.3))
+        monkeypatch.setattr(torch.Tensor, "normal_", lambda x: x.fill_(0.2))
+    trainer = make_fql_trainer(
+        device=device, compile_loss=compile_loss, auto_log_optim_steps=False
+    )
+    reference = make_fql_loss(device)
+    reference.load_state_dict(trainer.loss_module.state_dict())
+    optimizer = torch.optim.Adam(reference.parameters(), lr=1e-3)
+    updater = SoftUpdate(reference, tau=0.1)
+    for seed in range(3):
+        torch.manual_seed(seed)
+        expected = reference(trainer.replay_buffer.sample().to(device))
+        optimizer.zero_grad(set_to_none=True)
+        sum(expected[key] for key in reference.out_keys).backward()
+        optimizer.step()
+        updater.step()
+        torch.manual_seed(seed)
+        actual = trainer.update()
+        torch.testing.assert_close(
+            actual.select(*reference.out_keys), expected.select(*reference.out_keys)
+        )
+        torch.testing.assert_close(
+            trainer.optimizer.state_dict(), optimizer.state_dict()
+        )
+        for key, value in reference.state_dict().items():
+            torch.testing.assert_close(trainer.loss_module.state_dict()[key], value)
+    assert trainer.completed_steps == 3
+    assert all(not value.requires_grad for value in actual.values())
+    assert not trainer._log_dict
+
+
+def test_fql_offline_lifecycle():
+    trainer = make_fql_trainer()
+    events = []
+    trainer.register_op("setup", lambda: events.append("setup"))
+    trainer.register_op("shutdown", lambda: events.append("shutdown"))
+    trainer.register_op(
+        "post_optim_complete_log", lambda step, losses: events.append(step)
+    )
+    trainer.train()
+    assert events == ["setup", 1, 2, 3, "shutdown"]
+    assert trainer.collected_frames == 0
+    assert len(trainer.replay_buffer) == 8
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_fql_online_retains_dataset_and_syncs(lazy):
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    trainer = make_fql_trainer(collector=collector, total_frames=2)
+    original = trainer.replay_buffer.storage[:8].clone()
+    transition = original[:1].clone().exclude("index")
+    transition["observation"] += 10
+    transition["policy_aux"] = torch.ones(1, 2)
+    collector.__iter__.return_value = iter([transition, transition])
+    collector.update_policy_weights_.side_effect = lambda policy: syncs.append(
+        trainer.completed_steps
+    )
+    syncs = []
+
+    def make_collector():
+        assert trainer.completed_steps == 3
+        return collector
+
+    if lazy:
+        trainer.collector.collector = None
+        trainer.collector.factory = make_collector
+    trainer.train()
+    assert trainer.completed_steps == 5
+    assert trainer.collected_frames == 2
+    assert syncs == [3, 4, 5]
+    assert len(trainer.replay_buffer) == 10
+    torch.testing.assert_close(trainer.replay_buffer.storage[:8], original)
+    torch.testing.assert_close(
+        trainer.replay_buffer.storage[8:10]["observation"],
+        transition["observation"].expand(2, 3),
+    )
+    collector.shutdown.assert_called_once()
+
+
+def test_fql_shutdown_on_failure():
+    trainer = make_fql_trainer()
+    stopped = []
+    trainer.register_op("shutdown", lambda: stopped.append(True))
+
+    def fail(step, losses):
+        raise RuntimeError("evaluation failed")
+
+    trainer.register_op("post_optim_complete_log", fail)
+    with pytest.raises(RuntimeError, match="evaluation failed"):
+        trainer.train()
+    assert stopped == [True]
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+@pytest.mark.parametrize("critic_list", [False, True])
+def test_fql_hydra_configs(critic_list):
+    from hydra.core.config_store import ConfigStore
+    from hydra.utils import instantiate
+
+    from torchrl.trainers.algorithms.configs import FQLLossConfig, FQLTrainerConfig
+
+    original = make_fql_loss()
+    loss = instantiate(
+        FQLLossConfig(gamma=0.95, alpha=4),
+        flow_policy=original.flow_policy,
+        actor_network=original.actor_network,
+        qvalue_network=(
+            [deepcopy(original.qvalue_network) for _ in range(2)]
+            if critic_list
+            else original.qvalue_network
+        ),
+    )
+    assert loss.alpha == 4
+    assert loss.value_estimator.gamma == pytest.approx(0.95)
+    trainer = instantiate(
+        FQLTrainerConfig(
+            loss_module=None,
+            optimizer={"_target_": "torch.optim.Adam", "_partial_": True, "lr": 1e-3},
+            replay_buffer=None,
+            target_net_updater={
+                "_target_": "torchrl.objectives.SoftUpdate",
+                "_partial_": True,
+                "tau": 0.1,
+            },
+            offline_steps=2,
+        ),
+        loss_module=loss,
+        replay_buffer=make_fql_replay(),
+    )
+    trainer.train()
+    assert trainer.completed_steps == 2
+    optimizer_params = trainer.optimizer.param_groups[0]["params"]
+    assert {id(p) for p in optimizer_params} == {id(p) for p in loss.parameters()}
+    store = ConfigStore.instance()
+    assert store.load("loss/fql.yaml").node._target_ == FQLLossConfig()._target_
+    assert "fql.yaml" in store.list("trainer")
+
+
+@pytest.mark.parametrize("offline_steps,total_frames", [(-1, 0), (0, -1)])
+def test_fql_negative_budget(offline_steps, total_frames):
+    trainer = make_fql_trainer()
+    with pytest.raises(ValueError, match="nonnegative"):
+        FQLTrainer(
+            loss_module=trainer.loss_module,
+            optimizer=trainer.optimizer,
+            replay_buffer=trainer.replay_buffer,
+            target_net_updater=trainer.target_net_updater,
+            offline_steps=offline_steps,
+            total_frames=total_frames,
+        )
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("offline_steps", [0, 3])
+def test_fql_zero_online_budget_does_not_collect(lazy, offline_steps):
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    factory = MagicMock(return_value=collector)
+    trainer = make_fql_trainer(
+        collector=factory if lazy else collector, offline_steps=offline_steps
+    )
+    trainer.train()
+    collector.__iter__.assert_not_called()
+    factory.assert_not_called()
+    assert trainer.completed_steps == offline_steps
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_fql_shutdown_without_collector(lazy):
+    factory = MagicMock()
+    trainer = make_fql_trainer(collector=factory if lazy else None)
+    trainer.shutdown()
+    trainer.train()
+    trainer.shutdown()
+    factory.assert_not_called()
+
+
+def test_fql_online_shutdown_on_failure():
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    trainer = make_fql_trainer(collector=collector, total_frames=1)
+    collector.__iter__.return_value = iter([trainer.replay_buffer.storage[:1].clone()])
+
+    def fail(step, losses):
+        if step > trainer.offline_steps:
+            raise RuntimeError("evaluation failed")
+
+    trainer.register_op("post_optim_complete_log", fail)
+    with pytest.raises(RuntimeError, match="evaluation failed"):
+        trainer.train()
+    collector.shutdown.assert_called_once()
+
+
+def test_fql_offline_state_roundtrip():
+    trainer = make_fql_trainer()
+    trainer.update()
+    restored = make_fql_trainer()
+    restored.load_state_dict(trainer.state_dict())
+    assert restored.collector.collector is None
+    assert restored.completed_steps == 1
+    torch.testing.assert_close(
+        restored.loss_module.state_dict(), trainer.loss_module.state_dict()
+    )
+    torch.testing.assert_close(
+        restored.optimizer.state_dict(), trainer.optimizer.state_dict()
+    )
+    restored.train()
+    assert restored.completed_steps == 3
+
+
+@pytest.mark.parametrize("valid", [0, 2])
+def test_fql_online_ignores_padding(valid):
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    trainer = make_fql_trainer(collector=collector, total_frames=2)
+    batch = trainer.replay_buffer.storage[:3].clone()
+    batch["collector", "mask"] = torch.arange(3) < valid
+    batch["observation"][valid:] = 777
+    collector.__iter__.return_value = iter([batch])
+    trainer.train()
+    assert trainer.collected_frames == valid
+    assert trainer.completed_steps == 3 + bool(valid)
+    assert len(trainer.replay_buffer) == 8 + valid
+    assert not (trainer.replay_buffer.storage[:]["observation"] == 777).any()
+
+
+def test_fql_online_syncs_independent_policy():
+    pytest.importorskip("gymnasium")
+    trainer = make_fql_trainer(action_dim=1)
+    learner_policy = trainer.loss_module.actor_network
+    collector_policy = deepcopy(learner_policy)
+    initial_policy = deepcopy(learner_policy.state_dict())
+    trainer.collector.collector = Collector(
+        GymEnv("Pendulum-v1"),
+        collector_policy,
+        frames_per_batch=1,
+        total_frames=1,
+        auto_register_policy_transforms=True,
+    )
+    trainer.total_frames = 1
+    trainer.train()
+    assert any(
+        not torch.equal(value, initial_policy[key])
+        for key, value in learner_policy.state_dict().items()
+    )
+    torch.testing.assert_close(
+        collector_policy.state_dict(), learner_policy.state_dict()
+    )
+
+
+def test_fql_online_state_roundtrip():
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    collector.state_dict.return_value = {"frames": 1}
+    trainer = make_fql_trainer(collector=lambda: collector, total_frames=1)
+    transition = trainer.replay_buffer.storage[:1].clone()
+    transition["observation"] += 10
+    collector.__iter__.return_value = iter([transition])
+    trainer.train()
+
+    restored_collector = MagicMock(spec=BaseCollector)
+    restored_collector.init_random_frames = 0
+    factory = MagicMock(return_value=restored_collector)
+    restored = make_fql_trainer(collector=factory, total_frames=2)
+    restored.load_state_dict(trainer.state_dict())
+    factory.assert_called_once_with()
+    restored_collector.load_state_dict.assert_called_once_with({"frames": 1})
+    assert restored.completed_steps == 4
+    assert restored.collected_frames == 1
+    torch.testing.assert_close(
+        restored.replay_buffer.storage[:], trainer.replay_buffer.storage[:]
+    )
+    restored_collector.__iter__.return_value = iter([transition])
+    restored.train()
+    factory.assert_called_once_with()
+    assert restored.completed_steps == 5
+    assert restored.collected_frames == 2
+    assert len(restored.replay_buffer) == 10
+
+
+def test_fql_target_updater_state_roundtrip():
+    updater = partial(HardUpdate, value_network_update_interval=3)
+    trainer = make_fql_trainer(updater=updater)
+    trainer.update()
+    restored = make_fql_trainer(updater=updater)
+    restored.load_state_dict(trainer.state_dict())
+    assert restored.target_net_updater.counter == trainer.target_net_updater.counter
+
+
+def test_fql_empty_replay_online():
+    replay = TensorDictReplayBuffer(storage=LazyTensorStorage(16), batch_size=4)
+    collector = MagicMock(spec=BaseCollector)
+    collector.init_random_frames = 0
+    collector.__iter__.return_value = iter([make_fql_replay().storage[:4].clone()])
+    trainer = make_fql_trainer(
+        replay_buffer=replay, offline_steps=0, collector=collector, total_frames=4
+    )
+    assert len(replay) == 0
+    trainer.train()
+    assert len(replay) == 4
+    assert trainer.completed_steps == 1
+
+
+def test_fql_logger_checkpoint(tmp_path):
+    logger = MagicMock()
+    checkpoint = Checkpoint()
+    trainer = make_fql_trainer(
+        logger=logger,
+        log_interval=1,
+        checkpoint=checkpoint,
+        save_trainer_file=tmp_path / "fql",
+        save_trainer_interval=2,
+    )
+    trainer.train()
+    assert {call.kwargs["step"] for call in logger.log_scalar.call_args_list} == {
+        1,
+        2,
+        3,
+    }
+    restored = make_fql_trainer(checkpoint=Checkpoint())
+    restored.load_from_file(tmp_path / "fql")
+    assert restored.completed_steps == 3
+    torch.testing.assert_close(
+        restored.loss_module.state_dict(), trainer.loss_module.state_dict()
+    )
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+def test_fql_config_constructor_parity():
+    from dataclasses import fields
+
+    from torchrl.trainers.algorithms.configs import FQLTrainerConfig
+
+    config = {field.name: field for field in fields(FQLTrainerConfig)}
+    for name, parameter in inspect.signature(FQLTrainer).parameters.items():
+        assert name in config
+        if parameter.default is not inspect.Parameter.empty:
+            assert config[name].default == parameter.default
+    assert FQLTrainer.train is Trainer.train
+    assert issubclass(FQLTrainer, OfflineToOnlineTrainer)

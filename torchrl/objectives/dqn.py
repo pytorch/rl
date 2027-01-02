@@ -24,6 +24,7 @@ from torchrl.modules.tensordict_module.common import ensure_tensordict_compatibl
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _GAMMA_LMBDA_DEPREC_ERROR,
+    _select_action_value,
     dispatch_value_estimator,
     distance_loss,
     ValueEstimators,
@@ -313,14 +314,7 @@ class DQNLoss(LossModule):
         action = tensordict.get(self.tensor_keys.action)
         pred_val = td_copy.get(self.tensor_keys.action_value)
 
-        if self.action_space == "categorical":
-            if action.ndim != pred_val.ndim:
-                # unsqueeze the action if it lacks on trailing singleton dim
-                action = action.unsqueeze(-1)
-            pred_val_index = torch.gather(pred_val, -1, index=action).squeeze(-1)
-        else:
-            action = action.to(torch.float)
-            pred_val_index = (pred_val * action).sum(-1)
+        pred_val_index = _select_action_value(self.action_space, action, pred_val)
 
         if self.double_dqn:
             step_td = step_mdp(td_copy, keep_other=False)
@@ -339,13 +333,9 @@ class DQNLoss(LossModule):
                 self.value_network(step_td_copy)
                 next_pred_val = step_td_copy.get(self.tensor_keys.action_value)
 
-            if self.action_space == "categorical":
-                if next_action.ndim != next_pred_val.ndim:
-                    # unsqueeze the action if it lacks on trailing singleton dim
-                    next_action = next_action.unsqueeze(-1)
-                next_value = torch.gather(next_pred_val, -1, index=next_action)
-            else:
-                next_value = (next_pred_val * next_action).sum(-1, keepdim=True)
+            next_value = _select_action_value(
+                self.action_space, next_action, next_pred_val, keepdim=True
+            )
         else:
             next_value = None
         target_value = self.value_estimator.value_estimate(
@@ -366,14 +356,11 @@ class DQNLoss(LossModule):
             inplace=True,
         )
         loss = distance_loss(pred_val_index, target_value, self.loss_function)
-        # Extract weights for prioritized replay buffer
-        weights = None
-        if (
-            self.use_prioritized_weights in (True, "auto")
-            and self.tensor_keys.priority_weight in tensordict.keys()
-        ):
-            weights = tensordict.get(self.tensor_keys.priority_weight)
-        loss = self._reduce_loss(loss, tensordict=tensordict, weights=weights)
+        loss = self._reduce_loss(
+            loss,
+            tensordict=tensordict,
+            weights=self._maybe_get_priority_weight(tensordict),
+        )
         td_out = TensorDict(loss=loss)
 
         self._clear_weakrefs(
@@ -536,8 +523,14 @@ class DistributionalDQNLoss(LossModule):
         done = tensordict.get(("next", self.tensor_keys.done))
         terminated = tensordict.get(("next", self.tensor_keys.terminated), default=done)
 
-        steps_to_next_obs = tensordict.get(self.tensor_keys.steps_to_next_obs, 1)
-        discount = self.gamma**steps_to_next_obs
+        steps_to_next_obs = tensordict.get(self.tensor_keys.steps_to_next_obs, None)
+        if steps_to_next_obs is None:
+            discount = self.gamma
+        else:
+            # MultiStep writes steps_to_next_obs without the trailing singleton
+            # dim of the reward: align them so that the discount broadcasts
+            # against the support the same way the reward does.
+            discount = self.gamma ** steps_to_next_obs.view_as(reward)
 
         # Calculate current state probabilities (online network noise already
         # sampled)
@@ -632,14 +625,11 @@ class DistributionalDQNLoss(LossModule):
             loss.detach().unsqueeze(1).to(input_tensordict.device),
             inplace=True,
         )
-        # Extract weights for prioritized replay buffer
-        weights = None
-        if (
-            self.use_prioritized_weights in (True, "auto")
-            and self.tensor_keys.priority_weight in tensordict.keys()
-        ):
-            weights = tensordict.get(self.tensor_keys.priority_weight)
-        loss = self._reduce_loss(loss, tensordict=tensordict, weights=weights)
+        loss = self._reduce_loss(
+            loss,
+            tensordict=tensordict,
+            weights=self._maybe_get_priority_weight(tensordict),
+        )
         td_out = TensorDict(loss=loss)
         self._clear_weakrefs(
             tensordict,

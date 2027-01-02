@@ -11,8 +11,27 @@ import sys
 import torch
 from packaging import version
 from packaging.version import parse
+from tensordict import TensorDict
 
 from torchrl.data import ReplayBuffer, TensorDictReplayBuffer
+
+
+class _ReplayRowsExporter:
+    def to_external(self, dataset):
+        return [dataset[index].clone() for index in range(len(dataset))]
+
+
+def _episode_data(obs, episode, step, *, device="cpu"):
+    return TensorDict(
+        {
+            "obs": torch.tensor(obs, device=device),
+            "episode": torch.tensor(episode, device=device),
+            "step": torch.tensor(step, device=device),
+        },
+        [len(obs)],
+        device=device,
+    )
+
 
 OLD_TORCH = parse(torch.__version__) < parse("2.0.0")
 _has_tv = importlib.util.find_spec("torchvision") is not None
@@ -22,6 +41,7 @@ _os_is_windows = sys.platform == "win32"
 _has_transformers = importlib.util.find_spec("transformers") is not None
 _has_ray = importlib.util.find_spec("ray") is not None
 _has_zstandard = importlib.util.find_spec("zstandard") is not None
+_has_h5py = importlib.util.find_spec("h5py") is not None
 
 TORCH_VERSION = version.parse(version.parse(torch.__version__).base_version)
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import warnings
 
 import numpy as np
 import pytest
@@ -34,6 +35,7 @@ from torchrl.data.tensor_specs import (
     MultiOneHot,
     NonTensor,
     OneHot,
+    Stacked,
     StackedComposite,
     TensorSpec,
     Unbounded,
@@ -338,6 +340,21 @@ class TestRanges:
         torch.testing.assert_close(projected, torch.tensor(expected, dtype=dtype))
         assert spec.is_in(projected)
 
+    def test_masked_categorical_project_and_is_in_handle_out_of_bounds(self):
+        mask = torch.tensor([True, True, False, True])
+        spec = Categorical(4, mask=mask)
+
+        assert not spec.is_in(torch.tensor(7))
+        assert not spec.is_in(torch.tensor(-1))
+
+        projected = spec.project(torch.tensor(7))
+        assert spec.is_in(projected)
+
+        int32_spec = Categorical(4, dtype=torch.int32, mask=mask)
+        projected = int32_spec.project(torch.tensor(2, dtype=torch.int32))
+        assert projected.dtype == torch.int32
+        assert int32_spec.is_in(projected)
+
     @pytest.mark.parametrize("n", [1, 4, 7, 99])
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("shape", [None, [], [1], [1, 2]])
@@ -370,6 +387,131 @@ class TestRanges:
         assert categorical.is_in(categorical_recon), (categorical, categorical_recon)
         one_hot_recon = categorical.to_one_hot(categorical.rand(shape))
         assert one_hot.is_in(one_hot_recon), (one_hot, one_hot_recon)
+
+    @pytest.mark.parametrize("ns", [[5], [5, 2, 3]])
+    @pytest.mark.parametrize("shape", [torch.Size([3]), torch.Size([4, 5])])
+    @pytest.mark.parametrize("device", get_default_devices())
+    def test_multi_discrete_conversion_batched_spec(self, ns, shape, device):
+        categorical = MultiCategorical(ns, shape=[*shape, len(ns)], device=device)
+        one_hot = MultiOneHot(ns, shape=[*shape, sum(ns)], device=device)
+
+        assert categorical.to_one_hot_spec() == one_hot
+        assert one_hot.to_categorical_spec() == categorical
+
+        sample = categorical.rand()
+        one_hot_recon = categorical.to_one_hot(sample)
+        assert one_hot.is_in(one_hot_recon), (one_hot, one_hot_recon)
+        assert (one_hot.to_categorical(one_hot_recon) == sample).all()
+        one_hot_sample = one_hot.rand()
+        categorical_recon = one_hot.to_categorical(one_hot_sample)
+        assert (
+            one_hot.to_categorical_spec().to_one_hot(categorical_recon)
+            == one_hot_sample
+        ).all()
+
+    def test_multi_discrete_conversion_singleton(self):
+        categorical = MultiCategorical([5])
+        sample = categorical.rand()
+        assert sample.ndim == 0
+        one_hot = categorical.to_one_hot(sample)
+        assert categorical.to_one_hot_spec().is_in(one_hot)
+        assert categorical.to_one_hot_spec().to_categorical(one_hot).item() == sample
+
+    @pytest.mark.parametrize("batch", [torch.Size([]), torch.Size([3])])
+    def test_multi_discrete_conversion_heterogeneous(self, batch):
+        nvec = torch.tensor([[2, 4], [3, 2]])
+        if batch:
+            nvec = nvec[:, None].expand(2, *batch, 2)
+        categorical = MultiCategorical(nvec)
+        one_hot_spec = categorical.to_one_hot_spec()
+        assert isinstance(one_hot_spec, Stacked)
+        sample = categorical.rand()
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="The PyTorch API of nested tensors is in prototype"
+            )
+            one_hot = categorical.to_one_hot(sample)
+            assert one_hot.is_nested
+            assert one_hot_spec.is_in(one_hot)
+            for row_spec, row_sample, row_one_hot, width in zip(
+                categorical.unbind(0), sample.unbind(0), one_hot.unbind(0), (6, 5)
+            ):
+                assert row_one_hot.shape == (*batch, width)
+                assert (row_one_hot == row_spec.to_one_hot(row_sample)).all()
+            with pytest.raises(RuntimeError, match="stack dimension other than 0"):
+                categorical.to_one_hot(sample.expand(2, *sample.shape))
+            deep = MultiCategorical(torch.tensor([[[2, 4], [3, 2]], [[2, 4], [3, 2]]]))
+            with pytest.raises(RuntimeError, match="stack dimension other than 0"):
+                deep.to_one_hot(deep.rand())
+
+    def test_multi_discrete_conversion_heterogeneous_equal_width(self):
+        categorical = MultiCategorical(torch.tensor([[2, 3], [3, 2]]))
+        one_hot_spec = categorical.to_one_hot_spec()
+        sample = torch.tensor([[1, 2], [2, 1]])
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="The PyTorch API of nested tensors is in prototype"
+            )
+            one_hot = categorical.to_one_hot(sample)
+
+        assert isinstance(one_hot_spec, Stacked)
+        assert one_hot_spec.is_in(one_hot)
+        for row_spec, row_sample, row_one_hot in zip(
+            categorical.unbind(0), sample.unbind(0), one_hot.unbind(0)
+        ):
+            assert row_one_hot.shape == (5,)
+            assert (row_one_hot == row_spec.to_one_hot(row_sample)).all()
+
+    def test_binary_to_one_hot_accepts_non_long_samples(self):
+        binary = Binary(n=4, shape=(3, 4))
+        assert binary.dtype is torch.int8
+        zeros = torch.zeros((3, 4), dtype=binary.dtype)
+        encoded = binary.to_one_hot(zeros)
+        expected = torch.zeros((3, 4, 2), dtype=torch.bool)
+        expected[..., 0] = True
+        assert encoded.shape == (3, 4, 2)
+        assert encoded.dtype is torch.bool
+        assert encoded.device == zeros.device
+        assert torch.equal(encoded, expected)
+        assert binary.to_one_hot_spec().is_in(encoded)
+        assert zeros.dtype is torch.int8
+        assert torch.equal(zeros, torch.zeros((3, 4), dtype=torch.int8))
+        assert binary.dtype is torch.int8
+
+        rand = binary.rand()
+        assert rand.dtype is torch.int8
+        encoded_rand = binary.to_one_hot(rand)
+        assert encoded_rand.shape == (3, 4, 2)
+        assert encoded_rand.dtype is torch.bool
+        assert binary.to_one_hot_spec().is_in(encoded_rand)
+        assert rand.dtype is torch.int8
+
+        small_binary = Binary(n=2)
+        assert small_binary.dtype is torch.int8
+        small_sample = torch.tensor([0, 1], dtype=small_binary.dtype)
+        small_expected = torch.tensor([[True, False], [False, True]])
+        assert torch.equal(small_binary.to_one_hot(small_sample), small_expected)
+
+    def test_categorical_to_one_hot_accepts_non_long_samples(self):
+        categorical = Categorical(5, shape=(4,), dtype=torch.int32)
+        categ_zeros = torch.zeros((4,), dtype=categorical.dtype)
+        categ_encoded = categorical.to_one_hot(categ_zeros)
+        categ_expected = torch.zeros((4, 5), dtype=torch.bool)
+        categ_expected[..., 0] = True
+        assert categ_encoded.shape == (4, 5)
+        assert categ_encoded.dtype is torch.bool
+        assert categ_encoded.device == categ_zeros.device
+        assert torch.equal(categ_encoded, categ_expected)
+        assert categorical.to_one_hot_spec().is_in(categ_encoded)
+        assert categ_zeros.dtype is torch.int32
+        assert categorical.dtype is torch.int32
+
+        small_categorical = Categorical(3, dtype=torch.int32)
+        assert small_categorical.dtype is torch.int32
+        small_sample = torch.tensor(2, dtype=small_categorical.dtype)
+        small_expected = torch.tensor([False, False, True])
+        assert torch.equal(small_categorical.to_one_hot(small_sample), small_expected)
 
 
 @pytest.mark.parametrize("is_complete", [True, False])
@@ -769,6 +911,17 @@ class TestChoiceSpec:
         assert spec.is_in(res)
         assert spec.is_in(example_in)
         assert not spec.is_in(example_out)
+
+    @pytest.mark.parametrize("dim", [None, 0, 1])
+    def test_squeeze(self, dim):
+        spec = Choice([Bounded(0, 2.5, (1, 2)), Bounded(10, 12, (1, 2))])
+        squeezed = spec.squeeze(dim)
+        expected = torch.Size((2,)) if dim in (None, 0) else torch.Size((1, 2))
+        assert squeezed.shape == expected
+        assert squeezed.num_choices == spec.num_choices
+        sample = squeezed.rand()
+        assert sample.shape == expected
+        assert squeezed.is_in(sample)
 
     def test_errors(self):
         with pytest.raises(TypeError, match="must be a list"):
@@ -1419,10 +1572,130 @@ class TestSpec:
             projected == torch.tensor([0, 0, 0, 1, 9, 9, 9], dtype=torch.long)
         ).all()
 
+    @pytest.mark.parametrize("batch", [(), (3,), (2, 3), (2, 3, 2)])
+    @pytest.mark.parametrize("nvec", [[4], [2, 3]])
+    def test_one_hot_project_batched(self, batch, nvec):
+        targets = [torch.randint(n, batch) for n in nvec]
+        expected = torch.cat(
+            [torch.nn.functional.one_hot(t, n) for t, n in zip(targets, nvec)], -1
+        )
+        if len(nvec) == 1:
+            spec = OneHot(nvec[0], shape=(*batch, nvec[0]))
+        else:
+            spec = MultiOneHot(nvec, shape=(*batch, sum(nvec)))
+        projected = spec.project(expected * 0.5)
+        assert projected.shape == expected.shape
+        assert (projected == expected).all()
+
+    def test_one_hot_masked_rejects_multi_hot(self):
+        mask = torch.tensor([True, False, True, True])
+        spec = OneHot(4, shape=(3, 4), mask=mask.expand(3, 4))
+        val = torch.tensor([[1, 1, 0, 0], [1, 0, 1, 0], [0, 0, 0, 1]], dtype=torch.bool)
+        assert not spec.is_in(val)
+        projected = spec.project(val)
+        assert spec.is_in(projected)
+        assert projected[0].tolist() == [True, False, False, False]
+        assert projected[1, [1, 3]].tolist() == [False, False]
+        assert projected[2].tolist() == [False, False, False, True]
+
+        multi = MultiOneHot([2, 2], mask=mask)
+        assert not multi.is_in(torch.tensor([1, 1, 1, 0], dtype=torch.bool))
+        assert multi.is_in(torch.tensor([1, 0, 1, 0], dtype=torch.bool))
+
+    @pytest.mark.parametrize("dtype", [torch.bool, torch.int64])
+    def test_multi_one_hot_masked_project_mixed_invalid_groups(self, dtype):
+        mask = torch.tensor(
+            [[True, False, True, True, False], [False, True, False, True, True]]
+        )
+        spec = MultiOneHot([2, 3], shape=(2, 5), dtype=dtype, mask=mask)
+        value = torch.tensor([[1, 1, 0, 0, 0], [0, 0, 1, 1, 1]], dtype=dtype)
+        original = value.clone()
+        assert not spec.is_in(value)
+        projected = spec.project(value)
+        assert projected.dtype == dtype
+        assert projected.shape == value.shape
+        assert spec.is_in(projected)
+        assert (projected[..., :2].sum(-1) == 1).all()
+        assert (projected[..., 2:].sum(-1) == 1).all()
+        assert not projected[~mask].any()
+        assert projected[:, :2].tolist() == [[1, 0], [0, 1]]
+        torch.testing.assert_close(value, original)
+
     def test_bounded_rand(self):
         spec = Bounded(-3, 3, torch.Size((1,)))
         sample = torch.stack([spec.rand() for _ in range(100)])
         assert (-3 <= sample).all() and (3 >= sample).all()
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+    def test_bounded_rand_continuous_distribution(self, dtype):
+        torch.manual_seed(0)
+        low = torch.tensor([-2.0, 0.5, 1.0], dtype=dtype)
+        high = torch.tensor([2.0, 2.5, 1.0], dtype=dtype)
+        spec = Bounded(low, high, dtype=dtype)
+        sample = spec.rand((4096,))
+
+        assert sample.dtype == dtype
+        assert ((sample >= low) & (sample <= high)).all()
+        torch.testing.assert_close(sample[:, 2], torch.ones(4096, dtype=dtype))
+        normalized = (sample[:, :2] - low[:2]) / (high[:2] - low[:2])
+        for threshold in (0.25, 0.5, 0.75):
+            fraction = (normalized < threshold).float().mean(dim=0)
+            torch.testing.assert_close(
+                fraction, torch.full((2,), threshold), rtol=0, atol=0.025
+            )
+
+    @pytest.mark.parametrize(
+        "low,high,dtype",
+        [
+            (0, 1, torch.int64),
+            (-2, 2, torch.int64),
+            (-3, 0, torch.int32),
+            (250, 255, torch.uint8),
+            (-128, 127, torch.int8),
+            (2**63 - 4, 2**63 - 1, torch.int64),
+            (-(2**63), -(2**63) + 3, torch.int64),
+        ],
+    )
+    def test_bounded_discrete_rand_covers_bounds(self, low, high, dtype):
+        # Both bounds are inclusive (``is_in`` and ``project`` accept ``high``),
+        # so ``rand`` must be able to return every integer in [low, high].
+        torch.manual_seed(0)
+        spec = Bounded(low, high, shape=(10_000,), dtype=dtype)
+        sample = spec.rand()
+        assert sample.dtype == dtype
+        assert spec.is_in(sample)
+        assert sample.unique().tolist() == list(range(low, high + 1))
+
+    def test_bounded_discrete_rand_tensor_bounds(self):
+        torch.manual_seed(0)
+        low = torch.tensor([0, -1, 5])
+        high = torch.tensor([1, 1, 5])
+        spec = Bounded(low, high, shape=(3,), dtype=torch.int64)
+        sample = spec.rand((10_000,))
+        assert spec.is_in(sample)
+        assert sample[:, 0].unique().tolist() == [0, 1]
+        assert sample[:, 1].unique().tolist() == [-1, 0, 1]
+        assert sample[:, 2].unique().tolist() == [5]
+
+    @pytest.mark.parametrize(
+        "low,high,dtype",
+        [
+            (-(2**15), 2**15 - 1, torch.int16),
+            (-(2**31) + 2, 2**31 - 3, torch.int32),
+            (-(2**63), 0, torch.int64),
+            (-(2**63), 2**63 - 1, torch.int64),
+        ],
+    )
+    def test_bounded_discrete_rand_wide_range(self, low, high, dtype):
+        torch.manual_seed(0)
+        spec = Bounded(low, high, shape=(10_000,), dtype=dtype)
+        sample = spec.rand()
+        assert spec.is_in(sample)
+        margin = (high - low) // 100
+        assert sample.min().item() < low + margin
+        assert sample.max().item() > high - margin
+        below_mid = (sample <= low + (high - low) // 2).float().mean().item()
+        assert 0.45 < below_mid < 0.55
 
     def test_ndbounded_shape(self):
         spec = Bounded(-3, 3 * torch.ones(10, 5), shape=[10, 5])
@@ -1569,6 +1842,18 @@ class TestExpand:
         assert spec2.rand().shape == spec2.shape
         assert spec2.zero().shape == spec2.shape
 
+    @pytest.mark.parametrize("batch_shape", [(2, 4), (3, 2, 4)])
+    def test_discrete_masked(self, batch_shape):
+        mask = torch.tensor([[False, True, False], [False, False, True]]).unsqueeze(1)
+        spec = Categorical(3, shape=(2, 1), mask=mask)
+
+        expanded = spec.expand(batch_shape)
+        torch.testing.assert_close(expanded.mask, mask.expand(*batch_shape, 3))
+        sample = expanded.rand((5,))
+        expected = torch.tensor([[1], [2]]).expand(5, *batch_shape)
+        torch.testing.assert_close(sample, expected)
+        assert spec.is_in(sample)
+
     @pytest.mark.parametrize("shape1", [None, (), (5,)])
     @pytest.mark.parametrize("shape2", [(), (10,)])
     def test_multidiscrete(self, shape1, shape2):
@@ -1596,6 +1881,20 @@ class TestExpand:
         assert (spec2.zero() == spec.zero()).all()
         assert spec2.rand().shape == spec2.shape
         assert spec2.zero().shape == spec2.shape
+
+    @pytest.mark.parametrize("batch_shape", [(2, 4), (3, 2, 4)])
+    def test_multidiscrete_masked(self, batch_shape):
+        mask = torch.tensor(
+            [[False, True, False, True, False], [False, False, True, False, True]]
+        ).unsqueeze(1)
+        spec = MultiCategorical([3, 2], shape=(2, 1, 2), mask=mask)
+
+        expanded = spec.expand(*batch_shape, 2)
+        torch.testing.assert_close(expanded.mask, mask.expand(*batch_shape, 5))
+        sample = expanded.rand((5,))
+        expected = torch.tensor([[[1, 0]], [[2, 1]]]).expand(5, *batch_shape, 2)
+        torch.testing.assert_close(sample, expected)
+        assert spec.is_in(sample)
 
     @pytest.mark.parametrize("shape1", [None, (), (5,)])
     @pytest.mark.parametrize("shape2", [(), (10,)])
@@ -2262,10 +2561,29 @@ class TestTo:
             shape1 = (3,)
         else:
             shape1 = (*shape1, 3)
+        mask = torch.zeros(15, dtype=torch.bool)
+        mask[[1, 6, 12]] = True
         spec = MultiCategorical(
-            nvec=(4, 5, 6), shape=shape1, device="cpu", dtype=torch.long
+            nvec=(4, 5, 6),
+            shape=shape1,
+            device="cpu",
+            dtype=torch.long,
+            mask=mask,
         )
-        assert spec.to(device).device == device
+        spec = spec.to(device)
+        assert spec.device == device
+
+        converted = spec.to(torch.int32)
+        assert converted.dtype == torch.int32
+        assert converted.mask.dtype == torch.bool
+        torch.testing.assert_close(
+            converted.mask, mask.to(device).expand_as(converted.mask)
+        )
+        sample = converted.rand()
+        expected = torch.tensor([1, 2, 3], dtype=torch.int32, device=device)
+        torch.testing.assert_close(sample, expected.expand_as(sample))
+        assert spec.dtype == torch.long
+        torch.testing.assert_close(spec.mask, mask.to(device).expand_as(spec.mask))
 
     @pytest.mark.parametrize("shape1", [(5,), (5, 6)])
     def test_multionehot(self, shape1, device):
@@ -2273,8 +2591,33 @@ class TestTo:
             shape1 = (15,)
         else:
             shape1 = (*shape1, 15)
-        spec = MultiOneHot(nvec=(4, 5, 6), shape=shape1, device="cpu", dtype=torch.long)
-        assert spec.to(device).device == device
+        mask = torch.zeros(15, dtype=torch.bool)
+        mask[[1, 6, 12]] = True
+        spec = MultiOneHot(
+            nvec=(4, 5, 6),
+            shape=shape1,
+            device="cpu",
+            dtype=torch.long,
+            mask=mask,
+        )
+        spec = spec.to(device)
+        assert spec.device == device
+
+        converted = spec.to(torch.int32)
+        assert converted.dtype == torch.int32
+        assert converted.mask.dtype == torch.bool
+        torch.testing.assert_close(
+            converted.mask, mask.to(device).expand_as(converted.mask)
+        )
+        sample = converted.rand()
+        expected = torch.tensor(
+            [0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
+            dtype=torch.int32,
+            device=device,
+        )
+        torch.testing.assert_close(sample, expected.expand_as(sample))
+        assert spec.dtype == torch.long
+        torch.testing.assert_close(spec.mask, mask.to(device).expand_as(spec.mask))
 
     def test_non_tensor(self, device):
         spec = NonTensor(shape=(3, 4), device="cpu", example_data="example_data")

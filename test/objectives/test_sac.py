@@ -43,7 +43,7 @@ from torchrl.data import (
     Unbounded,
 )
 from torchrl.data.postprocs.postprocs import MultiStep
-from torchrl.modules import OneHotCategorical
+from torchrl.modules import MaskedOneHotCategorical, OneHotCategorical
 from torchrl.modules.distributions.continuous import TanhDelta, TanhNormal
 from torchrl.modules.models.models import MLP
 from torchrl.modules.tensordict_module.actors import (
@@ -1090,6 +1090,54 @@ class TestSAC(LossModuleTestBase):
         }
         self.set_advantage_keys_through_loss_test(loss_fn, td_est, key_mapping)
 
+    @pytest.mark.parametrize("backup_entropy", [True, False])
+    def test_sac_backup_entropy(self, backup_entropy, version):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_sac()
+
+        def critic_loss(alpha):
+            torch.manual_seed(self.seed)
+            actor = self._create_mock_actor()
+            qvalue = self._create_mock_qvalue()
+            value = self._create_mock_value() if version == 1 else None
+            loss_fn = SACLoss(
+                actor_network=actor,
+                qvalue_network=qvalue,
+                value_network=value,
+                num_qvalue_nets=2,
+                alpha_init=alpha,
+                loss_function="l2",
+                backup_entropy=backup_entropy,
+            )
+            torch.manual_seed(0)
+            out = loss_fn(td.clone())
+            return out["loss_value"] if version == 1 else out["loss_qvalue"]
+
+        low, high = critic_loss(1e-3), critic_loss(10.0)
+
+        if backup_entropy:
+            assert not torch.allclose(low, high)
+        else:
+            torch.testing.assert_close(low, high)
+
+    def test_sac_backup_entropy_absent_from_older_objects(self, version):
+        """A loss saved before backup_entropy existed still keeps the entropy term."""
+        td = self._create_mock_data_sac()
+        torch.manual_seed(self.seed)
+        loss_fn = SACLoss(
+            actor_network=self._create_mock_actor(),
+            qvalue_network=self._create_mock_qvalue(),
+            value_network=self._create_mock_value() if version == 1 else None,
+            num_qvalue_nets=2,
+            loss_function="l2",
+        )
+        key = "loss_value" if version == 1 else "loss_qvalue"
+        torch.manual_seed(0)
+        expected = loss_fn(td.clone())[key]
+        del loss_fn.backup_entropy
+        torch.manual_seed(0)
+        torch.testing.assert_close(loss_fn(td.clone())[key], expected)
+
     @pytest.mark.parametrize("action_key", ["action", "action2"])
     @pytest.mark.parametrize("observation_key", ["observation", "observation2"])
     @pytest.mark.parametrize("reward_key", ["reward", "reward2"])
@@ -1677,6 +1725,100 @@ class TestDiscreteSAC(LossModuleTestBase):
             action_space="one-hot",
         )
         self.reset_parameters_recursive_test(loss_fn)
+
+    @pytest.mark.parametrize("skip_done_states", [True, False])
+    @pytest.mark.parametrize("backup_entropy", [True, False])
+    def test_discrete_sac_backup_entropy(self, backup_entropy, skip_done_states):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_sac()
+
+        def critic_loss(alpha):
+            torch.manual_seed(self.seed)
+            actor = self._create_mock_actor()
+            loss_fn = DiscreteSACLoss(
+                actor_network=actor,
+                qvalue_network=self._create_mock_qvalue(),
+                num_actions=actor.spec["action"].space.n,
+                action_space="one-hot",
+                alpha_init=alpha,
+                loss_function="l2",
+                skip_done_states=skip_done_states,
+                backup_entropy=backup_entropy,
+            )
+            return loss_fn(td.clone())["loss_qvalue"]
+
+        low, high = critic_loss(1e-3), critic_loss(10.0)
+
+        if backup_entropy:
+            assert not torch.allclose(low, high)
+        else:
+            torch.testing.assert_close(low, high)
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+    @pytest.mark.parametrize("skip_done_states", [False, True])
+    def test_discrete_sac_masked_actions(self, skip_done_states, dtype):
+        # Masked actions must not contribute to the losses or to the gradients. With a
+        # uniform policy over two legal actions, Q(s, a) = a and alpha = 1, the expected
+        # values can be derived by hand.
+        actor = ProbabilisticActor(
+            module=TensorDictModule(
+                nn.Linear(3, 4), in_keys=["observation"], out_keys=["logits"]
+            ),
+            in_keys=["logits", "mask"],
+            spec=OneHot(4),
+            distribution_class=MaskedOneHotCategorical,
+        )
+        loss_fn = DiscreteSACLoss(
+            actor,
+            self._create_mock_qvalue(),
+            action_space="one-hot",
+            num_actions=4,
+            num_qvalue_nets=1,
+            delay_qvalue=False,
+            loss_function="l1",
+            skip_done_states=skip_done_states,
+        )
+        loss_fn.make_value_estimator(gamma=0.5)
+        loss_fn.to(dtype)
+        loss_fn.actor_network_params.data.zero_()
+        q_params = loss_fn.qvalue_network_params.data.zero_()
+        q_params["module", "linear", "bias"].copy_(torch.arange(4.0))
+        td = self._create_mock_data_sac(batch=2)
+        td["mask"] = torch.tensor([True, False, True, False]).expand(2, 4)
+        td["next", "mask"] = ~td["mask"]
+        td["action"] = torch.tensor([0, 0, 1, 0]).expand(2, 4)
+        td["next", "reward"] = -torch.ones(2, 1)
+        td = td.apply(lambda x: x.to(dtype) if x.is_floating_point() else x)
+
+        out = loss_fn(td)
+        entropy = torch.tensor(2.0, dtype=dtype).log()
+        torch.testing.assert_close(out["entropy"], entropy)
+        # The legal actions are 0 and 2 now (mean Q = 1), 1 and 3 next (mean Q = 2)
+        torch.testing.assert_close(out["loss_actor"], -(1 + entropy))
+        target = -1 + 0.5 * (2 + entropy)
+        # The one-hot action selection casts to float32
+        torch.testing.assert_close(out["loss_qvalue"], 2 - target, check_dtype=False)
+        # d loss_actor / d logit(a) = p(a) * (mean Q - Q(a))
+        out["loss_actor"].backward()
+        grad = loss_fn.actor_network_params["module", "0", "module", "bias"].grad
+        expected_grad = torch.tensor([0.5, 0.0, -0.5, 0.0], dtype=dtype)
+        torch.testing.assert_close(grad, expected_grad)
+
+    def test_discrete_sac_backup_entropy_absent_from_older_objects(self):
+        """A loss saved before backup_entropy existed still keeps the entropy term."""
+        td = self._create_mock_data_sac()
+        torch.manual_seed(self.seed)
+        actor = self._create_mock_actor()
+        loss_fn = DiscreteSACLoss(
+            actor_network=actor,
+            qvalue_network=self._create_mock_qvalue(),
+            num_actions=actor.spec["action"].space.n,
+            action_space="one-hot",
+            loss_function="l2",
+        )
+        expected = loss_fn(td.clone())["loss_qvalue"]
+        del loss_fn.backup_entropy
+        torch.testing.assert_close(loss_fn(td.clone())["loss_qvalue"], expected)
 
     @pytest.mark.parametrize("delay_qvalue", (True, False))
     @pytest.mark.parametrize("num_qvalue", [2])
@@ -3134,6 +3276,37 @@ class TestCrossQ(LossModuleTestBase):
                     continue
                 assert loss[key].shape == torch.Size([])
 
+    def test_crossq_priority_weights(self):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_crossq(batch=8)
+        weights = torch.arange(1.0, 9.0)
+        actor = self._create_mock_actor()
+        qvalue = self._create_mock_qvalue()
+        torch.manual_seed(self.seed)
+        per_sample_loss_fn = CrossQLoss(
+            actor,
+            qvalue,
+            alpha_init=0.5,
+            reduction="none",
+            scalar_output_mode="exclude",
+        )
+        torch.manual_seed(self.seed)
+        weighted_loss_fn = CrossQLoss(actor, qvalue, alpha_init=0.5)
+        torch.manual_seed(self.seed)
+        per_sample = per_sample_loss_fn(td.clone())
+        torch.manual_seed(self.seed)
+        weighted = weighted_loss_fn(td.clone().set("priority_weight", weights))
+
+        loss_keys = ["loss_actor", "loss_qvalue", "loss_alpha"]
+        per_sample = per_sample.select(*loss_keys)
+        expected = per_sample.apply(
+            lambda loss: (loss * weights).sum() / weights.sum(), batch_size=[]
+        )
+        unweighted = per_sample.apply(lambda loss: loss.mean(), batch_size=[])
+        assert_allclose_td(weighted.select(*loss_keys), expected)
+        for key in loss_keys:
+            assert not torch.isclose(expected[key], unweighted[key])
+
 
 @pytest.mark.skipif(
     not _has_functorch, reason=f"functorch not installed: {FUNCTORCH_ERR}"
@@ -4137,3 +4310,190 @@ class TestREDQ(LossModuleTestBase):
                 if not key.startswith("loss"):
                     continue
                 assert loss[key].shape == torch.Size([])
+
+    @pytest.mark.parametrize("loss_cls", [REDQLoss, REDQLoss_deprecated])
+    def test_redq_priority_weights(self, loss_cls):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_redq(batch=8)
+        weights = torch.arange(1.0, 9.0)
+        actor = self._create_mock_actor()
+        qvalue = self._create_mock_qvalue()
+        per_sample_kwargs = {"reduction": "none"}
+        if loss_cls is REDQLoss:
+            per_sample_kwargs["scalar_output_mode"] = "exclude"
+        torch.manual_seed(self.seed)
+        per_sample_loss_fn = loss_cls(
+            actor, qvalue, delay_qvalue=False, **per_sample_kwargs
+        )
+        torch.manual_seed(self.seed)
+        weighted_loss_fn = loss_cls(actor, qvalue, delay_qvalue=False)
+        torch.manual_seed(self.seed)
+        per_sample = per_sample_loss_fn(td.clone())
+        torch.manual_seed(self.seed)
+        weighted = weighted_loss_fn(td.clone().set("priority_weight", weights))
+
+        loss_keys = ["loss_actor", "loss_qvalue", "loss_alpha"]
+        per_sample = per_sample.select(*loss_keys)
+        expected = per_sample.apply(
+            lambda loss: ((loss * weights).sum(-1) / weights.sum()).mean(),
+            batch_size=[],
+        )
+        unweighted = per_sample.apply(lambda loss: loss.mean(), batch_size=[])
+        assert_allclose_td(weighted.select(*loss_keys), expected)
+        for key in loss_keys:
+            assert not torch.isclose(expected[key], unweighted[key])
+
+    @pytest.mark.parametrize("loss_cls", (REDQLoss, REDQLoss_deprecated))
+    def test_redq_multi_step_discount(self, loss_cls):
+        # Three steps at gamma must be discounted like one step at gamma**3.
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_redq(batch=8)
+        td["next", "terminated"].zero_()
+        loss_fn = loss_cls(
+            self._create_mock_actor(), self._create_mock_qvalue(), delay_qvalue=False
+        )
+
+        def qvalue_loss(td, gamma):
+            loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=gamma)
+            torch.manual_seed(self.seed)
+            return loss_fn(td)["loss_qvalue"]
+
+        expected = qvalue_loss(td.clone(), 0.9**3)
+        one_step = qvalue_loss(td.clone(), 0.9)
+        td["steps_to_next_obs"] = torch.full((8, 1), 3)
+        torch.testing.assert_close(qvalue_loss(td, 0.9), expected)
+        assert not torch.isclose(one_step, expected)
+
+
+class TestDiscreteSACActionValueSelectionRegression:
+    """Behavioral regression test for action-value selection in DiscreteSACLoss.
+
+    Calls qvalue_loss with pinned identity Q-networks and asserts the exact
+    numeric loss derived from first principles.  A wrong gather, shape
+    mismatch, or missing squeeze will select the wrong Q-value and produce a
+    different scalar.
+    """
+
+    def test_discrete_sac_categorical_selects_correct_action_value(self):
+        """DiscreteSACLoss.qvalue_loss must index by the taken action.
+
+        Setup (obs_dim = action_dim = 2, identity Q-network):
+          obs [1, 0] -> Q-values [1.0, 0.0] for both critic copies.
+
+        Expected losses (gamma=0.0, done=True, reward=0.0, l2 loss, 2 critics):
+          action=0: chosen Q = 1.0, target = 0.0
+                    loss = sum_over_critics((1.0 - 0.0)^2) = 2.0
+          action=1: chosen Q = 0.0, target = 0.0
+                    loss = sum_over_critics((0.0 - 0.0)^2) = 0.0
+
+        DiscreteSACLoss.convert_to_functional resamples the critic weights, so
+        the identity initialisation is overwritten.  We restore it explicitly
+        after construction via qvalue_network_params so the derivation holds.
+
+        If _select_action_value gathers from the wrong index (e.g. always 0 or
+        (action+1) % n), both losses deviate from 2.0 and 0.0 respectively.
+        """
+        torch.manual_seed(0)
+
+        obs_dim = 2
+        action_dim = 2
+        num_qvalue_nets = 2  # DiscreteSACLoss default
+
+        actor_net = nn.Linear(obs_dim, action_dim, bias=False)
+        with torch.no_grad():
+            actor_net.weight.copy_(torch.eye(obs_dim))
+        actor_module = TensorDictModule(
+            actor_net, in_keys=["observation"], out_keys=["logits"]
+        )
+        action_spec = OneHot(action_dim)
+        actor = ProbabilisticActor(
+            spec=action_spec,
+            module=actor_module,
+            in_keys=["logits"],
+            out_keys=["action"],
+            distribution_class=OneHotCategorical,
+            return_log_prob=False,
+        )
+
+        class IdentityQNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.linear = nn.Linear(obs_dim, action_dim, bias=False)
+                with torch.no_grad():
+                    self.linear.weight.copy_(torch.eye(obs_dim))
+
+            def forward(self, obs):
+                return self.linear(obs)
+
+        qvalue = ValueOperator(
+            module=IdentityQNet(),
+            in_keys=["observation"],
+            out_keys=["action_value"],
+        )
+
+        loss_fn = DiscreteSACLoss(
+            actor_network=actor,
+            qvalue_network=qvalue,
+            num_actions=action_dim,
+            action_space="categorical",
+            loss_function="l2",
+            reduction="mean",
+        )
+        loss_fn.make_value_estimator(ValueEstimators.TD0, gamma=0.0)
+
+        # convert_to_functional expands and resamples the critic weights, so the
+        # identity initialisation above is lost.  Restore it explicitly so the
+        # expected losses can be derived from first principles.
+        # Shape of the expanded weight: [num_qvalue_nets, action_dim, obs_dim]
+        with torch.no_grad():
+            loss_fn.qvalue_network_params["module", "linear", "weight"].copy_(
+                torch.eye(obs_dim).unsqueeze(0).expand(num_qvalue_nets, -1, -1)
+            )
+
+        # obs [1, 0] -> Q = [1.0, 0.0] for every critic copy.
+        # gamma=0.0, done=True -> target = reward = 0.0
+        # action=0: chosen Q = 1.0; loss = sum_critics((1.0-0.0)^2) = 2.0
+        # action=1: chosen Q = 0.0; loss = sum_critics((0.0-0.0)^2) = 0.0
+        obs = torch.tensor([[1.0, 0.0]])
+        next_obs = torch.zeros(1, obs_dim)
+
+        def make_td(action_idx):
+            return TensorDict(
+                {
+                    "observation": obs,
+                    "action": torch.tensor([action_idx]),
+                    "next": {
+                        "observation": next_obs,
+                        "reward": torch.tensor([[0.0]]),
+                        "done": torch.tensor([[True]]),
+                        "terminated": torch.tensor([[True]]),
+                    },
+                },
+                batch_size=[1],
+            )
+
+        with torch.no_grad():
+            loss_action0, _ = loss_fn.qvalue_loss(make_td(0))  # chosen Q = 1.0
+            loss_action1, _ = loss_fn.qvalue_loss(make_td(1))  # chosen Q = 0.0
+
+        # Independently derived expected values (no code-under-test involved):
+        #   action=0: 2 critics * (1.0 - 0.0)^2 = 2.0
+        #   action=1: 2 critics * (0.0 - 0.0)^2 = 0.0
+        torch.testing.assert_close(
+            loss_action0,
+            torch.tensor(2.0),
+            atol=1e-5,
+            rtol=0.0,
+            msg=f"action=0 (Q=1.0): expected loss 2.0, got {loss_action0.item():.6f}",
+        )
+        torch.testing.assert_close(
+            loss_action1,
+            torch.tensor(0.0),
+            atol=1e-5,
+            rtol=0.0,
+            msg=f"action=1 (Q=0.0): expected loss 0.0, got {loss_action1.item():.6f}",
+        )
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

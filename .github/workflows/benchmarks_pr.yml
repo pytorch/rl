@@ -32,14 +32,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euxo pipefail
-          mkdir -p benchmark-definitions/payload
+          mkdir -p benchmark-definitions/payload/sota-implementations
           cp -a benchmarks benchmark-definitions/payload/
+          cp -a sota-implementations/dreamer_v3 benchmark-definitions/payload/sota-implementations/
           (
             cd benchmark-definitions/payload
-            find benchmarks -type f -print0 \
+            find benchmarks sota-implementations/dreamer_v3 -type f -print0 \
               | sort -z \
               | xargs -0 sha256sum > ../definitions.sha256
-            tar -czf ../benchmark-definitions.tar.gz benchmarks
+            tar -czf ../benchmark-definitions.tar.gz benchmarks sota-implementations/dreamer_v3
           )
           DEFINITIONS_SHA="$(sha256sum benchmark-definitions/definitions.sha256 | cut -d' ' -f1)"
           export DEFINITIONS_SHA
@@ -71,7 +72,7 @@ jobs:
   prepare-environment:
     name: Prepare pinned benchmark environment
     if: contains(github.event.pull_request.labels.*.name, 'benchmarks/upload')
-    runs-on: linux.g5.4xlarge.nvidia.gpu
+    runs-on: mt-l-x86aavx2-11-41-a10g
     container:
       image: nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04@sha256:b3e7fba84d169f46939f00c25be7d016f712a8d651f4756d6a55e693d84d94f2
       options: --gpus all --shm-size=8g
@@ -93,7 +94,7 @@ jobs:
       - name: Set up pinned Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: '3.10.20'
+          python-version: '3.12.16'
       - name: Restore or create benchmark environment
         id: benchmark-env-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -153,7 +154,7 @@ jobs:
     name: ${{ matrix.device }} ${{ matrix.revision }} benchmark
     if: contains(github.event.pull_request.labels.*.name, 'benchmarks/upload')
     needs: [prepare-definitions, prepare-environment]
-    runs-on: linux.g5.4xlarge.nvidia.gpu
+    runs-on: mt-l-x86aavx2-11-41-a10g
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -221,7 +222,7 @@ jobs:
       - name: Set up pinned Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: '3.10.20'
+          python-version: '3.12.16'
       - name: Restore pinned benchmark environment
         id: benchmark-env-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -280,12 +281,13 @@ jobs:
           RESULT_JSON="${GITHUB_WORKSPACE}/benchmark-result/${TORCHRL_BENCHMARK_DEVICE}/${{ matrix.revision }}.json"
           cd benchmark-definitions/benchmarks
           python -m pytest -vvv --rank 0 --timeout=240 --benchmark-only \
-            --benchmark-json "${RESULT_JSON}" --ignore test_llm.py .
+            --benchmark-json "${RESULT_JSON}" --ignore test_llm.py \
+            -k 'not async_collection_pixels_64_envs and not 64-processes' .
       - name: Record benchmark metadata
         if: always()
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BENCHMARK_COMMAND: python -m pytest -vvv --rank 0 --timeout=240 --benchmark-only --ignore test_llm.py .
+          BENCHMARK_COMMAND: python -m pytest -vvv --rank 0 --timeout=240 --benchmark-only --ignore test_llm.py -k 'not async_collection_pixels_64_envs and not 64-processes' .
           DEVICE: ${{ matrix.device }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           IMAGE: ${{ matrix.image }}
@@ -315,7 +317,7 @@ jobs:
               "pr_number": int(os.environ["PR_NUMBER"]),
               "base_sha": os.environ["BASE_SHA"],
               "head_sha": os.environ["HEAD_SHA"],
-              "runner": "linux.g5.4xlarge.nvidia.gpu",
+              "runner": "mt-l-x86aavx2-11-41-a10g",
               "image": os.environ["IMAGE"],
               "python_version": os.environ["PYTHON_VERSION"],
               "system_environment_sha256": os.environ["SYSTEM_ENVIRONMENT_SHA"],

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 
 import numpy as np
 import pytest
@@ -691,8 +692,9 @@ class TestCQL(LossModuleTestBase):
                 (p1 != p2).all() for p1, p2 in zip(parameters, actor.parameters())
             )
 
+    @pytest.mark.parametrize("with_lagrange", [False, True])
     @pytest.mark.parametrize("reduction", [None, "none", "mean", "sum"])
-    def test_cql_reduction(self, reduction):
+    def test_cql_reduction(self, reduction, with_lagrange):
         torch.manual_seed(self.seed)
         device = (
             torch.device("cpu")
@@ -712,9 +714,11 @@ class TestCQL(LossModuleTestBase):
             delay_qvalue=False,
             reduction=reduction,
             scalar_output_mode="exclude" if reduction == "none" else None,
+            with_lagrange=with_lagrange,
         )
         loss_fn.make_value_estimator()
         loss = loss_fn(td)
+        assert ("loss_alpha_prime" in loss.keys()) == with_lagrange
         if reduction == "none":
             for key in loss.keys():
                 if key.startswith("loss"):
@@ -724,6 +728,181 @@ class TestCQL(LossModuleTestBase):
                 if not key.startswith("loss"):
                     continue
                 assert loss[key].shape == torch.Size([])
+        if with_lagrange and reduction != "sum":
+            torch.testing.assert_close(
+                loss["loss_alpha_prime"], -0.5 * loss["loss_cql"]
+            )
+
+    @pytest.mark.parametrize("num_random", [1, 4])
+    def test_cql_regularizer_matches_cql_h(self, num_random):
+        """The conservative term is one logsumexp over all 3N sampled actions of the current state.
+
+        The policy's spread depends on the observation, so the log-densities
+        of the current-state and next-state policy actions differ: the
+        next-state actions must carry the next-state log-probability while
+        being scored by the Q-function at the current state.
+        """
+        obs_dim, action_dim, temperature, min_q_weight = 3, 4, 2.0, 0.5
+
+        class UniformParams(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.log_half_width = nn.Linear(obs_dim, action_dim)
+
+            def forward(self, obs):
+                high = self.log_half_width(obs).exp()
+                return -high, high
+
+        def uniform(low, high):
+            return torch.distributions.Independent(
+                torch.distributions.Uniform(low, high, validate_args=False), 1
+            )
+
+        class StateValue(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.linear = nn.Linear(obs_dim, 1)
+
+            def forward(self, obs, act):
+                return self.linear(obs)
+
+        uniform_params = UniformParams()
+        actor = ProbabilisticActor(
+            TensorDictModule(
+                uniform_params, in_keys=["observation"], out_keys=["low", "high"]
+            ),
+            in_keys=["low", "high"],
+            spec=Bounded(-torch.ones(action_dim), torch.ones(action_dim)),
+            distribution_class=uniform,
+        )
+        qvalue = ValueOperator(StateValue(), in_keys=["observation", "action"])
+        loss_fn = CQLLoss(
+            actor,
+            qvalue,
+            num_random=num_random,
+            temperature=temperature,
+            min_q_weight=min_q_weight,
+            delay_qvalue=False,
+            reduction="none",
+            scalar_output_mode="exclude",
+        )
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_cql(batch=8, obs_dim=obs_dim, action_dim=action_dim)
+        loss = loss_fn(td)
+
+        with torch.no_grad():
+            random_term = torch.full((8,), action_dim * math.log(2.0))
+            curr_term = random_term + uniform_params.log_half_width(
+                td["observation"]
+            ).sum(-1)
+            next_term = random_term + uniform_params.log_half_width(
+                td["next", "observation"]
+            ).sum(-1)
+            per_head = temperature * torch.log(
+                num_random
+                * (
+                    (random_term / temperature).exp()
+                    + (curr_term / temperature).exp()
+                    + (next_term / temperature).exp()
+                )
+            )
+        torch.testing.assert_close(loss["loss_cql"], 2 * min_q_weight * per_head)
+
+    def test_cql_lagrange_gradients_match_reference(self):
+        """With ``with_lagrange=True`` each parameter group gets the CQL(H) Lagrange gradient.
+
+        Following the reference implementation, the Q-networks receive
+        ``alpha_prime`` times the gradient of the conservative term and nothing
+        from ``loss_alpha_prime``, while ``log_alpha_prime`` receives
+        ``-alpha_prime * ((c_1 + c_2) / 2 - lagrange_thresh)`` and nothing from
+        ``loss_cql``. Both hold when the losses are summed into one backward
+        pass. The conservative terms come from the loss without Lagrange
+        multiplier, evaluated on the same random draws.
+        """
+        alpha_prime, lagrange_thresh = 3.0, 2.0
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_cql()
+        actor = self._create_mock_actor()
+        qvalue = self._create_mock_qvalue()
+        torch.manual_seed(self.seed)
+        plain_loss_fn = CQLLoss(actor, qvalue, delay_qvalue=False)
+        torch.manual_seed(self.seed)
+        lagrange_loss_fn = CQLLoss(
+            actor,
+            qvalue,
+            delay_qvalue=False,
+            with_lagrange=True,
+            lagrange_thresh=lagrange_thresh,
+        )
+        with torch.no_grad():
+            lagrange_loss_fn.log_alpha_prime.fill_(math.log(alpha_prime))
+        torch.manual_seed(self.seed)
+        plain = plain_loss_fn(td.clone())
+        torch.manual_seed(self.seed)
+        lagrange = lagrange_loss_fn(td.clone())
+
+        plain_q_params = list(plain_loss_fn.qvalue_network_params.values(True, True))
+        lagrange_q_params = list(
+            lagrange_loss_fn.qvalue_network_params.values(True, True)
+        )
+        conservative_grads = torch.autograd.grad(plain["loss_cql"], plain_q_params)
+        *q_grads, alpha_prime_grad = torch.autograd.grad(
+            lagrange["loss_cql"] + lagrange["loss_alpha_prime"],
+            [*lagrange_q_params, lagrange_loss_fn.log_alpha_prime],
+        )
+
+        conservative = plain["loss_cql"].detach()
+        torch.testing.assert_close(
+            lagrange["loss_cql"], alpha_prime * (conservative - 2 * lagrange_thresh)
+        )
+        for q_grad, conservative_grad in zip(q_grads, conservative_grads):
+            torch.testing.assert_close(q_grad, alpha_prime * conservative_grad)
+        torch.testing.assert_close(
+            alpha_prime_grad, -alpha_prime * (conservative / 2 - lagrange_thresh)
+        )
+
+    def test_cql_priority_weights(self):
+        torch.manual_seed(self.seed)
+        td = self._create_mock_data_cql(batch=8)
+        weights = torch.arange(1.0, 9.0)
+        actor = self._create_mock_actor()
+        qvalue = self._create_mock_qvalue()
+        torch.manual_seed(self.seed)
+        per_sample_loss_fn = CQLLoss(
+            actor,
+            qvalue,
+            alpha_init=0.5,
+            delay_qvalue=False,
+            reduction="none",
+            scalar_output_mode="exclude",
+        )
+        torch.manual_seed(self.seed)
+        weighted_loss_fn = CQLLoss(
+            actor, qvalue, alpha_init=0.5, delay_qvalue=False, with_lagrange=True
+        )
+        torch.manual_seed(self.seed)
+        per_sample = per_sample_loss_fn(td.clone())
+        torch.manual_seed(self.seed)
+        weighted = weighted_loss_fn(td.clone().set("priority_weight", weights))
+
+        loss_keys = [
+            "loss_qvalue",
+            "loss_cql",
+            "loss_actor",
+            "loss_actor_bc",
+            "loss_alpha",
+        ]
+        per_sample = per_sample.select(*loss_keys)
+        expected = per_sample.apply(
+            lambda loss: (loss * weights).sum() / weights.sum(), batch_size=[]
+        )
+        unweighted = per_sample.apply(lambda loss: loss.mean(), batch_size=[])
+        assert_allclose_td(weighted.select(*loss_keys), expected)
+        for key in loss_keys:
+            assert not torch.isclose(expected[key], unweighted[key])
+        torch.testing.assert_close(
+            weighted["loss_alpha_prime"], -0.5 * expected["loss_cql"]
+        )
 
 
 class TestDiscreteCQL(LossModuleTestBase):
@@ -927,6 +1106,26 @@ class TestDiscreteCQL(LossModuleTestBase):
         loss_fn2 = DiscreteCQLLoss(actor, loss_function="l2", delay_value=delay_value)
         loss_fn2.load_state_dict(sd)
 
+    def test_dcql_target_network(self, gamma=0.9):
+        torch.manual_seed(self.seed)
+        actor = self._create_mock_actor(action_spec_type="one_hot")
+        td = self._create_mock_data_dcql(action_spec_type="one_hot")
+        loss_fn = DiscreteCQLLoss(actor, loss_function="l2", delay_value=True)
+        loss_fn.make_value_estimator(gamma=gamma)
+        updater = SoftUpdate(loss_fn, eps=0.5)
+        target_value = loss_fn(td.clone())["target_value"]
+
+        # Raising the online Q-values must not move the TD target...
+        with torch.no_grad():
+            loss_fn.value_network_params["module", "0", "module", "bias"].add_(10.0)
+        torch.testing.assert_close(loss_fn(td.clone())["target_value"], target_value)
+
+        # ... until the target network is updated (halfway, since eps=0.5)
+        updater.step()
+        torch.testing.assert_close(
+            loss_fn(td.clone())["target_value"], target_value + gamma * 5.0
+        )
+
     @pytest.mark.parametrize("n", range(1, 4))
     @pytest.mark.parametrize("delay_value", (False, True))
     @pytest.mark.parametrize("device", get_default_devices())
@@ -1063,6 +1262,14 @@ class TestDiscreteCQL(LossModuleTestBase):
             _ = loss_fn(td)
         assert loss_fn.tensor_keys.priority in td.keys()
 
+    def test_dcql_cql_loss_before_value_loss(self):
+        actor = self._create_mock_actor(action_spec_type="one_hot")
+        loss_fn = DiscreteCQLLoss(actor)
+        loss_fn.set_keys(pred_val="custom_pred_val")
+        td = self._create_mock_data_dcql(action_spec_type="one_hot")
+        with pytest.raises(KeyError, match="with key custom_pred_val in"):
+            loss_fn.cql_loss(td)
+
     @pytest.mark.parametrize("observation_key", ["observation", "observation2"])
     @pytest.mark.parametrize("reward_key", ["reward", "reward2"])
     @pytest.mark.parametrize("done_key", ["done", "done2"])
@@ -1132,3 +1339,27 @@ class TestDiscreteCQL(LossModuleTestBase):
                 if not key.startswith("loss"):
                     continue
                 assert loss[key].shape == torch.Size([])
+
+    def test_dcql_priority_weights(self):
+        torch.manual_seed(self.seed)
+        actor = self._create_mock_actor(action_spec_type="one_hot")
+        td = self._create_mock_data_dcql(action_spec_type="one_hot", batch=8)
+        weights = torch.arange(1.0, 9.0)
+        per_sample_loss_fn = DiscreteCQLLoss(actor, delay_value=False, reduction="none")
+        weighted_loss_fn = DiscreteCQLLoss(actor, delay_value=False)
+        per_sample = per_sample_loss_fn(td.clone())
+        weighted = weighted_loss_fn(td.clone().set("priority_weight", weights))
+
+        loss_keys = ["loss_qvalue", "loss_cql"]
+        per_sample = per_sample.select(*loss_keys)
+        expected = per_sample.apply(
+            lambda loss: (loss * weights).sum() / weights.sum(), batch_size=[]
+        )
+        unweighted = per_sample.apply(lambda loss: loss.mean(), batch_size=[])
+        assert_allclose_td(weighted.select(*loss_keys), expected)
+        for key in loss_keys:
+            assert not torch.isclose(expected[key], unweighted[key])
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

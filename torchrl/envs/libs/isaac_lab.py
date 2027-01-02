@@ -22,12 +22,62 @@ from typing import Any, Literal
 
 import torch
 from tensordict import NestedKey, TensorDict, TensorDictBase
+from torch.utils._pytree import tree_map_only
+from torchrl._utils import implement_for
 from torchrl.data.tensor_specs import Bounded, Unbounded
 from torchrl.envs.libs.gym import GymWrapper
 
 _has_isaaclab = importlib.util.find_spec("isaaclab") is not None
 _has_isaaclab_newton = importlib.util.find_spec("isaaclab_newton") is not None
 _has_isaaclab_ov = importlib.util.find_spec("isaaclab_ov") is not None
+_has_isaaclab_experimental = (
+    importlib.util.find_spec("isaaclab_experimental") is not None
+)
+_has_warp = importlib.util.find_spec("warp") is not None
+
+
+def _isaac_data_to_torch(value: Any) -> torch.Tensor:
+    """Converts an Isaac Lab data buffer (2.x torch.Tensor, 3.x warp ProxyArray or warp array) to a torch.Tensor."""
+    if isinstance(value, torch.Tensor):
+        return value
+    torch_view = getattr(value, "torch", None)
+    if isinstance(torch_view, torch.Tensor):
+        return torch_view
+    if hasattr(value, "__dlpack__"):
+        return torch.from_dlpack(value)
+    return torch.as_tensor(value)
+
+
+# Isaac Lab reports 0.0.0 when source-tree imports lack distribution metadata.
+@implement_for("isaaclab", None, "0.0.1")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:
+    from isaaclab.sensors import CameraCfg
+
+    identity = CameraCfg.OffsetCfg().rot
+    if identity == (0, 0, 0, 1):
+        return CameraCfg, "xyzw"
+    if identity == (1, 0, 0, 0):
+        from isaaclab.sensors import TiledCameraCfg
+
+        return TiledCameraCfg, "wxyz"
+    raise ValueError(
+        f"Cannot determine Isaac Lab camera quaternion order from {identity!r}."
+    )
+
+
+# Installed versions can use core (0.47.2, 28.0.0) or release (2.3.0, 3.0.0) numbering.
+@implement_for("isaaclab", "0.0.1", "3.0")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:  # noqa: F811
+    from isaaclab.sensors import TiledCameraCfg
+
+    return TiledCameraCfg, "wxyz"
+
+
+@implement_for("isaaclab", "3.0")
+def _isaaclab_camera_config() -> tuple[type, Literal["wxyz", "xyzw"]]:  # noqa: F811
+    from isaaclab.sensors import CameraCfg
+
+    return CameraCfg, "xyzw"
 
 
 class IsaacLabWrapper(GymWrapper):
@@ -64,9 +114,11 @@ class IsaacLabWrapper(GymWrapper):
         pixels_dtype (torch.dtype, optional): dtype used for the output pixels.
             If ``torch.uint8`` is requested and the camera returns floating
             point data, values are scaled from ``[0, 1]`` to ``[0, 255]``.
-            Defaults to ``torch.uint8``.
+            ``None`` preserves the sensor's Torch dtype. Defaults to
+            ``torch.uint8``.
         pixels_channels (int, optional): Number of channels to keep from the
-            camera output. Defaults to ``3``.
+            camera output. ``None`` preserves all channels, including alpha
+            when present. Defaults to ``3``.
 
     For other arguments, see the :class:`torchrl.envs.GymWrapper` documentation.
 
@@ -111,23 +163,30 @@ class IsaacLabWrapper(GymWrapper):
         kwarg is simpler and keeps simulator state out of the data path.
 
     Example:
-        >>> # This code block ensures that the Isaac app is started in headless mode
-        >>> from scripts_isaaclab.app import AppLauncher
         >>> import argparse
-
-        >>> parser = argparse.ArgumentParser(description="Train an RL agent with TorchRL.")
-        >>> AppLauncher.add_app_launcher_args(parser)
-        >>> args_cli, hydra_args = parser.parse_known_args(["--headless"])
-        >>> app_launcher = AppLauncher(args_cli)
-
-        >>> # Imports and env
         >>> import gymnasium as gym
-        >>> import isaaclab_tasks  # noqa: F401
-        >>> from isaaclab_tasks.manager_based.classic.ant.ant_env_cfg import AntEnvCfg
+        >>> import isaaclab_tasks  # noqa: F401  # doctest: +SKIP
+        >>> from isaaclab.app import add_launcher_args, launch_simulation  # doctest: +SKIP
+        >>> from isaaclab_tasks.utils import resolve_task_config  # doctest: +SKIP
         >>> from torchrl.envs.libs.isaac_lab import IsaacLabWrapper
+        >>> parser = argparse.ArgumentParser()
+        >>> add_launcher_args(parser)  # doctest: +SKIP
+        >>> args_cli, _ = parser.parse_known_args([])
+        >>> env_cfg, _ = resolve_task_config("Isaac-Ant", None, overrides=[])  # doctest: +SKIP
+        >>> env_cfg.scene.num_envs = 64  # doctest: +SKIP
+        >>> with launch_simulation(env_cfg, args_cli):  # doctest: +SKIP
+        ...     env = IsaacLabWrapper(gym.make("Isaac-Ant", cfg=env_cfg))
+        ...     rollout = env.rollout(10)
+        >>> rollout.shape  # doctest: +SKIP
+        torch.Size([64, 10])
 
-        >>> env = gym.make("Isaac-Ant-v0", cfg=AntEnvCfg())
-        >>> env = IsaacLabWrapper(env)
+    .. note:: The example uses the Isaac Lab 3.x launch API, where
+        ``launch_simulation`` starts only the runtime the task config needs and
+        the physics backend is a Hydra override such as
+        ``overrides=["physics=ovphysx"]``. Isaac Lab 2.x starts the app with
+        ``isaaclab.app.AppLauncher`` before ``gym.make`` and registers tasks
+        with a ``-v0`` suffix (``Isaac-Ant-v0``). The wrapper supports both
+        versions.
 
     """
 
@@ -167,7 +226,7 @@ class IsaacLabWrapper(GymWrapper):
 
     @staticmethod
     def add_tiled_camera_config(
-        env_cfg,
+        env_cfg: Any,
         *,
         sensor_name: str = "tiled_camera",
         data_type: str = "rgb",
@@ -176,60 +235,78 @@ class IsaacLabWrapper(GymWrapper):
         width: int = 320,
         height: int = 240,
         pos: tuple[float, float, float] = (-7.0, 0.0, 3.0),
-        rot: tuple[float, float, float, float] = (0.9945, 0.0, 0.1045, 0.0),
+        rot: tuple[float, float, float, float] | None = None,
         convention: Literal["opengl", "ros", "world"] = "world",
         focal_length: float = 24.0,
         focus_distance: float = 400.0,
         horizontal_aperture: float = 20.955,
         clipping_range: tuple[float, float] = (0.1, 100.0),
         render_interval: int | None = None,
-    ):
-        """Attach an Isaac Lab :class:`~isaaclab.sensors.TiledCameraCfg`.
+    ) -> Any:
+        """Attach a camera sensor to an Isaac Lab environment configuration.
 
-        This helper mutates an Isaac Lab environment config before the env is
-        instantiated, making headless RGB capture available through
-        :class:`IsaacLabWrapper` with ``from_tiled_camera=True``.
+        Call this helper before creating the environment. It updates ``env_cfg.scene``
+        in place. Then wrap the environment with :class:`IsaacLabWrapper` and set
+        ``from_tiled_camera=True`` to capture camera observations in headless runs.
 
         Args:
-            env_cfg: Isaac Lab environment config to mutate.
+            env_cfg (Any): Isaac Lab environment config with a ``scene`` on which
+                to set the sensor. When setting ``render_interval``, the config
+                must also expose ``sim.render_interval``.
+
+        Keyword Args:
             sensor_name (str, optional): Name used in ``env.scene.sensors``.
                 Defaults to ``"tiled_camera"``.
             data_type (str, optional): Camera output data type. Defaults to
                 ``"rgb"``.
             renderer_backend (str, optional): Renderer backend to use for the
-                tiled camera. ``"isaac_rtx"`` keeps Isaac Lab's default RTX
-                renderer, ``"newton_warp"`` uses the Isaac Lab Newton Warp
-                renderer, and ``"ovrtx"`` uses the OVRTX renderer. Defaults to
-                ``None``, which keeps the Isaac Lab default.
+                camera: ``"isaac_rtx"``, ``"newton_warp"`` or ``"ovrtx"``.
+                Defaults to ``None`` (Isaac Lab's default renderer).
             renderer_cfg (object, optional): Explicit renderer configuration
-                object to pass to :class:`~isaaclab.sensors.TiledCameraCfg`.
-                This cannot be combined with ``renderer_backend``.
+                object to pass to the camera configuration.
+                Mutually exclusive with ``renderer_backend``. Defaults to ``None``.
             width (int, optional): Camera image width. Defaults to ``320``.
             height (int, optional): Camera image height. Defaults to ``240``.
-            pos (tuple of float, optional): Camera position offset.
-            rot (tuple of float, optional): Camera orientation offset.
+            pos (tuple of float, optional): Fixed camera position offset.
+                Defaults to ``(-7.0, 0.0, 3.0)``.
+            rot (tuple of float or None, optional): Fixed camera orientation
+                offset in the installed Isaac Lab's order (WXYZ on 2.x,
+                XYZW on 3.x). Defaults to ``None`` (a 12-degree downward
+                pitch in the world convention).
             convention (str, optional): Orientation convention. Defaults to
                 ``"world"``.
             focal_length (float, optional): Pinhole camera focal length.
+                Defaults to ``24.0``.
             focus_distance (float, optional): Pinhole camera focus distance.
+                Defaults to ``400.0``.
             horizontal_aperture (float, optional): Pinhole camera aperture.
+                Defaults to ``20.955``.
             clipping_range (tuple of float, optional): Near and far clipping
-                planes.
+                planes, fixed for the camera. Defaults to ``(0.1, 100.0)``.
             render_interval (int, optional): Simulation render interval. If
-                omitted, the existing config value is kept.
+                omitted, the existing config value is kept. Defaults to ``None``.
 
         Returns:
             The mutated ``env_cfg``.
 
         Examples:
-            >>> from isaaclab_tasks.manager_based.classic.ant.ant_env_cfg import AntEnvCfg
+            >>> from isaaclab_tasks.core.locomotion.ant.ant_manager_env_cfg import AntEnvCfg  # doctest: +SKIP
             >>> from torchrl.envs.libs.isaac_lab import IsaacLabWrapper
-            >>> cfg = IsaacLabWrapper.add_tiled_camera_config(AntEnvCfg())
+            >>> cfg = IsaacLabWrapper.add_tiled_camera_config(  # doctest: +SKIP
+            ...     AntEnvCfg(), renderer_backend="newton_warp"
+            ... )
         """
         if not _has_isaaclab:
             raise ImportError("Isaac Lab is required to add a tiled camera config.")
         import isaaclab.sim as sim_utils
-        from isaaclab.sensors import TiledCameraCfg
+
+        camera_config, native_order = _isaaclab_camera_config()
+        if rot is None:
+            rot = (
+                (0.9945, 0.0, 0.1045, 0.0)
+                if native_order == "wxyz"
+                else (0.0, 0.1045, 0.0, 0.9945)
+            )
 
         if renderer_backend is not None and renderer_cfg is not None:
             raise ValueError(
@@ -256,9 +333,9 @@ class IsaacLabWrapper(GymWrapper):
         camera_kwargs = {}
         if renderer_cfg is not None:
             camera_kwargs["renderer_cfg"] = renderer_cfg
-        camera_cfg = TiledCameraCfg(
+        camera_cfg = camera_config(
             prim_path="{ENV_REGEX_NS}/Camera",
-            offset=TiledCameraCfg.OffsetCfg(
+            offset=camera_config.OffsetCfg(
                 pos=pos,
                 rot=rot,
                 convention=convention,
@@ -288,14 +365,17 @@ class IsaacLabWrapper(GymWrapper):
             camera = self._get_tiled_camera()
             cfg = camera.cfg
             channels = self.pixels_channels
-            if channels is None:
-                if self.tiled_camera_data_type == "rgb":
-                    channels = 3
-                else:
-                    channels = camera.data.output[self.tiled_camera_data_type].shape[-1]
             dtype = self.pixels_dtype
-            if dtype is None:
-                dtype = camera.data.output[self.tiled_camera_data_type].dtype
+            if channels is None and self.tiled_camera_data_type == "rgb":
+                channels = 3
+            if channels is None or dtype is None:
+                pixels = _isaac_data_to_torch(
+                    camera.data.output[self.tiled_camera_data_type]
+                )
+                if channels is None:
+                    channels = pixels.shape[-1]
+                if dtype is None:
+                    dtype = pixels.dtype
             shape = (*self.batch_size, cfg.height, cfg.width, channels)
             if dtype == torch.uint8:
                 pixels_spec = Bounded(
@@ -324,14 +404,13 @@ class IsaacLabWrapper(GymWrapper):
 
     def _read_tiled_camera_pixels(self) -> torch.Tensor:
         pixels = self._get_tiled_camera().data.output[self.tiled_camera_data_type]
-        pixels = torch.as_tensor(pixels, device=self.device)
+        pixels = _isaac_data_to_torch(pixels)
         if self.pixels_channels is not None:
             pixels = pixels[..., : self.pixels_channels]
-        if self.pixels_dtype is not None and pixels.dtype != self.pixels_dtype:
-            if self.pixels_dtype == torch.uint8 and pixels.dtype.is_floating_point:
-                pixels = pixels.mul(255).clamp(0, 255)
-            pixels = pixels.to(self.pixels_dtype)
-        return pixels
+        if self.pixels_dtype == torch.uint8 and pixels.dtype.is_floating_point:
+            pixels = pixels.to(self.device).mul(255).clamp(0, 255)
+        # Isaac Lab reuses the sensor buffer across steps.
+        return pixels.to(device=self.device, dtype=self.pixels_dtype, copy=True)
 
     def _add_tiled_camera_pixels(self, observations):
         if not self.from_tiled_camera:
@@ -340,7 +419,15 @@ class IsaacLabWrapper(GymWrapper):
             observations = dict(observations)
         else:
             observations = {"observation": observations}
-        observations[self.pixels_key] = self._read_tiled_camera_pixels()
+        pixels = self._read_tiled_camera_pixels()
+        if isinstance(self.pixels_key, tuple):
+            # GymLikeEnv's step encoding expects nested dictionaries, not
+            # tuple keys at the root of a plain dict.
+            observations = TensorDict(observations, batch_size=self.batch_size)
+            observations.set(self.pixels_key, pixels)
+            observations = observations.to_dict()
+        else:
+            observations[self.pixels_key] = pixels
         return self._normalize_observation_keys(observations)
 
     def _normalize_observation_keys(self, observations):
@@ -357,10 +444,12 @@ class IsaacLabWrapper(GymWrapper):
 
     def _reset_output_transform(self, reset_data):  # noqa: F811
         observations, info = super()._reset_output_transform(reset_data)
-        return self._add_tiled_camera_pixels(observations), info
+        return self._add_tiled_camera_pixels(observations), tree_map_only(
+            torch.Tensor, torch.clone, info
+        )
 
     def _output_transform(self, step_outputs_tuple):  # noqa: F811
-        # IsaacLab will modify the `terminated` and `truncated` tensors
+        # IsaacLab will modify the `terminated`, `truncated` and `extras` tensors
         #  in-place. We clone them here to make sure data doesn't inadvertently get modified.
         # The variable naming follows torchrl's convention here.
         observations, reward, terminated, truncated, info = step_outputs_tuple
@@ -373,8 +462,17 @@ class IsaacLabWrapper(GymWrapper):
             terminated.clone(),
             truncated.clone(),
             done.clone(),
-            info,
+            tree_map_only(torch.Tensor, torch.clone, info),
         )
+
+    def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
+        """Steps the env with the actions detached from the autograd graph.
+
+        Isaac Lab 3.x hands the action tensor to Warp, which rejects tensors
+        that require grad, so a policy whose output requires grad could not
+        step the env.
+        """
+        return super()._step(tensordict.detach())
 
     # ------------------------------------------------------------------
     # Isaac Lab env detection
@@ -502,15 +600,8 @@ class IsaacLabWrapper(GymWrapper):
             # preserves the incoming state on every sub-env.
             return tensordict.exclude("_reset")
 
-        env_ids = self._reset_mask_to_env_ids(reset)
-        obs, info = self._partial_reset(env_ids=env_ids, **kwargs)
+        obs, info = self._partial_reset(reset=reset, **kwargs)
         return self._build_reset_tensordict(obs, info)
-
-    def _input_td_has_state(self, tensordict: TensorDictBase | None) -> bool:
-        # Isaac Lab honors a ``scene_state`` snapshot passed as a reset kwarg,
-        # never tensordict state entries, so a reset tensordict carrying
-        # observations must not trigger the implicit-state transition warning.
-        return False
 
     @property
     def _native_autoreset_enabled(self) -> bool:
@@ -534,17 +625,19 @@ class IsaacLabWrapper(GymWrapper):
     def _partial_reset(
         self,
         *,
-        env_ids: torch.Tensor,
+        reset: torch.Tensor,
         seed: int | None = None,
         options: dict | None = None,
         **kwargs,
     ) -> tuple[Any, dict | None]:
-        """Reset the listed sub-envs without touching the rest."""
+        """Reset the sub-envs selected by the ``reset`` mask without touching the rest."""
         from isaaclab.envs import DirectMARLEnv, DirectRLEnv, ManagerBasedEnv
 
         unwrapped = self._isaac_unwrapped
         if isinstance(unwrapped, ManagerBasedEnv):
-            reset_kwargs: dict[str, Any] = {"env_ids": env_ids}
+            reset_kwargs: dict[str, Any] = {
+                "env_ids": self._reset_mask_to_env_ids(reset)
+            }
             if seed is not None:
                 reset_kwargs["seed"] = seed
             if options is not None:
@@ -557,16 +650,35 @@ class IsaacLabWrapper(GymWrapper):
             # that DirectRLEnv / DirectMARLEnv reset() would normally do.
             if seed is not None:
                 unwrapped.seed(seed)
-            unwrapped._reset_idx(env_ids)
+            uses_mask = self._direct_reset_uses_mask(unwrapped)
+            if uses_mask:
+                import warp as wp
+
+                mask = reset.reshape(-1).to(unwrapped.device).contiguous()
+                unwrapped._reset_idx(wp.from_torch(mask))
+            else:
+                unwrapped._reset_idx(self._reset_mask_to_env_ids(reset))
             unwrapped.scene.write_data_to_sim()
             unwrapped.sim.forward()
-            return unwrapped._get_observations(), unwrapped.extras
+            obs = unwrapped._get_observations()
+            if uses_mask:
+                obs = TensorDict(obs).clone().to_dict()
+            return obs, unwrapped.extras
 
         raise TypeError(
             f"Per-index reset is not supported for Isaac Lab env of type "
             f"{type(unwrapped).__name__}. Supported bases are ManagerBasedEnv "
             "(and subclasses), DirectRLEnv and DirectMARLEnv."
         )
+
+    @staticmethod
+    def _direct_reset_uses_mask(env: Any) -> bool:
+        """Whether ``env._reset_idx`` expects a boolean mask (Isaac Lab 3.x ``DirectRLEnvWarp``) rather than indices."""
+        if not (_has_isaaclab_experimental and _has_warp):
+            return False
+        from isaaclab_experimental.envs.direct_rl_env_warp import DirectRLEnvWarp
+
+        return isinstance(env, DirectRLEnvWarp)
 
     def _build_reset_tensordict(self, obs: Any, info: dict | None) -> TensorDictBase:
         """Rebuild a torchrl-style reset tensordict from Isaac's (obs, info)."""

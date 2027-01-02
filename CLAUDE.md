@@ -172,10 +172,13 @@ Two expensive suites in `.github/workflows/test-linux.yml` do NOT run on pull
 requests by default; they run on every push to main and on the nightly
 orchestrator. A PR that needs their signal opts in via a label:
 
-- **`ci/olddeps`** runs `tests-olddeps` (oldest supported stable torch, cu118,
-  gym 0.13). Add it whenever your change uses a torch API added recently (a
-  new `torch.*` function, kwarg or behavior flag). If in doubt whether the
-  oldest supported torch has it, add the label.
+- **`ci/olddeps`** runs `tests-olddeps` on the minimum supported versions: the
+  torch floor from `pyproject.toml` (currently 2.11) on the oldest CUDA wheel
+  PyTorch publishes for it (currently cu126), Python 3.10 and gym 0.13. A PR
+  that raises the floor moves these pins in the same PR. Add the label
+  whenever your change uses a torch API added recently (a new `torch.*`
+  function, kwarg or behavior flag). If in doubt whether the oldest supported
+  torch has it, add the label.
 - **`ci/optdeps`** runs the full `tests-optdeps` suite (~2h). Add it when your
   change touches optional-dependency integrations or their import paths. PRs
   otherwise get `tests-optdeps-smoke`, which only builds the environment and
@@ -246,7 +249,7 @@ in `0.(X+2)`.
 - **Always name the target version explicitly** in the warning, e.g.
   `"MyClass.foo is deprecated and will be removed in v0.X+2. Use MyClass.bar."`
 
-## 13. PR labels & commits
+## 13. Pull requests & commits
 
 `[Tag]` prefix on PR title. Canonical set:
 
@@ -258,6 +261,20 @@ in `0.(X+2)`.
 
 Pick the most specific. No squash requirement on commits -- just make each
 commit read sensibly on its own.
+
+### PR descriptions
+
+Write for the reviewer's decision, not as a transcript of the work. Use
+`.github/PULL_REQUEST_TEMPLATE.md`.
+
+Keep the description proportional to the change: a simple fix usually needs
+a short paragraph or even one line. Include a concise explanation of trade-offs
+or limitations when they matter to the reviewer.
+
+Do not include test commands, passing counts, logs, environment details, or
+lists of individual tests etc. which bloat the PR description. Do not narrate
+the investigation, implementation history, or agent activity. Mention testing
+only when a limitation or result matters to the review.
 
 ## 14. Config / class parity
 

@@ -46,7 +46,7 @@ git submodule sync && git submodule update --init --recursive
 #fi
 
 # install tensordict
-pip install cloudpickle packaging importlib_metadata numpy orjson "pyvers>=0.2.3,<0.3.0"
+pip install cloudpickle packaging importlib_metadata numpy 'orjson; python_version < "3.13"' "pyvers>=0.2.3,<0.3.0"
 if [[ "$RELEASE" == 0 ]]; then
   pip install "pybind11[global]" ninja
   pip install --no-deps git+https://github.com/pytorch/tensordict.git
@@ -80,6 +80,7 @@ deno --version || echo "Warning: Deno not installed"
 # Pre-download models for LLM tests to avoid timeout during test execution
 printf "* Pre-downloading models for LLM tests\n"
 python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen2.5-0.5B')"
+python -c "import nltk; nltk.download('punkt_tab', quiet=True, raise_on_error=True)"
 
 printf "* Installed LLM backend versions:\n"
 python - <<'PY'

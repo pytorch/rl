@@ -17,10 +17,9 @@ from typing import Any, overload, TYPE_CHECKING, TypeVar, Union
 
 import torch
 
-from tensordict import TensorDict, TensorDictBase, unravel_key
-from tensordict.base import _is_leaf_nontensor
+from tensordict import is_leaf_nontensor, TensorDict, TensorDictBase, unravel_key
 from tensordict.nn import dispatch
-from tensordict.utils import _zip_strict, NestedKey
+from tensordict.utils import _unravel_key_to_tuple, NestedKey
 from torch import nn
 from torch.utils._pytree import tree_map
 
@@ -102,6 +101,26 @@ __all__ = [
 ]
 
 
+def _key_is_under(key: NestedKey, prefix: NestedKey) -> bool:
+    """Returns ``True`` if ``key`` is ``prefix`` or one of its nested entries."""
+    key = _unravel_key_to_tuple(key)
+    prefix = _unravel_key_to_tuple(prefix)
+    return key[: len(prefix)] == prefix
+
+
+def _stateful_keys(input_spec: Composite) -> set[tuple[str, ...]]:
+    """Returns the keys of the state spec of ``input_spec`` as tuples.
+
+    Transforms do not advertise the state they keep. By convention they register it
+    in ``full_state_spec`` (see :class:`~torchrl.envs.RewardSum`), so the entries a
+    transform adds to it are taken as the state it reads back in ``_step``.
+    """
+    state_spec = input_spec.get("full_state_spec", None)
+    if state_spec is None:
+        return set()
+    return {_unravel_key_to_tuple(key) for key in state_spec.keys(True, True)}
+
+
 def _apply_to_composite(function):
     @wraps(function)
     def new_fun(self, observation_spec):
@@ -109,7 +128,7 @@ def _apply_to_composite(function):
             _specs = observation_spec._specs
             in_keys = self.in_keys
             out_keys = self.out_keys
-            for in_key, out_key in _zip_strict(in_keys, out_keys):
+            for in_key, out_key in zip(in_keys, out_keys, strict=True):
                 if in_key in observation_spec.keys(True, True):
                     _specs[out_key] = function(self, observation_spec[in_key].clone())
             return Composite(
@@ -146,7 +165,7 @@ def _apply_to_composite_inv(function):
             action_spec = state_spec = Composite()
         in_keys_inv = self.in_keys_inv
         out_keys_inv = self.out_keys_inv
-        for in_key, out_key in _zip_strict(in_keys_inv, out_keys_inv):
+        for in_key, out_key in zip(in_keys_inv, out_keys_inv, strict=True):
             in_key = unravel_key(in_key)
             out_key = unravel_key(out_key)
             # if in_key != out_key:
@@ -522,7 +541,7 @@ class Transform(nn.Module):
         :meth:`~torchrl.envs.TransformedEnv.reset` but not during :meth:`~torchrl.envs.Transform.forward`.
 
         """
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             value = next_tensordict.get(in_key, default=None)
             if value is not None:
                 observation = self._apply_transform(value)
@@ -566,7 +585,7 @@ class Transform(nn.Module):
             >>> t(TensorDict(a=0))  # Works offline too.
 
         """
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             data = tensordict.get(in_key, None)
             if data is not None:
                 data = self._apply_transform(data)
@@ -610,7 +629,7 @@ class Transform(nn.Module):
         """
         if not self.in_keys_inv:
             return tensordict
-        for in_key, out_key in _zip_strict(self.in_keys_inv, self.out_keys_inv):
+        for in_key, out_key in zip(self.in_keys_inv, self.out_keys_inv, strict=True):
             data = tensordict.get(out_key, None)
             if data is not None:
                 item = self._inv_apply_transform(data)
@@ -618,6 +637,31 @@ class Transform(nn.Module):
             elif not self.missing_tolerance:
                 raise KeyError(f"'{out_key}' not found in tensordict {tensordict}")
         return tensordict
+
+    def _inv_drops_key(self, key: NestedKey) -> bool:
+        """Declare whether :meth:`_inv_call` removes ``key`` from the data handed to the ``_step`` of the transforms.
+
+        :meth:`TransformedEnv._step` inverts the input data through the whole
+        chain and hands the result to the :meth:`_step` of every transform. A
+        transform whose inverse removes, or renames away, an entry therefore
+        hides it from the ``_step`` of every transform of the chain,
+        wherever they sit relative to it. This is harmless for
+        stateless transforms, but a stateful one (e.g.
+        :class:`~torchrl.envs.RewardSum`) that registers its state under such an
+        entry would read it as missing at every step.
+
+        Override this method to return ``True`` for the keys the inverse pass
+        removes, so that :class:`Compose` can refuse to build a chain where another
+        transform registers a new state entry under one of these keys.
+
+        Args:
+            key (NestedKey): an entry of the input (state) spec of the
+                transformed environment.
+
+        Returns:
+            ``True`` if the inverse pass drops ``key``. Defaults to ``False``.
+        """
+        return False
 
     @dispatch(source="in_keys_inv", dest="out_keys_inv")
     def inv(self, tensordict: TensorDictBase) -> TensorDictBase:
@@ -1393,7 +1437,7 @@ but got an object of type {type(transform)}."""
                     device=result.device,
                     filter_empty=True,
                     default=None,
-                    is_leaf=_is_leaf_nontensor,
+                    is_leaf=is_leaf_nontensor,
                 )
             if partial_steps.any():
                 result[partial_steps] = next_tensordict
@@ -1427,16 +1471,6 @@ but got an object of type {type(transform)}."""
         self.base_env._complete_done(self.base_env.full_done_spec, tensordict_reset)
         tensordict_reset = self.transform._reset(tensordict, tensordict_reset)
         return tensordict_reset
-
-    def _input_td_has_state(self, tensordict: TensorDictBase | None) -> bool:
-        if tensordict is None:
-            return False
-        state_keys = list(self.state_spec.keys(True, True))
-        if not state_keys:
-            return False
-        tensordict = tensordict.select(*self.reset_keys, *state_keys, strict=False)
-        tensordict = self.transform._reset_env_preprocess(tensordict)
-        return self.base_env._input_td_has_state(tensordict)
 
     def _reset_proc_data(self, tensordict, tensordict_reset):
         # self._complete_done(self.full_done_spec, reset)
@@ -1841,13 +1875,34 @@ class Compose(Transform):
         # last then the first.
         # To know what the action spec is to the 'outside world' (ie, to the policy) we must take
         # the action spec from the env, map it using t0 then t1 (going from in to out).
-        for t in self.transforms:
+        for i, t in enumerate(self.transforms):
+            stateful_keys = _stateful_keys(input_spec)
             input_spec = t.transform_input_spec(input_spec)
             if not isinstance(input_spec, Composite):
                 raise TypeError(
                     f"Expected Compose but got {type(input_spec)} with transform {t}"
                 )
+            # A state entry registered by ``t`` is read from the data in
+            # ``_step``, which runs after the inverse of the *whole* chain: if
+            # the inverse of any other transform, before or after ``t``,
+            # removes it, ``t`` would silently read it as missing at every step.
+            for key in _stateful_keys(input_spec) - stateful_keys:
+                for j, other in enumerate(self.transforms):
+                    if j != i and other._inv_drops_key(key):
+                        warnings.warn(
+                            f"{t} registers the state entry {key}, which the inverse "
+                            f"pass of {other} removes before {t}._step reads it, so "
+                            f"its state would be lost at every step. This will raise a "
+                            f"ValueError in v0.17. Build the keys of {t} from the keys of "
+                            f"the base environment and make sure {other} does not drop "
+                            f"them.",
+                            category=FutureWarning,
+                            stacklevel=2,
+                        )
         return input_spec
+
+    def _inv_drops_key(self, key: NestedKey) -> bool:
+        return any(t._inv_drops_key(key) for t in self.transforms)
 
     def transform_action_spec(self, action_spec: TensorSpec) -> TensorSpec:
         # To understand why we don't invert, look up at transform_input_spec

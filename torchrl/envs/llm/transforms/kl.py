@@ -13,7 +13,7 @@ from typing import Any, Literal, TYPE_CHECKING
 
 import torch
 from tensordict import NestedKey, set_list_to_stack, TensorDictBase, unravel_key
-from tensordict.utils import _zip_strict, is_seq_of_nested_key, logger as torchrl_logger
+from tensordict.utils import logger as torchrl_logger
 from torch.nn.utils.rnn import pad_sequence
 from torchrl._utils import _RayServiceMetaClass
 from torchrl.data import Composite, Unbounded
@@ -271,8 +271,8 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
                 "The out_keys must have the same length as the in_keys (plus two additional optional kl entries for logging)."
             )
         super().__init__(in_keys=in_keys, out_keys=out_keys)
-        if not is_seq_of_nested_key(self.in_keys) or not is_seq_of_nested_key(
-            self.out_keys
+        if not all(
+            isinstance(key, NestedKey) for key in (*self.in_keys, *self.out_keys)
         ):
             raise ValueError(
                 f"invalid in_keys / out_keys:\nin_keys={self.in_keys} \nout_keys={self.out_keys}"
@@ -404,7 +404,9 @@ class KLRewardTransform(Transform, metaclass=_RayServiceMetaClass):
             )
         if self.assistant_only:
             # Get the assistant mask
-            mask = tensordict.get(("masks", "all_assistant_mask"))
+            mask = tensordict.get(
+                ("masks", "all_assistant_mask"), None, as_list=not self.pad_output
+            )
             # mask will often be None - fall back on prompt / response separation
             if mask is None:
                 if self.pad_output:
@@ -821,7 +823,7 @@ class RetrieveLogProb(Transform):
             log_probs = td.get(lp_key, as_list=True)  # type: ignore[misc]
             log_probs = [
                 torch.masked_fill(lp, ~mask, 0.0)
-                for lp, mask in _zip_strict(log_probs, assistant_masks)
+                for lp, mask in zip(log_probs, assistant_masks, strict=True)
             ]
             if self.model.pad_output:
                 log_probs = pad_sequence(
@@ -866,10 +868,9 @@ class RetrieveLogProb(Transform):
         return next_tensordict
 
     def transform_observation_spec(self, observation_spec: Composite) -> Composite:
-        # Add kl to observation spec
-        observation_spec["kl_penalty"] = Unbounded(
+        observation_spec[self.log_probs_full_key] = Unbounded(
             device=observation_spec.device,
-            shape=observation_spec.shape,
+            shape=(*observation_spec.shape, -1),
         )
         return observation_spec
 
@@ -1546,7 +1547,9 @@ class KLComputation(Transform):
             )
 
         # Check individual sequence lengths
-        for i, (gen_lp, ref_lp) in enumerate(_zip_strict(gen_log_probs, ref_log_probs)):
+        for i, (gen_lp, ref_lp) in enumerate(
+            zip(gen_log_probs, ref_log_probs, strict=True)
+        ):
             if gen_lp.shape != ref_lp.shape:
                 raise ValueError(
                     f"Sample {i} has different shapes: gen_log_probs[{i}].shape={gen_lp.shape}, ref_log_probs[{i}].shape={ref_lp.shape}"
@@ -1556,7 +1559,7 @@ class KLComputation(Transform):
         # Here gen_log_probs = log p, ref_log_probs = log q.
         # NaN is an alignment pad (no score). Real +/-inf log-probs stay.
         kl = []
-        for gen_lp, ref_lp in _zip_strict(gen_log_probs, ref_log_probs):
+        for gen_lp, ref_lp in zip(gen_log_probs, ref_log_probs, strict=True):
             missing = torch.isnan(gen_lp) | torch.isnan(ref_lp)
             diff = gen_lp - ref_lp
             kl.append(torch.where(missing, torch.zeros_like(diff), diff))
@@ -1577,7 +1580,7 @@ class KLComputation(Transform):
                         )
                     reward = [
                         r - self.coeff * k.unsqueeze(-1)
-                        for r, k in _zip_strict(reward, kl)
+                        for r, k in zip(reward, kl, strict=True)
                     ]
                     next_tensordict.set(
                         "reward",

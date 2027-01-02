@@ -65,87 +65,31 @@ class TestPettingZoo:
 
         check_env_specs(env)
 
-    def test_dead_agents_done(self, seed=0):
-        scenario_args = {"n_walkers": 3, "terminate_on_fall": False}
-
-        # With use_mask=False, a walker that falls (and is removed from
-        # env.agents) before *all* walkers are done must raise a ValueError.
-        # pettingzoo and its physics deps are pinned (pettingzoo[all]==1.24.3 ->
-        # box2d-py==2.3.5, pymunk==6.2.0), so this is not a pettingzoo API change;
-        # but the multiwalker trajectory still depends on numpy (unpinned) and
-        # torch (installed as nightly), so whether a walker falls within a fixed
-        # step budget drifts across CI runs. Sweep a few seeds with a larger
-        # budget so a fall (and the error) is reliably triggered.
-        raised = False
-        for trial_seed in range(seed, seed + 5):
-            env = PettingZooEnv(
-                task="multiwalker_v9",
-                parallel=True,
-                seed=trial_seed,
-                use_mask=False,
-                done_on_any=False,
-                **scenario_args,
-            )
-            td_reset = env.reset(seed=trial_seed)
-            try:
-                env.rollout(
-                    max_steps=2000,
-                    break_when_any_done=True,  # root done uses done_on_any
-                    auto_reset=False,
-                    tensordict=td_reset,
-                )
-            except ValueError as err:
-                assert (
-                    "Dead agents found in the environment, "
-                    "you need to set use_mask=True to allow this." in str(err)
-                )
-                raised = True
-                break
-        assert raised, (
-            "Expected a dead agent (use_mask=False) to raise ValueError within "
-            "the step budget for at least one seed."
+    @pytest.mark.parametrize("done_on_any", [True, False])
+    def test_dead_agents_done(self, done_on_any):
+        env = PettingZooEnv(
+            task="multiwalker_v9",
+            parallel=True,
+            seed=0,
+            use_mask=True,
+            done_on_any=done_on_any,
+            n_walkers=3,
+            terminate_on_fall=False,
         )
+        try:
+            td = env.rollout(max_steps=2000, break_when_any_done=True)
+            done = td["next", "walker", "done"]
+            mask = td["next", "walker", "mask"]
+            expected = done.any(-2) if done_on_any else done.all(-2)
+            assert torch.equal(td["next", "done"], expected)
+            assert expected[-1].all()
+            assert not done[mask].any()
+            assert done[~mask].all()
+        finally:
+            env.close()
 
-        for done_on_any in [True, False]:
-            env = PettingZooEnv(
-                task="multiwalker_v9",
-                parallel=True,
-                seed=seed,
-                use_mask=True,
-                done_on_any=done_on_any,
-                **scenario_args,
-            )
-            td_reset = env.reset(seed=seed)
-            td = env.rollout(
-                max_steps=2000,
-                break_when_any_done=True,  # This looks at root done set with done_on_any
-                auto_reset=False,
-                tensordict=td_reset,
-            )
-            done = td.get(("next", "walker", "done"))
-            mask = td.get(("next", "walker", "mask"))
-
-            if done_on_any:
-                assert not done[-1].all()  # Done triggered on any
-            else:
-                assert done[-1].all()  # Done triggered on all
-            assert not done[
-                mask
-            ].any()  # When mask is true (alive agent), all agents are not done
-            assert done[
-                ~mask
-            ].all()  # When mask is false (dead agent), all agents are done
-
-    def test_action_mask_parallel_dead_agents(self):
-        """Regression test for #3702.
-
-        Parallel env + per-agent action mask + ``done_on_any=False``: when an
-        agent is removed from ``env.agents`` mid-episode, PettingZoo also drops
-        it from the observation dict, so ``_update_action_mask`` must skip
-        agents missing from ``observation_dict`` instead of indexing it blindly.
-        No stock PettingZoo env exercises this combination, so we use a tiny
-        custom ``ParallelEnv``.
-        """
+    @pytest.fixture
+    def masked_parallel_env(self):
         import numpy as np
         from gymnasium import spaces
         from pettingzoo.utils.env import ParallelEnv
@@ -194,6 +138,8 @@ class TestPettingZoo:
                 # self.agents and from every per-agent dict returned by step.
                 if self._step_count >= 2 and "a_0" in self.agents:
                     self.agents.remove("a_0")
+                if self._step_count == 4:
+                    self.agents.clear()
                 obs = {a: self._agent_obs() for a in self.agents}
                 rewards = {a: 0.0 for a in self.agents}
                 terms = {a: False for a in self.agents}
@@ -201,22 +147,41 @@ class TestPettingZoo:
                 infos = {a: {} for a in self.agents}
                 return obs, rewards, terms, truncs, infos
 
+        return _MaskedParallelEnv()
+
+    def test_dead_agents_require_mask(self, masked_parallel_env):
         env = PettingZooWrapper(
-            env=_MaskedParallelEnv(),
-            use_mask=True,
-            done_on_any=False,
-            seed=0,
+            env=masked_parallel_env, use_mask=False, done_on_any=False, seed=0
+        )
+        try:
+            with pytest.raises(ValueError, match="Dead agents found.*use_mask=True"):
+                env.rollout(max_steps=3)
+        finally:
+            env.close()
+
+    @pytest.mark.parametrize("done_on_any, steps", [(True, 2), (False, 4)])
+    def test_action_mask_parallel_dead_agents(
+        self, masked_parallel_env, done_on_any, steps
+    ):
+        """Agents removed mid-episode no longer supply action masks (#3702)."""
+        env = PettingZooWrapper(
+            env=masked_parallel_env, use_mask=True, done_on_any=done_on_any, seed=0
         )
         try:
             assert env.has_action_mask["a"]
-            # Pre-fix this rollout raises KeyError inside _update_action_mask
-            # the first time a_0 is missing from observation_dict.
-            td = env.rollout(max_steps=3, break_when_any_done=False)
-            # a_0 (index 0) is alive in step 1, dead in steps 2 and 3.
-            assert td["next", "a", "mask"][0, 0]
-            assert not td["next", "a", "mask"][1:, 0].any()
-            # The two surviving agents are alive throughout.
-            assert td["next", "a", "mask"][:, 1:].all()
+            td = env.rollout(max_steps=5, break_when_any_done=True)
+            assert td.shape == (steps,)
+            assert td["next", "done"][-1].all()
+            alive = torch.tensor(
+                [
+                    [True, True, True],
+                    [False, True, True],
+                    [False, True, True],
+                    [False, False, False],
+                ]
+            )[:steps]
+            assert torch.equal(td["next", "a", "mask"], alive)
+            assert torch.equal(td["next", "a", "done"].squeeze(-1), ~alive)
         finally:
             env.close()
 

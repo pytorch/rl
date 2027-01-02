@@ -12,17 +12,13 @@ from typing import Any, TYPE_CHECKING
 import torch
 
 from tensordict import TensorDict, TensorDictBase, unravel_key
-from tensordict.utils import (
-    _unravel_key_to_tuple,
-    _zip_strict,
-    expand_as_right,
-    NestedKey,
-)
+from tensordict.utils import _unravel_key_to_tuple, expand_as_right, NestedKey
 from torch import Tensor
 
 from torchrl._utils import _replace_last
 
 from torchrl.data.tensor_specs import (
+    _minmax_dtype,
     Binary,
     Bounded,
     BoundedContinuous,
@@ -198,7 +194,7 @@ class TargetReturn(Transform):
         return self._reset(tensordict, tensordict_reset)
 
     def _call(self, next_tensordict: TensorDict) -> TensorDict:
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             val_in = next_tensordict.get(in_key, None)
             val_out = next_tensordict.get(out_key, None)
             if val_in is not None:
@@ -240,7 +236,7 @@ class TargetReturn(Transform):
         )
 
     def transform_observation_spec(self, observation_spec: TensorSpec) -> TensorSpec:
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             if in_key in self.parent.full_observation_spec.keys(True):
                 target = self.parent.full_observation_spec[in_key]
             elif in_key in self.parent.full_reward_spec.keys(True):
@@ -272,15 +268,43 @@ class RewardClipping(Transform):
     """Clips the reward between `clamp_min` and `clamp_max`.
 
     Args:
-        clip_min (scalar): minimum value of the resulting reward.
-        clip_max (scalar): maximum value of the resulting reward.
+        clamp_min (float or torch.Tensor, optional): minimum value of the
+            resulting reward. If ``None``, the reward is not bounded from below.
+            Defaults to ``None``.
+        clamp_max (float or torch.Tensor, optional): maximum value of the
+            resulting reward. If ``None``, the reward is not bounded from above.
+            Defaults to ``None``.
+        in_keys (sequence of NestedKey, optional): the reward entries to clip.
+            Defaults to ``["reward"]``.
+        out_keys (sequence of NestedKey, optional): the entries where the
+            clipped rewards are written. Defaults to ``in_keys``.
+
+    At least one of ``clamp_min`` and ``clamp_max`` must be provided. When only
+    one bound is given, the transformed reward spec is bounded by that value on
+    one side and by the most extreme value of the clipped reward's dtype on
+    the other. For example, a floating-point bound promotes integer rewards
+    to floating point.
+
+    Examples:
+        >>> import torch
+        >>> from tensordict import TensorDict
+        >>> from torchrl.envs import GymEnv, RewardClipping, TransformedEnv
+        >>> t = RewardClipping(clamp_max=1.0)
+        >>> td = TensorDict(reward=torch.tensor([[-3.0], [0.5], [2.0]]), batch_size=[3])
+        >>> t(td)["reward"].squeeze(-1)
+        tensor([-3.0000,  0.5000,  1.0000])
+        >>> env = TransformedEnv(GymEnv("Pendulum-v1"), RewardClipping(clamp_min=-1.0))
+        >>> env.reward_spec.space.low
+        tensor([-1.])
+        >>> rollout = env.rollout(10)
+        >>> assert (rollout["next", "reward"] >= -1.0).all()
 
     """
 
     def __init__(
         self,
-        clamp_min: float | None = None,
-        clamp_max: float | None = None,
+        clamp_min: float | Tensor | None = None,
+        clamp_max: float | Tensor | None = None,
         in_keys: Sequence[NestedKey] | None = None,
         out_keys: Sequence[NestedKey] | None = None,
     ):
@@ -289,33 +313,50 @@ class RewardClipping(Transform):
         if out_keys is None:
             out_keys = copy(in_keys)
         super().__init__(in_keys=in_keys, out_keys=out_keys)
-        clamp_min_tensor = (
-            clamp_min if isinstance(clamp_min, Tensor) else torch.as_tensor(clamp_min)
-        )
-        clamp_max_tensor = (
-            clamp_max if isinstance(clamp_max, Tensor) else torch.as_tensor(clamp_max)
-        )
-        self.register_buffer("clamp_min", clamp_min_tensor)
-        self.register_buffer("clamp_max", clamp_max_tensor)
+        if clamp_min is None and clamp_max is None:
+            raise ValueError(
+                "At least one of `clamp_min` and `clamp_max` must be provided."
+            )
+        if clamp_min is not None and not isinstance(clamp_min, Tensor):
+            clamp_min = torch.as_tensor(clamp_min)
+        if clamp_max is not None and not isinstance(clamp_max, Tensor):
+            clamp_max = torch.as_tensor(clamp_max)
+        self.register_buffer("clamp_min", clamp_min)
+        self.register_buffer("clamp_max", clamp_max)
 
     def _apply_transform(self, reward: torch.Tensor) -> torch.Tensor:
-        if self.clamp_max is not None and self.clamp_min is not None:
-            reward = reward.clamp(self.clamp_min, self.clamp_max)
-        elif self.clamp_min is not None:
-            reward = reward.clamp_min(self.clamp_min)
-        elif self.clamp_max is not None:
-            reward = reward.clamp_max(self.clamp_max)
-        return reward
+        low, high = self.clamp_min, self.clamp_max
+        if low is not None and high is not None:
+            # PyTorch's two-sided clamp has no boolean kernel.
+            if torch.bool == reward.dtype == low.dtype == high.dtype:
+                return reward.clamp_min(low).clamp_max(high)
+            return reward.clamp(low, high)
+        if low is not None:
+            return reward.clamp_min(low)
+        return reward.clamp_max(high)
 
     @_apply_to_composite
     def transform_reward_spec(self, reward_spec: TensorSpec) -> TensorSpec:
         if isinstance(reward_spec, Unbounded):
+            # Let clamp handle promotion, including scalar versus tensor bounds.
+            reward = reward_spec.zero()
+            dtype = self._apply_transform(reward).dtype
+            # Bounded requires non-scalar bounds to match the full reward shape.
+            low, high = self.clamp_min, self.clamp_max
+            if low is None:
+                low = _minmax_dtype(dtype)[0]
+            elif low.ndim:
+                low = low.expand_as(reward)
+            if high is None:
+                high = _minmax_dtype(dtype)[1]
+            elif high.ndim:
+                high = high.expand_as(reward)
             return Bounded(
-                self.clamp_min,
-                self.clamp_max,
+                low,
+                high,
                 shape=reward_spec.shape,
                 device=reward_spec.device,
-                dtype=reward_spec.dtype,
+                dtype=dtype,
             )
         else:
             raise NotImplementedError(
@@ -325,10 +366,15 @@ class RewardClipping(Transform):
             )
 
     def __repr__(self) -> str:
+        def format_bound(bound: Tensor | None) -> str:
+            if bound is None or bound.numel() != 1:
+                return repr(bound)
+            return f"{float(bound):.4g}"
+
         return (
             f"{self.__class__.__name__}("
-            f"clamp_min={float(self.clamp_min):4.4f}, clamp_max"
-            f"={float(self.clamp_max):4.4f}, keys={self.in_keys})"
+            f"clamp_min={format_bound(self.clamp_min)}, "
+            f"clamp_max={format_bound(self.clamp_max)}, keys={self.in_keys})"
         )
 
 
@@ -489,7 +535,7 @@ class RewardSum(Transform):
 
             def _check_match(reset_keys, in_keys):
                 # if this is called, the length of reset_keys and in_keys must match
-                for reset_key, in_key in _zip_strict(reset_keys, in_keys):
+                for reset_key, in_key in zip(reset_keys, in_keys, strict=True):
                     # having _reset at the root and the reward_key ("agent", "reward") is allowed
                     # but having ("agent", "_reset") and "reward" isn't
                     if isinstance(reset_key, tuple) and isinstance(in_key, str):
@@ -533,8 +579,8 @@ class RewardSum(Transform):
         self, tensordict: TensorDictBase, tensordict_reset: TensorDictBase
     ) -> TensorDictBase:
         """Resets episode rewards."""
-        for in_key, reset_key, out_key in _zip_strict(
-            self.in_keys, self.reset_keys, self.out_keys
+        for in_key, reset_key, out_key in zip(
+            self.in_keys, self.reset_keys, self.out_keys, strict=True
         ):
             _reset = _get_reset(reset_key, tensordict)
             value = tensordict.get(out_key, default=None)
@@ -555,7 +601,7 @@ class RewardSum(Transform):
     ) -> TensorDictBase:
         """Updates the episode rewards with the step rewards."""
         # Update episode rewards
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             if in_key in next_tensordict.keys(include_nested=True):
                 reward = next_tensordict.get(in_key)
                 prev_reward = tensordict.get(out_key, 0.0)
@@ -577,7 +623,7 @@ class RewardSum(Transform):
         reward_spec = self.parent.full_reward_spec
         reward_spec_keys = self.parent.reward_keys
         # Define episode specs for all out_keys
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             if (
                 in_key in reward_spec_keys
             ):  # if this out_key has a corresponding key in reward_spec
@@ -626,8 +672,8 @@ class RewardSum(Transform):
             raise ValueError(
                 "At least one dimension of the tensordict must be named 'time' in offline mode"
             )
-        time_dim = time_dim[0] - 1
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        time_dim = time_dim[0]
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             reward = tensordict[in_key]
             cumsum = reward.cumsum(time_dim)
             tensordict.set(out_key, cumsum)
@@ -775,7 +821,7 @@ class Reward2GoTransform(Transform):
                 "No episode ends found to calculate the reward to go. Make sure that the number of frames_per_batch is larger than number of steps per episode."
             )
         found = False
-        for in_key, out_key in _zip_strict(self.in_keys_inv, self.out_keys_inv):
+        for in_key, out_key in zip(self.in_keys_inv, self.out_keys_inv, strict=True):
             if in_key in tensordict.keys(include_nested=True):
                 found = True
                 item = self._inv_apply_transform(tensordict.get(in_key), done)

@@ -13,15 +13,17 @@ import pytest
 import torch.cuda
 import tqdm
 from bench_collectors import PixelMockEnv, PolicyFactory
-from tensordict import TensorDict, TensorDictBase
+from tensordict import LazyStackedTensorDict, TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModule
 
+from torchrl import timeit
 from torchrl.collectors import (
     AsyncBatchedCollector,
     Collector,
     MultiAsyncCollector,
     MultiSyncCollector,
 )
+from torchrl.collectors.utils import split_trajectories
 from torchrl.data import (
     Binary,
     Categorical,
@@ -32,10 +34,12 @@ from torchrl.data import (
 )
 from torchrl.data.utils import CloudpickleWrapper
 from torchrl.envs import (
+    BatchSizeTransform,
     EnvBase,
     EnvCreator,
     GymEnv,
     ParallelEnv,
+    PendulumEnv,
     StepCounter,
     TransformedEnv,
 )
@@ -45,7 +49,47 @@ from torchrl.modules.inference_server import (
     InferenceDeviceConfig,
     InferenceServerConfig,
 )
-from torchrl.testing.mocking_classes import MockBatchedLockedEnv
+from torchrl.testing.mocking_classes import (
+    ContinuousActionVecMockEnv,
+    MockBatchedLockedEnv,
+)
+from torchrl.trainers import BatchSubSampler
+from torchrl.weight_update import MultiProcessWeightSyncScheme
+
+
+def test_split_trajectories_many_short(benchmark):
+    num_trajectories = 1_024
+    trajectory_length = 32
+    num_steps = num_trajectories * trajectory_length
+    rollout = TensorDict(
+        {
+            "trajectory": torch.arange(num_trajectories).repeat_interleave(
+                trajectory_length
+            ),
+            "observation": torch.arange(num_steps * 4).reshape(num_steps, 4),
+        },
+        batch_size=[num_steps],
+    )
+
+    benchmark.extra_info["transitions"] = num_steps
+    benchmark.extra_info["trajectories"] = num_trajectories
+    benchmark(split_trajectories, rollout, trajectory_key="trajectory")
+
+
+@pytest.mark.parametrize("kind", ["vector", "pixels", "pixels_lazy_next"])
+def test_batch_subsampler_short_windows(benchmark, kind):
+    observation = (
+        torch.zeros(16, 128, 32)
+        if kind == "vector"
+        else torch.zeros(16, 128, 3, 48, 48, dtype=torch.uint8)
+    )
+    rollout = TensorDict(
+        {"observation": observation, ("next", "reward"): torch.zeros(16, 128, 1)},
+        batch_size=[16, 128],
+    )
+    if kind == "pixels_lazy_next":
+        rollout["next"] = LazyStackedTensorDict.lazy_stack(rollout["next"].unbind(0))
+    benchmark(BatchSubSampler(batch_size=128, sub_traj_len=8), rollout)
 
 
 class _ResetLatencyPixelEnv(PixelMockEnv):
@@ -632,6 +676,83 @@ def test_async(benchmark):
         collector.shutdown()
 
 
+def async_weight_update_setup():
+    """Async collector with a 2M-parameter MLP policy and the default weight sync."""
+    policy = TensorDictModule(
+        MLP(in_features=7, out_features=7, num_cells=[1024, 1024, 1024]),
+        in_keys=["observation"],
+        out_keys=["action"],
+    )
+    collector = MultiAsyncCollector(
+        [ContinuousActionVecMockEnv, ContinuousActionVecMockEnv],
+        policy,
+        total_frames=-1,
+        frames_per_batch=64,
+    )
+    c = iter(collector)
+    for i, _ in enumerate(c):
+        collector.update_policy_weights_(policy)
+        if i == 10:
+            break
+    return ((c, collector, policy), {})
+
+
+def execute_collector_with_weight_update(c, collector, policy):
+    """Collect one batch, then push the policy weights to the workers."""
+    next(c)
+    collector.update_policy_weights_(policy)
+
+
+def test_async_weight_update(benchmark):
+    """Benchmark an async collector that pushes new weights after every batch.
+
+    Covers the shared memory weight sync on both sides: the sender's copy into
+    the staging buffer and the workers' copy into their parameters, which waits
+    for any policy call in progress.
+    """
+    (c, collector, policy), _ = async_weight_update_setup()
+    try:
+        benchmark.pedantic(
+            execute_collector_with_weight_update,
+            args=(c, collector, policy),
+            iterations=10,
+            rounds=10,
+        )
+    finally:
+        collector.shutdown()
+
+
+def test_multiprocess_weight_update(benchmark):
+    """Benchmark pushing a 130-tensor policy through ``MultiProcessWeightSyncScheme``.
+
+    Every send copies the weights into fresh shared memory and each worker
+    opens that memory, so the cost depends on the number of tensors as well as
+    on their size.
+    """
+    policy = TensorDictModule(
+        MLP(in_features=7, out_features=7, num_cells=[64] * 64),
+        in_keys=["observation"],
+        out_keys=["action"],
+    )
+    collector = MultiSyncCollector(
+        [ContinuousActionVecMockEnv, ContinuousActionVecMockEnv],
+        policy,
+        total_frames=-1,
+        frames_per_batch=20,
+        weight_sync_schemes={"policy": MultiProcessWeightSyncScheme()},
+    )
+    try:
+        next(iter(collector))
+        benchmark.pedantic(
+            collector.update_policy_weights_,
+            iterations=10,
+            rounds=5,
+            warmup_rounds=1,
+        )
+    finally:
+        collector.shutdown()
+
+
 @pytest.mark.parametrize("payload_size", [65536, 262144], ids=["256KiB", "1MiB"])
 def test_parallel_env_compact_obs(benchmark, payload_size):
     """Benchmark copies for a collector over a large-payload ParallelEnv."""
@@ -643,6 +764,82 @@ def test_parallel_env_compact_obs(benchmark, payload_size):
             iterations=2,
             rounds=10,
         )
+    finally:
+        collector.shutdown()
+
+
+class _PendulumActor(MLP):
+    def forward(self, th, thdot):
+        return super().forward(torch.stack((th, thdot), dim=-1))
+
+
+@pytest.mark.parametrize("with_replay", [False, True], ids=["batch", "replay"])
+@pytest.mark.parametrize(
+    "device,variant",
+    [("cpu", mode) for mode in ("eager", "separate", "rollout")]
+    + [
+        pytest.param(
+            "cuda:0",
+            mode,
+            marks=(
+                pytest.mark.gpu,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="requires CUDA"
+                ),
+            ),
+        )
+        for mode in ("eager", "separate", "rollout", "reduce-overhead")
+    ],
+)
+def test_compile_rollout(benchmark, device, variant, with_replay):
+    """Measure first-batch and steady-state latency on batched Pendulum."""
+    torch.compiler.reset()
+    lanes, frames = 256, 4096
+    env = TransformedEnv(
+        PendulumEnv(device=device, seed=0), BatchSizeTransform(batch_size=[lanes])
+    )
+    with torch.random.fork_rng(devices=[] if device == "cpu" else [device]):
+        torch.manual_seed(0)
+        policy = TensorDictModule(
+            _PendulumActor(2, 1, num_cells=[64, 64], device=device),
+            ["th", "thdot"],
+            ["action"],
+        )
+    if variant == "separate":
+        env.compile(warmup=1)
+    replay = None
+    if with_replay:
+        replay = ReplayBuffer(
+            storage=LazyTensorStorage(4 * frames, ndim=2, device=device)
+        )
+    collector = Collector(
+        env,
+        policy,
+        device=device,
+        frames_per_batch=frames,
+        auto_register_policy_transforms=False,
+        compile_policy=variant == "separate",
+        compile_rollout={"mode": variant}
+        if variant == "reduce-overhead"
+        else variant == "rollout",
+        replay_buffer=replay,
+    )
+    iterator = iter(collector)
+
+    def collect():
+        next(iterator)
+        if device != "cpu":
+            torch.cuda.synchronize(device)
+
+    try:
+        if device != "cpu":
+            torch.cuda.synchronize(device)
+        timer = timeit("rollout_first_batch").start()
+        collect()
+        benchmark.extra_info["first_batch_seconds"] = timer.elapsed()
+        if with_replay:
+            assert len(replay) == frames
+        benchmark.pedantic(collect, warmup_rounds=4, iterations=3, rounds=8)
     finally:
         collector.shutdown()
 

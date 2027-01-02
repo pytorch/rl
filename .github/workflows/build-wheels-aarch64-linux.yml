@@ -20,6 +20,11 @@ on:
         default: true
   workflow_call:
     inputs:
+      python-versions:
+        description: 'JSON list of Python versions to build'
+        required: false
+        type: string
+        default: '["3.11", "3.12", "3.13", "3.14", "3.15"]'
       test-infra-ref:
         description: 'PyTorch test-infra ref (main for nightly, release/X.Y for stable)'
         required: false
@@ -57,6 +62,7 @@ jobs:
     with:
       package-type: wheel
       os: linux-aarch64
+      runner-fleet: osdc
       test-infra-repository: pytorch/test-infra
       test-infra-ref: ${{ inputs.test-infra-ref || 'main' }}
       # aarch64 only supports CPU builds
@@ -64,7 +70,7 @@ jobs:
       with-cpu: ${{ inputs.with-cpu || (github.event_name == 'workflow_dispatch' && (inputs.build-cpu && 'enable' || 'disable')) || 'enable' }}
       channel: ${{ inputs.channel || '' }}
       use-only-dl-pytorch-org: ${{ inputs.channel == 'release' && 'true' || 'false' }}
-      python-versions: '["3.10", "3.11", "3.12", "3.13", "3.14"]'
+      python-versions: ${{ inputs.python-versions || '["3.11", "3.12", "3.13", "3.14", "3.15"]' }}
   build:
     needs: generate-matrix
     strategy:

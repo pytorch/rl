@@ -8,8 +8,10 @@ import contextlib
 import multiprocessing
 import os
 import pickle
+import sys
 import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from unittest.mock import patch
 
@@ -32,7 +34,6 @@ from torchrl.envs import (
     ConditionalSkip,
     EnvBase,
     ParallelEnv,
-    ProcessorAsyncEnvPool,
     SerialEnv,
 )
 from torchrl.envs.batched_envs import (
@@ -41,7 +42,13 @@ from torchrl.envs.batched_envs import (
     _to_device_mps_safe,
 )
 from torchrl.envs.env_creator import get_env_metadata
-from torchrl.envs.transforms import StepCounter, TransformedEnv
+from torchrl.envs.transforms import (
+    Compose,
+    RewardScaling,
+    RewardSum,
+    StepCounter,
+    TransformedEnv,
+)
 from torchrl.envs.transforms.transforms import Tokenizer
 from torchrl.envs.utils import check_env_specs
 from torchrl.modules import RandomPolicy
@@ -52,6 +59,7 @@ from torchrl.testing.mocking_classes import (
     ContinuousActionVecMockEnv,
     CountingBatchedEnv,
     CountingEnv,
+    CountingEnvCountPolicy,
     CountingEnvWithString,
     DiscreteActionConvMockEnv,
     DiscreteActionConvMockEnvNumpy,
@@ -83,8 +91,52 @@ class _DelayedCountingEnv(CountingEnv):
         return super()._step(tensordict)
 
 
+def _rewarded_counting_env(index: int) -> TransformedEnv:
+    """A CountingEnv whose reward is ``index + 1`` at every step and which is done after 3 steps."""
+    return TransformedEnv(
+        CountingEnv(max_steps=3, start_val=index),
+        RewardScaling(loc=float(index + 1), scale=1.0),
+    )
+
+
+class _DifferentSpecCountingEnv(CountingEnv):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.observation_spec = Composite(
+            observation=Unbounded(
+                (*self.batch_size, 5),
+                dtype=torch.int32,
+                device=self.device,
+            ),
+            shape=self.batch_size,
+            device=self.device,
+        )
+
+
+class _NestedSpecCountingEnv(CountingEnv):
+    def __init__(self, *args, obs_dim: int = 5, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.observation_spec = Composite(
+            nested=Composite(
+                observation=Unbounded(
+                    (*self.batch_size, obs_dim),
+                    dtype=torch.int32,
+                    device=self.device,
+                ),
+                shape=self.batch_size,
+                device=self.device,
+            ),
+            shape=self.batch_size,
+            device=self.device,
+        )
+
+
 def _round_robin_affinity(env_index, *, cpus):
     return (cpus[env_index % len(cpus)],)
+
+
+def _failing_env_factory():
+    raise RuntimeError("environment construction failed")
 
 
 def _counting_env_with_affinity_report(env_index, reports):
@@ -399,7 +451,7 @@ class TestChessEnv:
             stateful=stateful, include_pgn=include_pgn, include_fen=include_fen
         )
         fen = "5k2/4r3/8/8/8/1Q6/2K5/8 w - - 0 1"
-        td = env.reset(TensorDict({"fen": fen}))
+        td = env.reset(TensorDict({"fen": fen}), set_state=True)
         if include_fen:
             assert td["fen"] == fen
             assert env.board.fen() == fen
@@ -413,7 +465,7 @@ class TestChessEnv:
             stateful=stateful, include_pgn=include_pgn, include_fen=include_fen
         )
         fen = "5k2/4r3/8/8/8/1Q6/2K5/8 b - - 0 1"
-        td = env.reset(TensorDict({"fen": fen}))
+        td = env.reset(TensorDict({"fen": fen}), set_state=True)
         assert td["fen"] == fen
         assert env.board.fen() == fen
         assert td["turn"] == env.lib.BLACK
@@ -427,7 +479,7 @@ class TestChessEnv:
         )
         fen = "1R3k2/2R5/8/8/8/8/2K5/8 b - - 0 1"
         with pytest.raises(ValueError) as e_info:
-            env.reset(TensorDict({"fen": fen}))
+            env.reset(TensorDict({"fen": fen}), set_state=True)
 
         assert "Cannot reset to a fen that is a gameover state" in str(e_info)
 
@@ -497,7 +549,7 @@ class TestChessEnv:
         if reset_without_fen:
             td = TensorDict({"fen": fen})
         else:
-            td = env.reset(TensorDict({"fen": fen}))
+            td = env.reset(TensorDict({"fen": fen}), set_state=True)
             assert td["turn"] == expected_turn
 
         td["action"] = env._san_moves.index(move)
@@ -546,7 +598,7 @@ class TestChessEnv:
         ]
         for fen, num_legal_moves in cases:
             # Load the state by fen.
-            td = env.reset(TensorDict({"fen": fen}))
+            td = env.reset(TensorDict({"fen": fen}), set_state=True)
             assert td["fen"] == fen
             assert td["action_mask"].sum() == num_legal_moves
             # Reset to initial state just to make sure that the next reset
@@ -554,7 +606,7 @@ class TestChessEnv:
             assert env.reset()["action_mask"].sum() == 20
             # Load the state by fen hash and make sure it gives the same output
             # as before.
-            td_check = env.reset(td.select("fen_hash"))
+            td_check = env.reset(td.select("fen_hash"), set_state=True)
             assert (td_check == td).all()
 
     @pytest.mark.parametrize("include_fen", [False, True])
@@ -923,8 +975,159 @@ class TestAsyncEnvPool:
             s = env.rand_step(r)
             assert s.shape == env.shape
             env.check_env_specs(break_when_any_done="both")
+            sample_child = make_envs[0]()
+            assert env.observation_spec_unbatched == sample_child.observation_spec
+            assert env.action_spec_unbatched == sample_child.action_spec
         finally:
             env._maybe_shutdown()
+
+    @pytest.mark.parametrize(
+        ("backend", "exchange"),
+        [
+            ("threading", "queue"),
+            ("multiprocessing", "queue"),
+            ("multiprocessing", "shm"),
+        ],
+    )
+    @set_capture_non_tensor_stack(False)
+    def test_route_batched_children(self, backend, exchange):
+        makers = [
+            partial(CountingEnv, batch_size=(2, 3), start_val=i, max_steps=100)
+            for i in range(3)
+        ]
+        with contextlib.closing(
+            AsyncEnvPool(makers, backend=backend, exchange=exchange)
+        ) as pool:
+            rollout = pool.rollout(3, policy=CountingEnvCountPolicy(pool.action_spec))
+            expected = torch.arange(3).view(3, 1, 1, 1) + torch.arange(1, 4)
+            assert (rollout["next", "observation"].squeeze(-1) == expected).all()
+
+            pool.async_reset_send(env_index=[0, 2])
+            subset = pool.async_reset_recv(min_get=2)[[1, 0]]
+            subset["action"] = subset["observation"] + 1
+            pool.async_step_send(subset)
+            steps = pool.async_step_recv(min_get=2)
+            assert (steps["next", "observation"][0] == 1).all()
+            assert (steps["next", "observation"][1] == 5).all()
+
+            pool.async_reset_send(env_index=np.int64(1))
+            child = pool.async_reset_recv(env_index=np.int64(1))
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            step = pool.async_step_recv()
+            assert (step["next", "observation"] == 2).all()
+
+    def test_invalid_child_routes_leave_workers_available(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, batch_size=(2,))] * 2, backend="threading"
+            )
+        ) as pool:
+            batch = pool.reset()
+            for ids in ([0], [0, 0], [0, 2], [-1, 0], [0.0, 1.0]):
+                with pytest.raises(ValueError):
+                    pool.async_reset_send(batch, env_index=ids)
+            with pytest.raises(ValueError, match="child batch shape"):
+                pool.async_reset_send(batch[:, :1], env_index=[0, 1])
+            mixed = [[0, 1], [1, 1]]
+            for routes in (torch.tensor(mixed), NonTensorStack.from_list(mixed)):
+                with pytest.raises(ValueError, match="same"):
+                    pool.async_reset_send(batch.set("env_index", routes))
+            pool.async_reset_send(batch, env_index=[0, 1])
+            assert (pool.async_reset_recv(min_get=2)["observation"] == 0).all()
+
+    @pytest.mark.parametrize(
+        ("backend", "stack"), [("threading", "dense"), ("multiprocessing", "lazy")]
+    )
+    @set_capture_non_tensor_stack(False)
+    def test_dynamic_child_round_trip(self, backend, stack):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [MockBatchedLockedEnv, MockBatchedUnLockedEnv],
+                backend=backend,
+                exchange="queue",
+                stack=stack,
+            )
+        ) as pool:
+            child = (
+                TensorDict.lazy_stack([TensorDict({}, [])])
+                if stack == "lazy"
+                else TensorDict({}, [1])
+            )
+            with pytest.raises(ValueError, match="child batch shape"):
+                pool.async_reset_send(child, env_index=0)
+            pool.async_reset_send(child, env_index=1)
+            child = pool.async_reset_recv(env_index=1)
+            child.refine_names("env_index")
+            child["action"] = torch.ones_like(child["observation"])
+            pool.async_step_send(child)
+            batch = pool.async_step_recv()
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.ones(1, 1, 1)
+            )
+            batch = batch.exclude("next").rename("pool", "lane")
+            pool.async_step_send(batch)
+            batch = pool.async_step_recv()
+            torch.testing.assert_close(
+                batch["next", "observation"], torch.full((1, 1, 1), 2.0)
+            )
+            pool.async_step_send(batch[0].exclude("next"))
+            torch.testing.assert_close(
+                pool.async_step_recv()["next", "observation"],
+                torch.full((1, 1, 1), 3.0),
+            )
+
+    @set_capture_non_tensor_stack(False)
+    def test_route_broadcast_over_empty_child_dimension(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, batch_size=(2, 0))] * 2, backend="threading"
+            )
+        ) as pool:
+            batch = pool.reset()
+            pool.async_reset_send(batch)
+            result = pool.async_reset_recv(min_get=2)
+            assert result.batch_size == (2, 2, 0)
+            assert [row.data for row in result.get("env_index").unbind(0)] == [0, 1]
+
+    @pytest.mark.parametrize("backend", ["threading", "multiprocessing"])
+    def test_heterogeneous_child_specs_unbatched_raises(self, backend):
+        env = AsyncEnvPool(
+            [partial(CountingEnv), partial(_DifferentSpecCountingEnv)],
+            backend=backend,
+        )
+        try:
+            with pytest.raises(
+                ValueError,
+                match="Cannot compute a single unbatched spec because child environment 1",
+            ):
+                _ = env.observation_spec_unbatched
+
+            with pytest.raises(
+                ValueError,
+                match="Cannot compute a single unbatched spec because child environment 1",
+            ):
+                _ = env.full_observation_spec_unbatched
+        finally:
+            env._maybe_shutdown()
+
+        nested_env = AsyncEnvPool(
+            [
+                partial(_NestedSpecCountingEnv, obs_dim=5),
+                partial(_NestedSpecCountingEnv, obs_dim=1),
+            ],
+            backend=backend,
+        )
+        try:
+            assert ("nested", "observation") in nested_env.observation_spec
+            assert ("nested", "missing") not in nested_env.observation_spec
+            with pytest.raises(
+                ValueError,
+                match="Cannot compute a single unbatched spec because child environment 1",
+            ):
+                _ = nested_env.observation_spec_unbatched
+        finally:
+            nested_env._maybe_shutdown()
 
     @pytest.mark.skipif(
         not hasattr(os, "sched_setaffinity"),
@@ -979,42 +1182,61 @@ class TestAsyncEnvPool:
                 worker_affinity=[(unavailable_cpu,)] * len(make_envs),
             )
 
-    @pytest.mark.skipif(
-        not hasattr(os, "sched_setaffinity"),
-        reason="CPU affinity requires Linux",
-    )
     @pytest.mark.parametrize("envs_per_worker", [1, 3])
     def test_worker_affinity_error_shuts_down_workers(
         self, make_envs, monkeypatch, envs_per_worker
     ):
-        available_cpu = next(iter(os.sched_getaffinity(0)))
-        unavailable_cpu = max(os.sched_getaffinity(0)) + 1
-        processes = []
-        setup = ProcessorAsyncEnvPool._setup
-
-        def setup_with_invalid_affinity(env):
-            env._worker_affinity = [(unavailable_cpu,)] * env.num_envs
-            try:
-                setup(env)
-            finally:
-                processes.extend(env.threads)
-
         monkeypatch.setattr(
-            ProcessorAsyncEnvPool, "_setup", setup_with_invalid_affinity
+            "torchrl.envs.async_envs._validate_cpu_affinity",
+            lambda mask, **kwargs: mask,
         )
+        processes = []
+        start = multiprocessing.Process.start
+        num_workers = (len(make_envs) + envs_per_worker - 1) // envs_per_worker
 
+        def start_worker(process):
+            start(process)
+            processes.append(process)
+            if len(processes) == num_workers:
+                process.join(timeout=30)
+                assert process.exitcode is not None
+
+        monkeypatch.setattr(multiprocessing.Process, "start", start_worker)
         with pytest.raises(RuntimeError, match="failed to set its CPU affinity"):
             AsyncEnvPool(
                 make_envs,
                 backend="multiprocessing",
                 exchange="queue",
-                worker_affinity=[(available_cpu,)]
-                * ((len(make_envs) + envs_per_worker - 1) // envs_per_worker),
+                worker_affinity=[()] * num_workers,
                 envs_per_worker=envs_per_worker,
             )
 
         assert processes
         assert all(process.exitcode is not None for process in processes)
+
+    @pytest.mark.skipif(
+        not hasattr(os, "sched_setaffinity"), reason="CPU affinity requires Linux"
+    )
+    def test_factory_error_during_affinity_startup(self, monkeypatch):
+        cpu = min(os.sched_getaffinity(0))
+        process = multiprocessing.Process
+        gate = multiprocessing.Event()
+        slow_worker = process(target=gate.wait, args=(30,))
+
+        def make_process(*args, **kwargs):
+            if slow_worker.pid is None:
+                return slow_worker
+            return process(*args, **kwargs)
+
+        monkeypatch.setattr(multiprocessing, "Process", make_process)
+        with pytest.raises(RuntimeError, match="environment construction failed"):
+            AsyncEnvPool(
+                [CountingEnv, _failing_env_factory],
+                backend="multiprocessing",
+                exchange="queue",
+                worker_affinity=[(cpu,), (cpu,)],
+            )
+        assert slow_worker.exitcode is not None
 
     @pytest.mark.parametrize(
         ("backend", "worker_affinity", "match"),
@@ -1070,6 +1292,108 @@ class TestAsyncEnvPool:
         finally:
             base_env._maybe_shutdown()
 
+    @pytest.mark.parametrize(
+        "backend,exchange",
+        [
+            ("threading", None),
+            ("multiprocessing", "queue"),
+            ("multiprocessing", "shm"),
+        ],
+    )
+    @set_capture_non_tensor_stack(False)
+    def test_collector_matches_serial_env(self, backend, exchange):
+        """A Collector over an AsyncEnvPool yields the batches of a SerialEnv.
+
+        The pool wrote ``"env_index"`` as a tensor on step but as a
+        ``NonTensorStack`` on reset, so the collector could not stack its
+        rollout. With ``exchange="shm"`` the collector's ``("collector",
+        "traj_ids")`` input was also rejected instead of being passed through.
+        """
+        makers = [partial(_rewarded_counting_env, index) for index in range(3)]
+        kwargs = {} if exchange is None else {"exchange": exchange}
+        pool = AsyncEnvPool(makers, backend=backend, **kwargs)
+        serial = SerialEnv(3, makers)
+        policy = CountingEnvCountPolicy(serial.action_spec)
+        try:
+            pool_batches = list(
+                Collector(pool, policy, frames_per_batch=15, total_frames=30)
+            )
+            serial_batches = list(
+                Collector(serial, policy, frames_per_batch=15, total_frames=30)
+            )
+            assert len(pool_batches) == len(serial_batches) == 2
+            for pool_batch, serial_batch in zip(pool_batches, serial_batches):
+                assert pool_batch["env_index"] == [[index] * 5 for index in range(3)]
+                assert_allclose_td(pool_batch.exclude("env_index"), serial_batch)
+        finally:
+            pool.close(raise_if_closed=False)
+            serial.close(raise_if_closed=False)
+
+    @pytest.mark.parametrize("exchange", ["queue", "shm"])
+    @set_capture_non_tensor_stack(False)
+    def test_outer_transforms_match_serial_env(self, exchange):
+        """Transforms wrapping the pool produce the rollout they produce around a SerialEnv.
+
+        With ``exchange="shm"`` the pool rejected the keys written by the
+        outer transforms (``"step_count"``, ``"episode_reward"``), lost the
+        reward of its private ``_step`` and could not forward the partial
+        ``"_reset"`` mask. Each child is done after a different number of
+        steps, so the rollout goes through partial resets.
+        """
+        makers = [partial(_rewarded_counting_env, index) for index in range(3)]
+        transform = Compose(StepCounter(), RewardSum())
+        pool_env = TransformedEnv(
+            AsyncEnvPool(makers, backend="multiprocessing", exchange=exchange),
+            transform.clone(),
+        )
+        serial_env = TransformedEnv(SerialEnv(3, makers), transform.clone())
+        policy = CountingEnvCountPolicy(serial_env.action_spec)
+        try:
+            rollout = pool_env.rollout(6, policy, break_when_any_done=False)
+            expected = serial_env.rollout(6, policy, break_when_any_done=False)
+            assert_allclose_td(rollout.exclude("env_index"), expected)
+            torch.testing.assert_close(
+                expected["next", "episode_reward"].squeeze(-1),
+                torch.tensor(
+                    [
+                        [1.0, 2.0, 3.0, 4.0, 1.0, 2.0],
+                        [2.0, 4.0, 6.0, 2.0, 4.0, 6.0],
+                        [3.0, 6.0, 3.0, 6.0, 3.0, 6.0],
+                    ]
+                ),
+            )
+        finally:
+            pool_env.close(raise_if_closed=False)
+            serial_env.close(raise_if_closed=False)
+
+    @pytest.mark.parametrize("exchange", ["queue", "shm"])
+    @set_capture_non_tensor_stack(False)
+    def test_step_and_maybe_reset_extra_inputs_match_serial_env(self, exchange):
+        """Entries outside the env specs come back where a SerialEnv puts them.
+
+        The root output keeps the extra root and ``"next"`` entries of the
+        input, and the next root keeps only the extra root entries.
+        """
+        makers = [CountingEnv, CountingEnv]
+        pool = AsyncEnvPool(makers, backend="multiprocessing", exchange=exchange)
+        serial = SerialEnv(2, makers)
+        try:
+            outputs = []
+            for env in (pool, serial):
+                td = env.reset()
+                td["action"] = env.full_action_spec["action"].one()
+                td["tag"] = torch.tensor([3.0, 4.0])
+                td["next", "tag"] = torch.tensor([7.0, 8.0])
+                outputs.append(env.step_and_maybe_reset(td))
+            (pool_root, pool_next), (serial_root, serial_next) = outputs
+            assert_allclose_td(pool_root.exclude("env_index"), serial_root)
+            assert_allclose_td(pool_next.exclude("env_index"), serial_next)
+            assert "next" not in serial_next.keys()
+            torch.testing.assert_close(serial_next["tag"], torch.tensor([3.0, 4.0]))
+        finally:
+            pool.close(raise_if_closed=False)
+            serial.close(raise_if_closed=False)
+
     @set_capture_non_tensor_stack(False)
     def test_shared_memory_exchange(self, make_envs):
         env = AsyncEnvPool(make_envs, backend="multiprocessing", exchange="shm")
@@ -1089,15 +1413,21 @@ class TestAsyncEnvPool:
             assert stats["avg_batch_to_action_ms"] > 0
             assert stats["consumer_busy_fraction"] > 0
 
-            invalid = next_step.clone()
-            invalid.set("unknown_input", torch.zeros(invalid.shape))
+            extra = next_step.clone()
+            extra.set("unknown_input", torch.arange(env.num_envs, dtype=torch.float32))
+            env.async_step_send(extra)
+            echoed = env.async_step_recv(min_get=env.num_envs)
+            torch.testing.assert_close(echoed["unknown_input"], extra["unknown_input"])
+
+            invalid = echoed.exclude("next")
+            invalid.set("observation", NonTensorStack(*["a"] * env.num_envs))
             with pytest.raises(KeyError) as exc_info:
                 env.async_step_send(invalid)
             message = str(exc_info.value)
-            assert "unknown_input" in message
+            assert "observation" in message
             assert "fixed exchange schema" in message
             assert "action" in message
-            assert "observation" in message
+            assert (env.reset()["observation"] == 0).all()
         finally:
             env._maybe_shutdown()
 
@@ -1176,6 +1506,105 @@ class TestAsyncEnvPool:
             )
         finally:
             env._maybe_shutdown()
+
+    @set_capture_non_tensor_stack(False)
+    def test_shared_slot_stays_reserved_until_result_is_read(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, max_steps=100)] * 2,
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            with pytest.raises(ValueError, match="only once"):
+                pool.async_reset_send(env_index=[1, 1])
+            with pytest.raises(ValueError, match="Environment IDs"):
+                pool.async_reset_send(env_index=-1)
+            batch = pool.reset()[[1]]
+            batch["action"] = torch.ones_like(batch["observation"])
+            child = batch[0]
+            pool.async_step_send(batch, env_index=[1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_step_send(child, env_index=1)
+            first = pool.async_step_recv(min_get=1)
+            assert first["next", "observation"].item() == 1
+
+            pool.async_step_and_maybe_reset_send(child, env_index=1)
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=[0, 1])
+            pool.async_reset_send(env_index=0)
+            assert pool.async_reset_recv(env_index=-2)["observation"].item() == 0
+            _, second = pool.async_step_and_maybe_reset_recv(env_index=-1)
+            assert second["observation"].item() == 2
+            pool.async_step_send(child, env_index=1)
+            assert pool.async_step_recv(env_index=-1)["next", "observation"].item() == 3
+            pool.async_reset_send(env_index=[0, 1])
+            assert pool.async_reset_recv(min_get=2)["observation"].tolist() == [
+                [0],
+                [0],
+            ]
+
+    def test_concurrent_receivers_share_one_pending_reset(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(_DelayedCountingEnv, delay=0.5)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool, ThreadPoolExecutor(2) as readers:
+            pool.async_reset_send(env_index=[0])
+            calls = [
+                readers.submit(pool.async_reset_recv, min_get=1, max_get=1, timeout=3)
+                for _ in range(2)
+            ]
+            success, failure = sorted(
+                calls, key=lambda call: call.exception() is not None
+            )
+            assert success.result()["observation"].item() == 0
+            with pytest.raises(RuntimeError, match="only 0"):
+                failure.result()
+
+    def test_partial_dispatch_preserves_only_sent_requests(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [partial(CountingEnv, start_val=i) for i in (1, 2)],
+                backend="multiprocessing",
+                exchange="shm",
+            )
+        ) as pool:
+            with patch.object(
+                pool.input_queue[1], "put", side_effect=OSError("queue closed")
+            ):
+                with pytest.raises(OSError, match="queue closed"):
+                    pool.async_reset_send(env_index=[0, 1])
+            with pytest.raises(RuntimeError, match="busy"):
+                pool.async_reset_send(env_index=0)
+            with pytest.raises(RuntimeError, match="only 1"):
+                pool.async_reset_recv(min_get=2, timeout=0)
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 1
+            pool.async_reset_send(env_index=[1])
+            assert pool.async_reset_recv(min_get=1)["observation"].item() == 2
+
+    @set_capture_non_tensor_stack(False)
+    def test_shared_slots_released_after_stacking_error(self):
+        with contextlib.closing(
+            AsyncEnvPool(
+                [CountingEnv] * 2,
+                backend="multiprocessing",
+                exchange="shm",
+                stack="dense",
+            )
+        ) as pool:
+            batch = pool.reset()
+            batch["action"] = torch.ones_like(batch["observation"])
+            first, second = batch.unbind(0)
+            first["extra"] = torch.ones(1)
+            pool.async_step_send(
+                TensorDict.lazy_stack([first, second]), env_index=[0, 1]
+            )
+            with pytest.raises(RuntimeError, match="exclusive"):
+                pool.async_step_recv(min_get=2)
+            assert pool.reset()["observation"].tolist() == [[0], [0]]
 
     @set_capture_non_tensor_stack(False)
     def test_shared_memory_per_env_result_owns_storage(self, make_envs):
@@ -1291,6 +1720,26 @@ class TestAsyncEnvPool:
             assert result.shape[0] == 2
         finally:
             env._maybe_shutdown()
+
+    def test_shutdown_returns_when_result_queue_pipe_closed(self):
+        """Shutdown terminates when a result queue's pipe is already closed.
+
+        When the garbage collector reclaims a pool caught in a reference
+        cycle, it may finalize the result queues' connections before
+        ``AsyncEnvPool.__del__`` shuts the pool down. Draining a closed queue
+        fails on every ``get`` without consuming anything, which made the
+        drain loop spin forever and hang whatever test ran next.
+        """
+        env = AsyncEnvPool(
+            [CountingEnv, CountingEnv], backend="multiprocessing", exchange="queue"
+        )
+        env.reset()
+        env.close()
+        env.step_queue._reader.close()
+        closer = threading.Thread(target=env.close, daemon=True)
+        closer.start()
+        closer.join(timeout=30)
+        assert not closer.is_alive()
 
     @set_capture_non_tensor_stack(False)
     def test_queue_shutdown_with_unread_results(self):
@@ -1793,3 +2242,7 @@ class TestMPSSubEnvs:
             assert rollout.device.type == "mps"
         finally:
             env.close(raise_if_closed=False)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

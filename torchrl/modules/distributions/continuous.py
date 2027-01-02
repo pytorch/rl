@@ -300,16 +300,9 @@ class TruncatedNormal(D.Independent):
         value = torch.min(torch.stack([value, b], -1), dim=-1)[0]
         value = torch.max(torch.stack([value, a], -1), dim=-1)[0]
         lp = super().log_prob(value, **kwargs)
-        if above_or_below.any():
-            if self.event_shape:
-                above_or_below = above_or_below.flatten(-len(self.event_shape), -1).any(
-                    -1
-                )
-            lp = torch.masked_fill(
-                lp,
-                above_or_below.expand_as(lp),
-                torch.tensor(-float("inf"), device=lp.device, dtype=lp.dtype),
-            )
+        if self.event_shape:
+            above_or_below = above_or_below.flatten(-len(self.event_shape), -1).any(-1)
+        lp = lp.masked_fill(above_or_below.expand_as(lp), -float("inf"))
         return lp
 
 
@@ -411,13 +404,9 @@ class TanhNormal(FasterTransformedDistribution):
         if not isinstance(loc, torch.Tensor):
             loc = torch.as_tensor(loc, dtype=torch.get_default_dtype())
         _non_blocking = loc.device.type == "cuda"
-        # Support callable scale (e.g., torch.ones_like) for compile-friendliness
+        # Evaluate scale on the original location before update applies tanh_loc.
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
-        elif not isinstance(scale, torch.Tensor):
-            scale = torch.as_tensor(scale, device=loc.device, dtype=loc.dtype)
-        elif scale.device != loc.device:
-            scale = scale.to(loc.device, non_blocking=_non_blocking)
         if event_dims is None:
             event_dims = min(1, loc.ndim)
 
@@ -433,11 +422,17 @@ class TanhNormal(FasterTransformedDistribution):
                 if not all(high > low):
                     raise RuntimeError(err_msg)
 
-        if not isinstance(high, torch.Tensor):
+        # Create scalar bounds directly on the device. Copying a host scalar
+        # with as_tensor is not allowed during CUDA graph capture.
+        if type(high) in (int, float):
+            high = torch.full((), high, device=loc.device)
+        elif not isinstance(high, torch.Tensor):
             high = torch.as_tensor(high, device=loc.device)
         elif high.device != loc.device:
             high = high.to(loc.device, non_blocking=_non_blocking)
-        if not isinstance(low, torch.Tensor):
+        if type(low) in (int, float):
+            low = torch.full((), low, device=loc.device)
+        elif not isinstance(low, torch.Tensor):
             low = torch.as_tensor(low, device=loc.device)
         elif low.device != loc.device:
             low = low.to(loc.device, non_blocking=_non_blocking)
@@ -558,15 +553,20 @@ class TanhNormal(FasterTransformedDistribution):
         self._warn_minmax()
         return self.high
 
-    def update(self, loc: torch.Tensor, scale: torch.Tensor) -> None:
+    def update(
+        self,
+        loc: torch.Tensor,
+        scale: torch.Tensor | float | Callable[[torch.Tensor], torch.Tensor],
+    ) -> None:
         if self.tanh_loc:
             loc = (loc / self.upscale).tanh() * self.upscale
-            # loc must be rescaled if tanh_loc
-            if is_compiling() or (self.non_trivial_max or self.non_trivial_min):
-                loc = loc + (self.high - self.low) / 2 + self.low
+            # Broadcast before sampling so each action gets independent noise.
+            loc = torch.broadcast_tensors(loc, self.low, self.high)[0]
         # Support callable scale (e.g., torch.ones_like) for compile-friendliness
         if callable(scale) and not isinstance(scale, torch.Tensor):
             scale = scale(loc)
+        elif type(scale) in (int, float):
+            scale = loc.new_full((), scale)
         elif not isinstance(scale, torch.Tensor):
             scale = torch.as_tensor(scale, device=loc.device, dtype=loc.dtype)
         elif scale.device != loc.device:

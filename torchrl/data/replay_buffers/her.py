@@ -18,7 +18,12 @@ from tensordict.utils import NestedKey
 
 from torchrl.data.replay_buffers.replay_buffers import TensorDictReplayBuffer
 from torchrl.data.replay_buffers.samplers import RandomSampler, Sampler
-from torchrl.data.replay_buffers.storages import Storage
+from torchrl.data.replay_buffers.storages import (
+    LazyMemmapStorage,
+    LazyTensorStorage,
+    Storage,
+    TensorStorage,
+)
 
 try:
     from enum import StrEnum  # Python >= 3.11
@@ -164,7 +169,7 @@ class HERReplayBuffer(TensorDictReplayBuffer):
         self.reward_key = reward_key
         self._keys_validated: bool = False
         self._episode_ends_cache: torch.Tensor | None = None
-        self._last_cache_key: tuple = (-1, None, False)
+        self._last_cache_key = -1
 
     # -- key helpers ---------------------------------------------------------
 
@@ -181,18 +186,17 @@ class HERReplayBuffer(TensorDictReplayBuffer):
 
     # -- episode cache -------------------------------------------------------
 
-    def _storage_cache_key(self, storage: Storage) -> tuple:
-        return (
-            len(storage),
-            getattr(storage, "_last_cursor", None),
-            bool(getattr(storage, "_is_full", False)),
-        )
+    @staticmethod
+    def _snapshot_revision(revision: int | torch.Tensor) -> int | torch.Tensor:
+        # Under torch.compile the storage increments a scalar tensor in place.
+        return revision.clone() if isinstance(revision, torch.Tensor) else revision
 
     def _get_episode_ends(self, storage: Storage) -> torch.Tensor:
-        key = self._storage_cache_key(storage)
-        if key != self._last_cache_key:
+        # A batched write can repeat the same cursor tensor with new boundaries.
+        revision = storage._mutation_revision
+        if revision != self._last_cache_key:
             self._episode_ends_cache = self._build_episode_cache(storage)
-            self._last_cache_key = key
+            self._last_cache_key = self._snapshot_revision(revision)
         return self._episode_ends_cache
 
     def _build_episode_cache(self, storage: Storage) -> torch.Tensor:
@@ -386,8 +390,15 @@ class HERReplayBuffer(TensorDictReplayBuffer):
             storage_idx, ep_starts, ep_ends, len(self._storage)
         )
 
-        goal_src_tds = self._storage.get(goal_src_idx)
-        achieved_goals = goal_src_tds.get(self.achieved_goal_key)
+        storage = self._storage
+        if type(storage) in (TensorStorage, LazyTensorStorage, LazyMemmapStorage):
+            # Avoid gathering images a second time for relabeling.
+            (achieved_goals,) = storage._get_at_keys(
+                goal_src_idx, self.achieved_goal_key
+            )
+        else:
+            # Custom storage can implement get() differently from __getitem__().
+            achieved_goals = storage.get(goal_src_idx).get(self.achieved_goal_key)
 
         her_slice = data[:n_her]
         with data.unlock_():
@@ -400,32 +411,56 @@ class HERReplayBuffer(TensorDictReplayBuffer):
 
         return data, info
 
-    # -- empty / checkpoint --------------------------------------------------
+    # -- storage / checkpoint -----------------------------------------------
+
+    def set_storage(
+        self, storage: Storage, collate_fn: Callable | None = None
+    ) -> Storage:
+        """Replace storage, invalidate episode boundaries and return the old storage.
+
+        Args:
+            storage (Storage): the replacement storage.
+            collate_fn (callable, optional): function used to collate samples.
+                Defaults to the new storage's default collate function.
+        """
+        previous = super().set_storage(storage, collate_fn=collate_fn)
+        # Two different storages can have the same mutation revision.
+        self._episode_ends_cache = None
+        self._last_cache_key = -1
+        self._keys_validated = False
+        return previous
 
     def empty(self, empty_write_count: bool = True) -> None:
         super().empty(empty_write_count=empty_write_count)
         self._episode_ends_cache = None
-        self._last_cache_key = (-1, None, False)
+        self._last_cache_key = -1
 
     def state_dict(self) -> dict:
         sd = super().state_dict()
+        # Revisions are local to a storage. Save validity, not the revision.
+        current = self._last_cache_key == self._storage._mutation_revision
         sd["_her"] = {
             "goal_key": self.goal_key,
             "achieved_goal_key": self.achieved_goal_key,
             "reward_key": self.reward_key,
             "her_ratio": self.her_ratio,
             "strategy": self.strategy.value,
-            "episode_ends_cache": self._episode_ends_cache,
-            "last_cache_key": self._last_cache_key,
+            "episode_ends_cache": self._episode_ends_cache if current else None,
+            "cache_valid": current,
         }
         return sd
 
     def load_state_dict(self, state_dict: dict) -> None:
         her_state = state_dict.pop("_her", None)
         super().load_state_dict(state_dict)
-        if her_state is not None:
-            self._episode_ends_cache = her_state.get("episode_ends_cache")
-            self._last_cache_key = her_state.get("last_cache_key", (-1, None, False))
+        if her_state is not None and her_state.get("cache_valid", False):
+            self._episode_ends_cache = her_state["episode_ends_cache"]
+            self._last_cache_key = self._snapshot_revision(
+                self._storage._mutation_revision
+            )
+        else:
+            self._episode_ends_cache = None
+            self._last_cache_key = -1
 
     # -- repr ---------------------------------------------------------------
 

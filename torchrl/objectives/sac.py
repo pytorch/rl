@@ -32,6 +32,7 @@ from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
     _GAMMA_LMBDA_DEPREC_ERROR,
+    _select_action_value,
     _vmap_func,
     dispatch_value_estimator,
     distance_loss,
@@ -132,6 +133,10 @@ class SACLoss(LossModule):
             not be true in MARL settings or when using RNNs. Defaults to ``False``.
         deactivate_vmap (bool, optional): whether to deactivate vmap calls and replace them with a plain for loop.
             Defaults to ``False``.
+        backup_entropy (bool, optional): whether the critic's target includes
+            the entropy bonus. Set to ``False`` to use only the smallest
+            next-state Q value, as the SERL and HIL-SERL code does. The actor
+            and temperature losses are unchanged. Defaults to ``True``.
 
     Examples:
         >>> import torch
@@ -307,6 +312,7 @@ class SACLoss(LossModule):
     _schedulable_buffers = frozenset(
         {"alpha_init", "min_log_alpha", "max_log_alpha", "log_alpha"}
     )
+    backup_entropy: bool = True
 
     actor_network: TensorDictModule
     qvalue_network: TensorDictModule
@@ -343,6 +349,7 @@ class SACLoss(LossModule):
         deactivate_vmap: bool = False,
         use_prioritized_weights: str | bool = "auto",
         scalar_output_mode: str | None = None,
+        backup_entropy: bool = True,
     ) -> None:
         self._in_keys = None
         self._out_keys = None
@@ -446,6 +453,7 @@ class SACLoss(LossModule):
         self._make_vmap()
         self.reduction = reduction
         self.skip_done_states = skip_done_states
+        self.backup_entropy = backup_entropy
 
         # Handle scalar_output_mode for reduction="none"
         if reduction == "none" and scalar_output_mode is None:
@@ -892,7 +900,12 @@ class SACLoss(LossModule):
                 != next_sample_log_prob.shape
             ):
                 next_sample_log_prob = next_sample_log_prob.unsqueeze(-1)
-            next_state_value = state_action_value - self._alpha * next_sample_log_prob
+            if self.backup_entropy:
+                next_state_value = (
+                    state_action_value - self._alpha * next_sample_log_prob
+                )
+            else:
+                next_state_value = state_action_value
             next_state_value = next_state_value.min(0)[0]
             tensordict.set(
                 ("next", self.value_estimator.tensor_keys.value), next_state_value
@@ -956,7 +969,7 @@ class SACLoss(LossModule):
             raise RuntimeError(
                 f"Losses shape mismatch: {min_qval.shape} and {log_p.shape}"
             )
-        target_val = min_qval - self._alpha * log_p
+        target_val = min_qval - self._alpha * log_p if self.backup_entropy else min_qval
 
         loss_value = distance_loss(
             pred_val, target_val, loss_function=self.loss_function
@@ -1004,7 +1017,7 @@ class DiscreteSACLoss(LossModule):
             stochastic policy. Default is "auto", where target entropy is
             computed as :obj:`-target_entropy_weight * log(1 / num_actions)`.
         delay_qvalue (bool, optional): Whether to separate the target Q value networks from the Q value networks used
-            for data collection. Default is ``False``.
+            for data collection. Default is ``True``.
         priority_key (str, optional): [Deprecated, use .set_keys(priority_key=priority_key) instead]
             Key where to write the priority value for prioritized replay buffers.
             Default is `"td_error"`.
@@ -1022,6 +1035,10 @@ class DiscreteSACLoss(LossModule):
             not be true in MARL settings or when using RNNs. Defaults to ``False``.
         deactivate_vmap (bool, optional): whether to deactivate vmap calls and replace them with a plain for loop.
             Defaults to ``False``.
+        backup_entropy (bool, optional): whether the critic's target includes
+            the entropy bonus. Set to ``False`` to use only the expected
+            smallest next-state Q value. The actor and temperature losses are
+            unchanged. Defaults to ``True``.
 
     Examples:
         >>> import torch
@@ -1163,6 +1180,7 @@ class DiscreteSACLoss(LossModule):
         {"alpha_init", "min_log_alpha", "max_log_alpha", "log_alpha"}
     )
     delay_actor: bool = False
+    backup_entropy: bool = True
     out_keys = [
         "loss_actor",
         "loss_qvalue",
@@ -1204,6 +1222,7 @@ class DiscreteSACLoss(LossModule):
         deactivate_vmap: bool = False,
         use_prioritized_weights: str | bool = "auto",
         scalar_output_mode: str | None = None,
+        backup_entropy: bool = True,
     ):
         if reduction is None:
             reduction = "mean"
@@ -1289,6 +1308,7 @@ class DiscreteSACLoss(LossModule):
         self._make_vmap()
         self.reduction = reduction
         self.skip_done_states = skip_done_states
+        self.backup_entropy = backup_entropy
 
         # Handle scalar_output_mode for reduction="none"
         if reduction == "none" and scalar_output_mode is None:
@@ -1430,6 +1450,8 @@ class DiscreteSACLoss(LossModule):
                     next_dist = self.actor_network.get_dist(next_tensordict_select)
                 next_log_prob = next_dist.logits
                 next_prob = next_log_prob.exp()
+                # Masked actions have p=0 and log(p)=-inf, and 0 * -inf is nan
+                next_log_prob = next_log_prob.masked_fill(next_prob == 0, 0.0)
 
                 # get q-values for all actions
                 next_tensordict_expand = self._vmap_qnetworkN0(
@@ -1440,9 +1462,9 @@ class DiscreteSACLoss(LossModule):
                 )
 
                 # like in continuous SAC, we take the minimum of the value ensemble and subtract the entropy term
-                next_state_value = (
-                    next_action_value.min(0)[0] - self._alpha * next_log_prob
-                )
+                next_state_value = next_action_value.min(0)[0]
+                if self.backup_entropy:
+                    next_state_value = next_state_value - self._alpha * next_log_prob
                 # unlike in continuous SAC, we can compute the exact expectation over all discrete actions
                 next_state_value = (next_prob * next_state_value).sum(-1).unsqueeze(-1)
                 if next_tensordict_select is not next_tensordict:
@@ -1457,7 +1479,8 @@ class DiscreteSACLoss(LossModule):
                 ):
                     next_dist = self.actor_network.get_dist(next_tensordict)
                 next_prob = next_dist.probs
-                next_log_prob = torch.log(torch.where(next_prob == 0, 1e-8, next_prob))
+                # log(1) = 0, whereas a small constant like 1e-8 rounds to 0 in float16
+                next_log_prob = torch.log(torch.where(next_prob == 0, 1.0, next_prob))
 
                 # get q-values for all actions
                 next_tensordict_expand = self._vmap_qnetworkN0(
@@ -1467,9 +1490,9 @@ class DiscreteSACLoss(LossModule):
                     self.tensor_keys.action_value
                 )
                 # like in continuous SAC, we take the minimum of the value ensemble and subtract the entropy term
-                next_state_value = (
-                    next_action_value.min(0)[0] - self._alpha * next_log_prob
-                )
+                next_state_value = next_action_value.min(0)[0]
+                if self.backup_entropy:
+                    next_state_value = next_state_value - self._alpha * next_log_prob
                 # unlike in continuous SAC, we can compute the exact expectation over all discrete actions
                 next_state_value = (next_prob * next_state_value).sum(-1).unsqueeze(-1)
 
@@ -1493,18 +1516,9 @@ class DiscreteSACLoss(LossModule):
         action = tensordict.get(self.tensor_keys.action)
         action = action.expand((action_value.shape[0], *action.shape))  # Add vmap dim
 
-        # TODO this block comes from the dqn loss, we need to swap all these with a proper
-        #  helper function which selects the value given the action for all discrete spaces
-        if self.action_space == "categorical":
-            if action.shape != action_value.shape:
-                # unsqueeze the action if it lacks on trailing singleton dim
-                action = action.unsqueeze(-1)
-            chosen_action_value = torch.gather(action_value, -1, index=action).squeeze(
-                -1
-            )
-        else:
-            action = action.to(torch.float)
-            chosen_action_value = (action_value * action).sum(-1)
+        chosen_action_value = _select_action_value(
+            self.action_space, action, action_value
+        )
 
         td_error = torch.abs(chosen_action_value - target_value)
         loss_qval = distance_loss(
@@ -1529,7 +1543,9 @@ class DiscreteSACLoss(LossModule):
         ):
             dist = self.actor_network.get_dist(tensordict.clone(False))
         prob = dist.probs
-        log_prob = dist.logits
+        # Masked actions have p=0 and log(p)=-inf, and 0 * -inf is nan. Fill before
+        # the product rather than after it, or the gradients are still nan.
+        log_prob = dist.logits.masked_fill(prob == 0, 0.0)
 
         td_q = tensordict.select(*self.qvalue_network.in_keys, strict=False)
 

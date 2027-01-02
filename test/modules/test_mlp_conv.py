@@ -364,6 +364,39 @@ class TestBatchRenorm:
         brn.eval()
         torch.testing.assert_close(bn(data_test), brn(data_test))
 
+    @pytest.mark.parametrize("smooth", [False, True])
+    def test_batchrenorm_post_warmup_cap(self, smooth):
+        torch.manual_seed(0)
+        warmup_steps = 3
+        brn = BatchRenorm1d(
+            5,
+            momentum=0.1,
+            eps=1e-5,
+            warmup_steps=warmup_steps,
+            smooth=smooth,
+        )
+        ref = BatchRenorm1d(
+            5,
+            momentum=0.1,
+            eps=1e-5,
+            warmup_steps=0,
+            smooth=smooth,
+        )
+        brn.train()
+        ref.train()
+
+        for step in range(2 * warmup_steps + 3):
+            x = torch.randn(16, 5) * 2.0 + 3.0
+            if step >= warmup_steps:
+                ref.running_mean.copy_(brn.running_mean)
+                ref.running_var.copy_(brn.running_var)
+                expected = ref(x)
+                actual = brn(x)
+                torch.testing.assert_close(actual, expected)
+            else:
+                brn(x)
+            assert brn.num_batches_tracked == min(step + 1, warmup_steps)
+
 
 def test_convnetblock_uses_both_resnets():
     """Regression test for https://github.com/pytorch/rl/issues/3519."""

@@ -52,6 +52,7 @@ from torchrl.trainers.algorithms.configs.data import (
     StorageEnsembleConfig,
     StorageEnsembleWriterConfig,
     StreamingSliceSamplerConfig,
+    SubgoalTripletConfig,
     TensorDictReplayBufferConfig,
     TensorStorageConfig,
     TransitionConfig,
@@ -87,6 +88,7 @@ from torchrl.trainers.algorithms.configs.hooks import (
     BatchSubSamplerConfig,
     ClearCudaCacheConfig,
     CountFramesLogConfig,
+    DefaultOptimizationStepperConfig,
     DreamerV3OptimizationStepperConfig,
     DreamerV3UpdateRatioConfig,
     EarlyStoppingConfig,
@@ -95,6 +97,7 @@ from torchrl.trainers.algorithms.configs.hooks import (
     LogTimingConfig,
     RewardNormalizerConfig,
     SelectKeysConfig,
+    TdMpc2OptimizationStepperConfig,
 )
 from torchrl.trainers.algorithms.configs.logging import (
     CSVLoggerConfig,
@@ -119,6 +122,11 @@ from torchrl.trainers.algorithms.configs.modules import (
     RSSMStateEstimatorV3Config,
     TanhModuleConfig,
     TanhNormalModelConfig,
+    TdMpc2MLPConfig,
+    TdMpc2PlannerConfig,
+    TdMpc2PolicyPriorConfig,
+    TdMpc2QEnsembleConfig,
+    TdMpc2WorldModelConfig,
     TensorDictModuleConfig,
     TensorDictSequentialConfig,
     ValueModelConfig,
@@ -130,6 +138,7 @@ from torchrl.trainers.algorithms.configs.objectives import (
     DDPGLossConfig,
     DQNLossConfig,
     DreamerV3LossConfig,
+    FQLLossConfig,
     GAEConfig,
     HardUpdateConfig,
     IQLLossConfig,
@@ -140,13 +149,16 @@ from torchrl.trainers.algorithms.configs.objectives import (
     SACLossConfig,
     SoftUpdateConfig,
     TD3LossConfig,
+    TdMpc2LossConfig,
     TQCLossConfig,
+    TransitiveQLossConfig,
 )
 from torchrl.trainers.algorithms.configs.trainers import (
     A2CTrainerConfig,
     CQLTrainerConfig,
     DDPGTrainerConfig,
     DQNTrainerConfig,
+    FQLTrainerConfig,
     GRPOTrainerConfig,
     IQLTrainerConfig,
     OfflineToOnlineTrainerConfig,
@@ -155,6 +167,7 @@ from torchrl.trainers.algorithms.configs.trainers import (
     ReinforceTrainerConfig,
     SACTrainerConfig,
     TD3TrainerConfig,
+    TdMpc2TrainerConfig,
     TrainerConfig,
 )
 from torchrl.trainers.algorithms.configs.transforms import (
@@ -328,6 +341,11 @@ __all__ = [
     "RSSMStateEstimatorV3Config",
     "MLPConfig",
     "LowLevelControllerConfig",
+    "TdMpc2MLPConfig",
+    "TdMpc2PolicyPriorConfig",
+    "TdMpc2QEnsembleConfig",
+    "TdMpc2PlannerConfig",
+    "TdMpc2WorldModelConfig",
     "ModelConfig",
     "TanhModuleConfig",
     "TanhNormalModelConfig",
@@ -422,6 +440,7 @@ __all__ = [
     # Sample units
     "SampleUnitConfig",
     "SequenceConfig",
+    "SubgoalTripletConfig",
     "TransitionConfig",
     # Samplers
     "ConsumingSamplerConfig",
@@ -437,6 +456,7 @@ __all__ = [
     "DDPGLossConfig",
     "DQNLossConfig",
     "DreamerV3LossConfig",
+    "FQLLossConfig",
     "IQLLossConfig",
     "LossConfig",
     "PPOLossConfig",
@@ -444,7 +464,9 @@ __all__ = [
     "ReinforceLossConfig",
     "SACLossConfig",
     "TD3LossConfig",
+    "TdMpc2LossConfig",
     "TQCLossConfig",
+    "TransitiveQLossConfig",
     # Value functions
     "GAEConfig",
     # Trainers
@@ -452,6 +474,7 @@ __all__ = [
     "CQLTrainerConfig",
     "DDPGTrainerConfig",
     "DQNTrainerConfig",
+    "FQLTrainerConfig",
     "IQLTrainerConfig",
     "OfflineToOnlineTrainerConfig",
     "OnPolicyTrainerConfig",
@@ -459,6 +482,7 @@ __all__ = [
     "ReinforceTrainerConfig",
     "SACTrainerConfig",
     "TD3TrainerConfig",
+    "TdMpc2TrainerConfig",
     "TrainerConfig",
     "GRPOTrainerConfig",
     # Hooks
@@ -467,8 +491,10 @@ __all__ = [
     "ClearCudaCacheConfig",
     "CountFramesLogConfig",
     "EarlyStoppingConfig",
+    "DefaultOptimizationStepperConfig",
     "DreamerV3OptimizationStepperConfig",
     "DreamerV3UpdateRatioConfig",
+    "TdMpc2OptimizationStepperConfig",
     "LogScalarConfig",
     "LogTimingConfig",
     "RewardNormalizerConfig",
@@ -551,6 +577,7 @@ def _register_configs():
 
     # Network configs
     cs.store(group="network", name="mlp", node=MLPConfig)
+    cs.store(group="network", name="tdmpc2_mlp", node=TdMpc2MLPConfig)
     cs.store(group="network", name="dreamer_v3_mlp", node=DreamerV3MLPConfig)
     cs.store(
         group="network",
@@ -588,6 +615,10 @@ def _register_configs():
     cs.store(group="model", name="tanh_normal", node=TanhNormalModelConfig)
     cs.store(group="model", name="value", node=ValueModelConfig)
     cs.store(group="model", name="qvalue", node=QValueModelConfig)
+    cs.store(group="model", name="tdmpc2_policy_prior", node=TdMpc2PolicyPriorConfig)
+    cs.store(group="model", name="tdmpc2_q_ensemble", node=TdMpc2QEnsembleConfig)
+    cs.store(group="model", name="tdmpc2_planner", node=TdMpc2PlannerConfig)
+    cs.store(group="model", name="tdmpc2_world_model", node=TdMpc2WorldModelConfig)
 
     # Exploration configs
     cs.store(
@@ -707,13 +738,16 @@ def _register_configs():
     cs.store(group="loss", name="ddpg", node=DDPGLossConfig)
     cs.store(group="loss", name="dqn", node=DQNLossConfig)
     cs.store(group="loss", name="dreamer_v3", node=DreamerV3LossConfig)
+    cs.store(group="loss", name="fql", node=FQLLossConfig)
     cs.store(group="loss", name="iql", node=IQLLossConfig)
     cs.store(group="loss", name="ppo", node=PPOLossConfig)
     cs.store(group="loss", name="mixer", node=QMixerLossConfig)
     cs.store(group="loss", name="reinforce", node=ReinforceLossConfig)
     cs.store(group="loss", name="sac", node=SACLossConfig)
     cs.store(group="loss", name="td3", node=TD3LossConfig)
+    cs.store(group="loss", name="tdmpc2", node=TdMpc2LossConfig)
     cs.store(group="loss", name="tqc", node=TQCLossConfig)
+    cs.store(group="loss", name="transitive_q", node=TransitiveQLossConfig)
 
     # =============================================================================
     # Value Function Configurations
@@ -763,6 +797,7 @@ def _register_configs():
     cs.store(group="writer", name="round_robin", node=RoundRobinWriterConfig)
     cs.store(group="sample_unit", name="transition", node=TransitionConfig)
     cs.store(group="sample_unit", name="sequence", node=SequenceConfig)
+    cs.store(group="sample_unit", name="subgoal_triplet", node=SubgoalTripletConfig)
 
     # =============================================================================
     # Collector Configurations
@@ -782,6 +817,7 @@ def _register_configs():
     cs.store(group="trainer", name="cql", node=CQLTrainerConfig)
     cs.store(group="trainer", name="ddpg", node=DDPGTrainerConfig)
     cs.store(group="trainer", name="dqn", node=DQNTrainerConfig)
+    cs.store(group="trainer", name="fql", node=FQLTrainerConfig)
     cs.store(group="trainer", name="iql", node=IQLTrainerConfig)
     cs.store(
         group="trainer",
@@ -792,6 +828,7 @@ def _register_configs():
     cs.store(group="trainer", name="reinforce", node=ReinforceTrainerConfig)
     cs.store(group="trainer", name="sac", node=SACTrainerConfig)
     cs.store(group="trainer", name="td3", node=TD3TrainerConfig)
+    cs.store(group="trainer", name="tdmpc2", node=TdMpc2TrainerConfig)
     cs.store(group="trainer", name="grpo", node=GRPOTrainerConfig)
 
     # =============================================================================
@@ -802,9 +839,17 @@ def _register_configs():
     cs.store(group="hook", name="clear_cuda_cache", node=ClearCudaCacheConfig)
     cs.store(group="hook", name="count_frames_log", node=CountFramesLogConfig)
     cs.store(
+        group="hook", name="default_optimization", node=DefaultOptimizationStepperConfig
+    )
+    cs.store(
         group="hook",
         name="dreamer_v3_optimization",
         node=DreamerV3OptimizationStepperConfig,
+    )
+    cs.store(
+        group="hook",
+        name="tdmpc2_optimization",
+        node=TdMpc2OptimizationStepperConfig,
     )
     cs.store(group="hook", name="early_stopping", node=EarlyStoppingConfig)
     cs.store(group="hook", name="log_scalar", node=LogScalarConfig)

@@ -18,7 +18,7 @@ import torch
 
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModuleBase
-from tensordict.utils import _zip_strict, expand_as_right, NestedKey, unravel_key
+from tensordict.utils import expand_as_right, NestedKey, unravel_key
 from torch import nn
 
 from torchrl._utils import _replace_last
@@ -1496,7 +1496,7 @@ class ActionScaling(Transform):
     ):
         if in_keys_inv is None:
             in_keys_inv = ["action"]
-        if not isinstance(in_keys_inv, (list, tuple)):
+        if isinstance(in_keys_inv, NestedKey):
             in_keys_inv = [in_keys_inv]
         if len(in_keys_inv) > 1:
             raise ValueError(
@@ -1939,14 +1939,14 @@ class FlattenAction(Transform):
     ):
         if in_keys_inv is None:
             in_keys_inv = ["action"]
-        if not isinstance(in_keys_inv, (list, tuple)):
+        if isinstance(in_keys_inv, NestedKey):
             in_keys_inv = [in_keys_inv]
         if out_keys_inv is None:
             out_keys_inv = copy(list(in_keys_inv))
         if in_keys is None:
             in_keys = copy(list(in_keys_inv))
         if out_keys is None:
-            out_keys = copy(list(in_keys))
+            out_keys = copy(in_keys)
         super().__init__(
             in_keys=in_keys,
             out_keys=out_keys,
@@ -2871,7 +2871,7 @@ class LastAction(Transform):
     def _step(
         self, tensordict: TensorDictBase, next_tensordict: TensorDictBase
     ) -> TensorDictBase:
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             action = tensordict.get(in_key, default=None)
             if action is None:
                 if not self.missing_tolerance:
@@ -2890,7 +2890,7 @@ class LastAction(Transform):
         self, tensordict: TensorDictBase, tensordict_reset: TensorDictBase
     ) -> TensorDictBase:
         _reset = _get_reset(self.reset_key, tensordict)
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             fill = self._make_default(in_key, tensordict_reset.batch_size)
             existing = tensordict.get(out_key, default=None)
             if existing is None:
@@ -2916,7 +2916,7 @@ class LastAction(Transform):
                 observation=observation_spec, shape=parent.batch_size
             )
         action_spec = parent.full_action_spec
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             try:
                 spec = action_spec[in_key]
             except KeyError:

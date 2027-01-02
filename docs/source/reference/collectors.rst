@@ -180,6 +180,50 @@ Key Features
 - **Profiler-ready**: Set ``TORCHRL_PROFILING=1`` to emit named ranges on the
   collector, env, and policy hot paths — see :ref:`ref_profiling`
 
+.. _compiled_rollout_collection:
+
+Compiling a rollout
+-------------------
+
+Pass ``compile_rollout=True`` to a direct :class:`Collector` to compile the
+policy and environment step together. By default, a chunk contains up to four
+steps per environment. The collector includes the first chunk in the first
+batch and calls :func:`torch.compile` when the second chunk starts.
+
+.. code-block:: python
+
+    from torchrl.collectors import Collector
+    from torchrl.envs import PendulumEnv
+
+    collector = Collector(
+        PendulumEnv(device="cpu"),
+        device="cpu",
+        frames_per_batch=16,
+        total_frames=16,
+        compile_rollout=True,
+    )
+    batch = next(iter(collector))
+    collector.shutdown()
+    assert batch["next", "reward"].shape == (16, 1)
+
+This example uses the default random policy. To collect with your own policy,
+pass it as the collector's second argument. Use fixed environment specs and
+place the policy, environment and storage on one CPU or CUDA device. If you
+attach a replay buffer, keep batch writes enabled (``extend_buffer=True``).
+Leave ``compile_policy``, ``cudagraph_policy`` and ``interruptor`` at their defaults.
+
+``chunk_size`` sets the maximum number of steps per environment in a chunk.
+``warmup`` sets how many chunks the collector records before compilation.
+For example, ``compile_rollout={"chunk_size": 8, "warmup": 0}`` starts
+compilation on the first chunk and collects up to eight steps per environment
+at a time.
+
+Other options go to :func:`torch.compile`. On CUDA, ``mode="reduce-overhead"``
+requests CUDA graph replay for eligible workloads. The default compiler settings
+allow graph breaks, such as the branch on the done tensor in
+:meth:`~torchrl.envs.EnvBase.maybe_reset`. To use ``fullgraph=True``, the policy,
+environment step and reset must all be traceable in one graph.
+
 Collection hooks
 ----------------
 

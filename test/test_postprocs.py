@@ -107,6 +107,42 @@ class TestMultiStep:
                 ms_tensordict.get(("next", "original_reward")),
             )
 
+    def test_multistep_shifts_terminated(self):
+        # The trajectory terminates after step 3, whose next observation (4) is
+        # terminal. With n_steps=3, steps 1 and 2 are mapped to that terminal
+        # observation and must be flagged as terminated, otherwise losses
+        # bootstrap from it.
+        T = 6
+        terminated = torch.zeros(T, 1, dtype=torch.bool)
+        terminated[3] = True
+        tensordict = TensorDict(
+            {
+                "observation": torch.arange(T, dtype=torch.float).unsqueeze(-1),
+                "next": {
+                    "observation": torch.arange(1, T + 1, dtype=torch.float).unsqueeze(
+                        -1
+                    ),
+                    "reward": torch.ones(T, 1),
+                    "done": terminated.clone(),
+                    "terminated": terminated.clone(),
+                },
+            },
+            batch_size=[T],
+        )
+
+        ms_tensordict = MultiStep(0.9, 3)(tensordict)
+
+        torch.testing.assert_close(
+            ms_tensordict["next", "observation"].squeeze(-1),
+            torch.tensor([3.0, 4.0, 4.0, 4.0, 6.0, 6.0]),
+        )
+        torch.testing.assert_close(
+            ms_tensordict["next", "terminated"].squeeze(-1),
+            torch.tensor([False, True, True, True, False, False]),
+        )
+        # "done" delimits trajectories and is left untouched
+        torch.testing.assert_close(ms_tensordict["next", "done"], terminated)
+
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize(
         "batch_size",
@@ -262,6 +298,31 @@ class TestDensifyReward:
 class TestSplits:
     """Tests the splitting of collected tensordicts in trajectories."""
 
+    def test_inferred_trajectories_keep_vector_lanes_separate(self):
+        steps = torch.arange(24).reshape(2, 3, 4)
+        done = torch.zeros(2, 3, 4, 1, dtype=torch.bool)
+        rollout = TensorDict({"step": steps, ("next", "done"): done}, [2, 3, 4])
+
+        result = split_trajectories(rollout)
+        torch.testing.assert_close(result["step"], steps.reshape(6, 4))
+        torch.testing.assert_close(
+            result["traj_ids"], torch.arange(6)[:, None].expand(6, 4)
+        )
+
+        result["step"].zero_()
+        torch.testing.assert_close(steps.flatten(), torch.arange(24))
+
+        done[0, 1, 1] = True
+        result = split_trajectories(rollout)
+        assert result["mask"].sum(-1).tolist() == [4, 2, 2, 4, 4, 4, 4]
+        torch.testing.assert_close(result["step"][result["mask"]], steps.flatten())
+
+    def test_inferred_trajectory_ids_low_precision_done(self):
+        # 257 is the first positive integer that bfloat16 cannot represent.
+        done = torch.ones(257, 1, dtype=torch.bfloat16)
+        result = split_trajectories(TensorDict({("next", "done"): done}, [257]))
+        torch.testing.assert_close(result["traj_ids"], torch.arange(257)[:, None])
+
     @staticmethod
     def create_fake_trajs(
         num_workers=32,
@@ -298,6 +359,39 @@ class TestSplits:
 
         out = torch.stack(out, 1).contiguous()
         return out
+
+    def test_equal_length_splits_own_storage(self):
+        ids = torch.tensor([7, 7, 3, 3, 7, 7])
+        values = torch.arange(12).reshape(2, 6).t()
+        rollout = TensorDict(
+            {("collector", "trajectory"): ids, "obs": values},
+            batch_size=[6],
+            names=["time"],
+        )
+
+        result = split_trajectories(rollout, trajectory_key=("collector", "trajectory"))
+        assert result.names == [None, "time"]
+        torch.testing.assert_close(result["collector", "trajectory"], ids.reshape(3, 2))
+        torch.testing.assert_close(
+            result["collector", "mask"], torch.ones(3, 2, dtype=torch.bool)
+        )
+        torch.testing.assert_close(result["obs"], values.reshape(3, 2, 2))
+        assert result["obs"].is_contiguous()
+        result["collector", "trajectory"].zero_()
+        torch.testing.assert_close(ids, torch.tensor([7, 7, 3, 3, 7, 7]))
+
+    def test_consecutive_trajectory_lengths(self):
+        trajectory = torch.tensor([7, 7, 3, 3, 3, 9, 4, 4, 4, 4])
+        rollout = TensorDict(
+            {"trajectory": trajectory, "value": torch.arange(trajectory.numel())},
+            batch_size=[trajectory.numel()],
+        )
+
+        result = split_trajectories(rollout, trajectory_key="trajectory")
+        mask = result["mask"]
+
+        assert mask.sum(-1).tolist() == [2, 3, 1, 4]
+        assert result["value"][mask].tolist() == list(range(trajectory.numel()))
 
     @pytest.mark.parametrize("num_workers", range(3, 34, 3))
     @pytest.mark.parametrize("traj_len", [10, 17, 50, 97])

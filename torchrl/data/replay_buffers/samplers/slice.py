@@ -399,6 +399,8 @@ class SliceSampler(Sampler):
     time_dim_name: str | None = "time"
     _warned_short_batch: bool = False
 
+    requires_shared_state = False
+
     def __init__(
         self,
         *,
@@ -844,7 +846,8 @@ class SliceSampler(Sampler):
                         raise RuntimeError(
                             "Could not get a tensordict out of the storage, which is required for SliceSampler to compute the trajectories."
                         )
-                    done = done.squeeze()
+                    while done.ndim > storage.ndim and done.shape[-1] == 1:
+                        done = done.squeeze(-1)
                 vals = self._find_start_stop_traj(
                     end=done[: len(storage)],
                     at_capacity=storage._is_full,
@@ -886,7 +889,8 @@ class SliceSampler(Sampler):
             val = data.get(key, default=None)
             if val is None:
                 continue
-            val = val.squeeze()
+            while val.ndim > storage.ndim and val.shape[-1] == 1:
+                val = val.squeeze(-1)
             done = val if done is None else done | val
         if done is None:
             raise KeyError(
@@ -1202,7 +1206,7 @@ class SliceSampler(Sampler):
         if not self.span[1]:
             end_point = last_indexable_start
         elif self.span[1] is True:
-            end_point = lengths[traj_idx] + 1
+            end_point = lengths[traj_idx]
         else:
             span_left = self.span[1]
             if span_left >= seq_length:
@@ -1333,6 +1337,7 @@ class SliceSampler(Sampler):
         mask_flat: torch.Tensor | None,
         storage: Storage,
     ) -> tuple[tuple[torch.Tensor, ...], dict[str, Any]]:
+        flat_index = index.to(torch.long).unbind(-1)
         if self.output_layout == "batch_time":
             time_size = (
                 target_seq_length
@@ -1368,23 +1373,9 @@ class SliceSampler(Sampler):
                 ) * time_size + (seq_length - 1).clamp_min(0)
                 slice_end[positions] = True
 
-            flat_index = index.to(torch.long).unbind(-1)
-            st_index = storage[flat_index]
             info = {self.slice_end_key: slice_end}
-            if mask_flat is not None:
-                info[("collector", "mask")] = mask_flat
-            self._maybe_emit_init_marker(
-                info, st_index, num_slices, seq_length, target_seq_length
-            )
-
-            index = index.reshape(num_slices, time_size, index.shape[-1])
-            info = {
-                key: value.reshape(num_slices, time_size, *value.shape[1:])
-                for key, value in info.items()
-            }
-            return index.unbind(-1), info
-
-        if self.truncated_key is not None:
+            init = self._stored_init_flags(storage, flat_index)
+        elif self.truncated_key is not None:
             truncated_key = self.truncated_key
             done_key = _replace_last(truncated_key, "done")
             terminated_key = _replace_last(truncated_key, "terminated")
@@ -1403,14 +1394,14 @@ class SliceSampler(Sampler):
                 truncated.view(num_slices, -1)[:, -1] = 1
             else:
                 truncated[seq_length.cumsum(0) - 1] = 1
-            index = index.to(torch.long).unbind(-1)
-            st_index = storage[index]
-            done = st_index.get(done_key, default=None)
+            # The buffer will gather the full sample once it has our indices.
+            done, terminated, init = storage._get_at_keys(
+                flat_index, done_key, terminated_key, self.init_key
+            )
             if done is None:
                 done = truncated.clone()
             else:
                 done = done | truncated
-            terminated = st_index.get(terminated_key, default=None)
             if terminated is None:
                 terminated = torch.zeros_like(truncated)
             info = {
@@ -1418,28 +1409,32 @@ class SliceSampler(Sampler):
                 done_key: done,
                 terminated_key: terminated,
             }
-            if mask_flat is not None:
-                info[("collector", "mask")] = mask_flat
-            self._maybe_emit_init_marker(
-                info, st_index, num_slices, seq_length, target_seq_length
-            )
-            return index, info
-        index = index.to(torch.long).unbind(-1)
-        info = {}
+        else:
+            info = {}
+            init = self._stored_init_flags(storage, flat_index)
         if mask_flat is not None:
             info[("collector", "mask")] = mask_flat
-        # Fetch st_index lazily so the marker logic can OR with existing
-        # is_init. Cheap because index is already computed.
-        st_index = storage[index]
         self._maybe_emit_init_marker(
-            info, st_index, num_slices, seq_length, target_seq_length
+            info, init, num_slices, seq_length, target_seq_length
         )
-        return index, info
+        if self.output_layout == "batch_time":
+            index = index.reshape(num_slices, time_size, index.shape[-1])
+            info = {
+                key: value.reshape(num_slices, time_size, *value.shape[1:])
+                for key, value in info.items()
+            }
+            return index.unbind(-1), info
+        return flat_index, info
+
+    def _stored_init_flags(self, storage, index) -> torch.Tensor | None:
+        if self.init_key is None:
+            return None
+        return storage._get_at_keys(index, self.init_key)[0]
 
     def _maybe_emit_init_marker(
         self,
         info: dict,
-        st_index,
+        existing_is_init: torch.Tensor | None,
         num_slices: int,
         seq_length,
         target_seq_length: int | None,
@@ -1462,14 +1457,7 @@ class SliceSampler(Sampler):
         introduce one — we'd be lying about real resets we can't see. With
         ``init_key=None`` the stored flags are returned untouched.
         """
-        if self.init_key is None:
-            return
-        existing_is_init = (
-            st_index.get(self.init_key, default=None)
-            if hasattr(st_index, "get")
-            else None
-        )
-        if existing_is_init is None:
+        if self.init_key is None or existing_is_init is None:
             return
         init_marker = torch.zeros_like(existing_is_init)
         device = init_marker.device

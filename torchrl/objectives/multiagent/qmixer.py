@@ -8,6 +8,7 @@ from __future__ import annotations
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 from tensordict import TensorDict, TensorDictBase, TensorDictParams
@@ -24,6 +25,7 @@ from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import (
     _cache_values,
     _GAMMA_LMBDA_DEPREC_ERROR,
+    _select_action_value,
     dispatch_value_estimator,
     distance_loss,
     ValueEstimators,
@@ -54,7 +56,7 @@ class QMixerLoss(LossModule):
             Defaults to "l2".
         delay_value (bool, optional): whether to duplicate the value network
             into a new target value network to
-            create a double DQN. Default is ``False``.
+            create a double DQN. Default is ``True``.
         action_space (str or TensorSpec, optional): Action space. Must be one of
             ``"one-hot"``, ``"mult_one_hot"``, ``"binary"`` or ``"categorical"``,
             or an instance of the corresponding specs (:class:`torchrl.data.OneHot`,
@@ -66,6 +68,9 @@ class QMixerLoss(LossModule):
             The key at which priority is assumed to be stored within TensorDicts added
             to this ReplayBuffer.  This is to be used when the sampler is of type
             :class:`~torchrl.data.PrioritizedSampler`.  Defaults to ``"td_error"``.
+        use_prioritized_weights (bool or ``"auto"``, optional): weight the
+            per-sample losses by the ``priority_weight`` entry of a prioritized
+            replay buffer when it is present; ``False`` ignores it. Defaults to ``"auto"``.
 
     Examples:
         >>> import torch
@@ -160,6 +165,9 @@ class QMixerLoss(LossModule):
             terminated (NestedKey): The key in the input TensorDict that indicates
                 whether a trajectory is terminated. Will be used for the underlying value estimator.
                 Defaults to ``"terminated"``.
+            priority_weight (NestedKey): The input tensordict key where the
+                importance-sampling weights of a prioritized replay buffer are
+                read from. Defaults to ``"priority_weight"``.
         """
 
         advantage: NestedKey = "advantage"
@@ -172,6 +180,7 @@ class QMixerLoss(LossModule):
         reward: NestedKey = "reward"
         done: NestedKey = "done"
         terminated: NestedKey = "terminated"
+        priority_weight: NestedKey = "priority_weight"
 
     tensor_keys: _AcceptedKeys
     default_keys = _AcceptedKeys
@@ -195,8 +204,10 @@ class QMixerLoss(LossModule):
         gamma: float | None = None,
         action_space: str | TensorSpec = None,
         priority_key: str | None = None,
+        use_prioritized_weights: bool | Literal["auto"] = "auto",
     ) -> None:
         super().__init__()
+        self.use_prioritized_weights = use_prioritized_weights
         self._in_keys = None
         self._set_deprecated_ctor_keys(priority=priority_key)
         self.delay_value = delay_value
@@ -332,14 +343,9 @@ class QMixerLoss(LossModule):
             self.tensor_keys.action_value
         )  # [*B, n_agents, n_actions]
 
-        if self.action_space == "categorical":
-            if action.shape != pred_val.shape:
-                # unsqueeze the action if it lacks on trailing singleton dim
-                action = action.unsqueeze(-1)
-            pred_val_index = torch.gather(pred_val, -1, index=action)
-        else:
-            action = action.to(torch.float)
-            pred_val_index = (pred_val * action).sum(-1, keepdim=True)
+        pred_val_index = _select_action_value(
+            self.action_space, action, pred_val, keepdim=True
+        )
 
         td_copy.set(self.tensor_keys.local_value, pred_val_index)  # [*B, n_agents, 1]
         with self.mixer_network_params.to_module(
@@ -366,7 +372,12 @@ class QMixerLoss(LossModule):
             inplace=True,
         )
         loss = distance_loss(pred_val_index, target_value, self.loss_function)
-        return TensorDict({"loss": loss.mean()}, [])
+        loss = self._reduce_loss(
+            loss,
+            reduction="mean",
+            weights=self._maybe_get_priority_weight(tensordict),
+        )
+        return TensorDict({"loss": loss}, [])
 
     @property
     @_cache_values

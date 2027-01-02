@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 import zipfile
 from copy import deepcopy
 from pathlib import Path
@@ -28,7 +29,11 @@ from torchrl.data.llm.dataset import (
 )
 from torchrl.data.llm.prompt import PromptData, PromptTensorDictTokenizer
 from torchrl.data.llm.reward import PairwiseDataset, pre_tokenization_hook
-from torchrl.data.llm.utils import RolloutFromModel
+from torchrl.data.llm.utils import (
+    AdaptiveKLController,
+    KLControllerBase,
+    RolloutFromModel,
+)
 from torchrl.modules.models.llm import GPT2RewardModel
 
 from torchrl.testing import get_default_devices
@@ -758,6 +763,115 @@ class TestRollout:
         keys = set(td.keys(True, True))
         assert all(key in keys for key in expected_keys)
         assert td.batch_size == torch.Size([batch_size, max_new_tokens])
+
+
+def test_adaptive_kl_controller_update():
+    # Ziegler et al. (2019), Sec. 2.2: e = clip(KL / target - 1, -0.2, 0.2) and
+    # coef <- coef * (1 + e * n / horizon), with KL averaged over the n sampled sequences.
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    coef = controller.update([6.0, 9.0, 9.0, 8.0], input_type="sequence_kl")
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100))
+    coef = controller.update([4.8, 6.0], input_type="sequence_kl")
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100))
+    coef = controller.update([0.0], input_type="sequence_kl")
+    assert coef == pytest.approx(
+        0.1 * (1 + 0.2 * 4 / 100) * (1 - 0.1 * 2 / 100) * (1 - 0.2 / 100)
+    )
+    assert controller.update([], input_type="sequence_kl") == pytest.approx(coef)
+
+
+def test_adaptive_kl_controller_update_legacy():
+    # Without input_type, kl_values are read as penalty terms scaled by -coef.
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    with pytest.warns(FutureWarning, match="input_type='sequence_kl'"):
+        coef = controller.update([-0.6, -0.9, -0.9, -0.8])
+    # recovered KL = 0.8 / 0.1 = 8, so e = clip(8 / 6 - 1, -0.2, 0.2) = 0.2
+    assert coef == pytest.approx(0.1 * (1 + 0.2 * 4 / 100))
+    with pytest.warns(FutureWarning):
+        assert controller.update([]) == pytest.approx(coef)
+    with pytest.raises(ValueError, match="Unknown input_type"):
+        controller.update([1.0], input_type="token_kl")
+
+
+@pytest.mark.skipif(not _has_transformers, reason="missing dependencies")
+def test_rollout_kl_scheduler_uses_sequence_kl():
+    batch_size, prompt_length, max_new_tokens = 2, 3, 4
+
+    def reward_model(input_ids, attention_mask):
+        return None, torch.zeros(input_ids.shape[0])
+
+    controller = AdaptiveKLController(init_kl_coef=0.1, target=6.0, horizon=100)
+    rollout = RolloutFromModel(
+        model=None,
+        ref_model=None,
+        reward_model=reward_model,
+        kl_coef=0.1,
+        max_new_tokens=max_new_tokens,
+        kl_scheduler=controller,
+    )
+    batch = PromptData(
+        input_ids=torch.ones(batch_size, prompt_length, dtype=torch.long),
+        attention_mask=torch.ones(batch_size, prompt_length, dtype=torch.bool),
+        prompt_rindex=torch.full((batch_size,), prompt_length),
+        batch_size=[batch_size],
+    )
+    generated = torch.ones(batch_size, prompt_length + max_new_tokens, dtype=torch.long)
+    log_probs = torch.zeros(batch_size, max_new_tokens, 1)
+    log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        rollout.step_scheduler()
+    expected = 0.1 * (1 + 0.2 * 2 * batch_size / 100)
+    assert rollout.kl_coef == pytest.approx(expected)
+    assert controller.coef == pytest.approx(rollout.kl_coef)
+    rollout.step_scheduler()
+    assert rollout.kl_coef == pytest.approx(expected)
+    assert controller.coef == pytest.approx(expected)
+
+
+@pytest.mark.skipif(not _has_transformers, reason="missing dependencies")
+def test_rollout_custom_kl_scheduler_gets_scaled_penalties():
+    batch_size, prompt_length, max_new_tokens = 2, 3, 4
+
+    def reward_model(input_ids, attention_mask):
+        return None, torch.zeros(input_ids.shape[0])
+
+    class RecordingKLController(KLControllerBase):
+        def __init__(self):
+            self.calls = []
+
+        def update(self, kl_values):
+            self.calls.append([float(v) for v in kl_values])
+            return 0.1
+
+    controller = RecordingKLController()
+    rollout = RolloutFromModel(
+        model=None,
+        ref_model=None,
+        reward_model=reward_model,
+        kl_coef=0.1,
+        max_new_tokens=max_new_tokens,
+        kl_scheduler=controller,
+    )
+    batch = PromptData(
+        input_ids=torch.ones(batch_size, prompt_length, dtype=torch.long),
+        attention_mask=torch.ones(batch_size, prompt_length, dtype=torch.bool),
+        prompt_rindex=torch.full((batch_size,), prompt_length),
+        batch_size=[batch_size],
+    )
+    generated = torch.ones(batch_size, prompt_length + max_new_tokens, dtype=torch.long)
+    log_probs = torch.zeros(batch_size, max_new_tokens, 1)
+    log_ratio = torch.tensor([[2.0] * max_new_tokens, [3.0] * max_new_tokens])
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.create_rollout_td(batch, generated, log_probs, log_ratio)
+    rollout.step_scheduler()
+    # one mean-scaled penalty per batch, as before this change
+    assert len(controller.calls) == 1
+    assert controller.calls[0] == pytest.approx([-0.25, -0.25])
+    rollout.step_scheduler()
+    assert controller.calls[1] == []
 
 
 if __name__ == "__main__":

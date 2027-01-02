@@ -15,7 +15,7 @@ import pytest
 import torch
 from _rb_common import _has_snapshot, TORCH_VERSION
 from packaging import version
-from tensordict import NonTensorStack, TensorDict
+from tensordict import LazyStackedTensorDict, NonTensorStack, TensorDict
 from torchrl._utils import _replace_last
 from torchrl.collectors.utils import split_trajectories
 from torchrl.data import (
@@ -48,6 +48,7 @@ from torchrl.data.replay_buffers.storages import (
     LazyStackStorage,
     LazyTensorStorage,
     ListStorage,
+    TensorStorage,
 )
 from torchrl.data.replay_buffers.utils import (
     _boundary_distances_1d,
@@ -193,6 +194,40 @@ def test_prioritized_slice_sampler_load_state_dict_decouples_from_source():
     before = sampler2._sum_tree[0]
     sd["_sum_tree"][0] = before + 1000.0
     assert sampler2._sum_tree[0] == before
+
+
+@pytest.mark.parametrize("checkpoint", ["disk", "state_dict", "legacy"])
+def test_slice_sampler_restores_wrapped_history(tmp_path, checkpoint):
+    # A full-length slice has exactly one legal start, even without episode ends.
+    def make_buffer():
+        return ReplayBuffer(
+            storage=LazyTensorStorage(8),
+            sampler=SliceSampler(slice_len=8, traj_key="episode", cache_values=True),
+        )
+
+    data = TensorDict(
+        {"episode": torch.zeros(11, dtype=torch.long), "step": torch.arange(11)},
+        batch_size=[11],
+    )
+    source = make_buffer()
+    source.extend(data[:8])
+    # New checkpoints must also preserve writes from another buffer.
+    writer = source if checkpoint == "legacy" else ReplayBuffer(storage=source.storage)
+    writer.extend(data[8:])
+
+    restored = make_buffer()
+    restored.extend(data[:8])
+    restored.sample(8)  # Populate the destination's boundary cache.
+    if checkpoint == "disk":
+        source.dumps(tmp_path)
+        restored.loads(tmp_path)
+    else:
+        state = source.state_dict()
+        if checkpoint == "legacy":
+            state.pop("last_cursor_index", None)
+        restored.load_state_dict(state)
+
+    torch.testing.assert_close(restored.sample(8)["step"], torch.arange(3, 11))
 
 
 def test_slice_sampler_without_replacement_dumps_restores_cursor(tmp_path):
@@ -486,6 +521,8 @@ class TestSamplers:
                     batch_size=[len(records)],
                 ),
                 "observation": trajectory * 100 + step,
+                ("next", "done"): (step == 5).unsqueeze(-1),
+                ("next", "terminated"): ((trajectory == 0) & (step == 5)).unsqueeze(-1),
             },
             batch_size=[len(records)],
         )
@@ -509,6 +546,10 @@ class TestSamplers:
         assert (sampled_trajectory == sampled_trajectory[:, :1]).all()
         assert (sampled_step[:, 1:] == sampled_step[:, :-1] + 1).all()
         assert (storage_index[:, 1:] != storage_index[:, :-1] + 1).all()
+        # Only trajectory zero terminates. A slice can end earlier on either trajectory.
+        terminated = sample["observation"] == 5
+        assert terminated.any()
+        torch.testing.assert_close(sample["next", "terminated"].squeeze(-1), terminated)
 
     def test_slice_sampler_fragmented_incremental_wraparound(self, monkeypatch):
         trajectory = torch.arange(2).repeat(3)
@@ -931,6 +972,46 @@ class TestSamplers:
                     curr_eps = curr_eps[curr_eps != 0]
                     assert curr_eps.unique().numel() == 1
 
+    @pytest.mark.parametrize("span", [True, (False, True)])
+    def test_slice_sampler_span_right_returns_every_slice(self, span):
+        """A right span never starts a slice past the end of its trajectory.
+
+        Every requested slice is returned with at least one step, and a slice
+        shorter than ``slice_len`` is cut by the end of its episode or, with a
+        left span, by its start.
+        """
+        torch.manual_seed(0)
+        episode_len, num_slices, slice_len = 4, 4, 4
+        step = torch.arange(episode_len).repeat(2)
+        data = TensorDict(
+            {
+                "episode": torch.arange(2).repeat_interleave(episode_len),
+                "step": step,
+                ("next", "done"): (step == episode_len - 1).unsqueeze(-1),
+            },
+            [2 * episode_len],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(data.numel()),
+            sampler=SliceSampler(slice_len=slice_len, traj_key="episode", span=span),
+            batch_size=num_slices * slice_len,
+        )
+        rb.extend(data)
+        for _ in range(50):
+            sample = rb.sample()
+            ends = sample["next", "truncated"].reshape(-1).nonzero().squeeze(-1) + 1
+            slices = sample.tensor_split(ends[:-1].tolist())
+            assert len(slices) == num_slices
+            assert ends[-1] == sample.numel()
+            for slc in slices:
+                assert 1 <= slc.numel() <= slice_len
+                assert (slc["episode"] == slc["episode"][0]).all()
+                assert (slc["step"].diff() == 1).all()
+                if slc.numel() < slice_len:
+                    ends_episode = slc["step"][-1] == episode_len - 1
+                    starts_episode = span is True and slc["step"][0] == 0
+                    assert ends_episode or starts_episode
+
     def test_slice_sampler_left_right_ndim(self):
         torch.manual_seed(0)
         data = TensorDict(
@@ -1102,6 +1183,96 @@ class TestSamplers:
         rb.extend(data)
         rb.sample()
         assert rb.sampler._fetch_traj is False
+
+    @pytest.mark.parametrize(
+        "storage_cls", [LazyTensorStorage, LazyMemmapStorage, LazyStackStorage]
+    )
+    def test_slice_sampler_nested_flags(self, storage_cls):
+        # Stored interior flags survive the addition of slice boundaries.
+        # The only eligible episode starts at storage index one.
+        step = torch.arange(-1, 4)[:, None]
+        data = TensorDict({"traj": torch.tensor([0, 1, 1, 1, 1])}, [5])
+        data["env", "done"] = (step == 1) | (step == 2)
+        data["env", "terminated"] = step == 1
+        data["state", "init"] = step == 2
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="traj",
+            truncated_key=("env", "truncated"),
+            init_key=("state", "init"),
+        )
+        rb = TensorDictReplayBuffer(storage=storage_cls(8), sampler=sampler)
+        rb.extend(data)
+        sample = rb.sample(4)
+        step = step[1:]
+        torch.testing.assert_close(sample["env", "truncated"], step == 3)
+        torch.testing.assert_close(sample["env", "done"], step >= 1)
+        torch.testing.assert_close(sample["env", "terminated"], step == 1)
+        torch.testing.assert_close(sample["state", "init"], (step == 0) | (step == 2))
+
+    def test_slice_sampler_termination_from_discount(self):
+        # A dataset may store discounts and expose termination only on read.
+        class DiscountStorage(TensorStorage):
+            def get(self, index):
+                rows = super().get(index).clone()
+                rows["next", "terminated"] = rows["discount"] == 0
+                return rows
+
+        data = TensorDict(
+            {"episode": [0, 0, 1, 1], "discount": [[1.0], [0.0], [1.0], [1.0]]},
+            [4],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=DiscountStorage(data),
+            sampler=SliceSamplerWithoutReplacement(
+                slice_len=2, traj_key="episode", shuffle=False
+            ),
+        )
+        flags = rb.sample(4)["next"]
+        assert ("next", "terminated") not in data.keys(True)
+        assert flags["done"].flatten().tolist() == [False, True, False, True]
+        assert flags["terminated"].flatten().tolist() == [False, True, False, False]
+
+    @pytest.mark.parametrize(
+        "truncated_key,init_key",
+        [
+            (("env", "next", "truncated"), None),
+            (("next", "truncated"), ("env", "next", "init")),
+            (None, ("env", "next", "init")),
+        ],
+    )
+    def test_slice_sampler_nested_lazy_flags(self, truncated_key, init_key):
+        # The ineligible one-step episode lacks the eligible episode's flags.
+        step = torch.arange(4)[:, None]
+        flags = TensorDict(
+            {
+                "done": (step == 1) | (step == 3),
+                "terminated": step == 3,
+                "init": step == 2,
+            },
+            [4],
+        )
+        data = TensorDict({"episode": torch.tensor([0, 1, 1, 1, 1])}, [5])
+        data["env", "next"] = LazyStackedTensorDict(
+            TensorDict({}, []), *flags.unbind(0), stack_dim=0
+        )
+        sampler = SliceSampler(
+            slice_len=4,
+            traj_key="episode",
+            truncated_key=truncated_key,
+            init_key=init_key,
+        )
+        rb = TensorDictReplayBuffer(storage=TensorStorage(data), sampler=sampler)
+        sample = rb.sample(4)
+        flags = sample["env", "next"]
+        torch.testing.assert_close(flags["terminated"], step == 3)
+        torch.testing.assert_close(flags["done"], (step == 1) | (step == 3))
+        expected_init = step == 2 if init_key is None else (step == 0) | (step == 2)
+        torch.testing.assert_close(flags["init"], expected_init)
+        if truncated_key is None:
+            assert ("next", "truncated") not in sample.keys(True)
+        else:
+            torch.testing.assert_close(sample[truncated_key], step == 3)
 
     def test_slice_sampler_explicit_traj_key_no_auto(self):
         """Explicit traj_key should bypass auto-detection entirely."""
@@ -1504,7 +1675,7 @@ class TestSamplers:
         done = torch.zeros(length, 1, dtype=torch.bool)
         done[-1] = True
         is_init = torch.zeros(length, 1, dtype=torch.bool)
-        is_init[0] = True
+        is_init[1] = True
         data = TensorDict(
             {
                 "traj": torch.zeros(length, dtype=torch.long),
@@ -1540,7 +1711,9 @@ class TestSamplers:
             ("next", "truncated"),
         ):
             torch.testing.assert_close(sample[key], data[key][index])
-        assert sample["is_init"][:, 0].all()
+        expected_init = is_init[index]
+        expected_init[:, 0] = True
+        torch.testing.assert_close(sample["is_init"], expected_init)
 
         slice_end = sample["metadata", "slice_end"].squeeze(-1)
         if strict_length:
@@ -1820,6 +1993,106 @@ class TestSamplers:
             assert not found_traj_0
         else:
             assert found_traj_0
+
+    @pytest.mark.parametrize("layout", ["1d", "2d-1env", "2d-2env"])
+    @pytest.mark.parametrize("cut", ["strict", "span", "non_strict"])
+    def test_slice_sampler_prioritized_wrapped_slices_stay_in_episode(
+        self, layout, cut
+    ):
+        """Slices from a wrapped storage stay within one env and one episode.
+
+        A slice shorter than ``slice_len`` must end where its episode ends (or
+        at the newest stored step), not earlier. Every slice starts with
+        ``is_init=True``, and no other step of the slice is an episode start.
+        """
+        torch.manual_seed(0)
+        rows_per_env, slice_len, num_steps = 20, 4, 45
+        num_envs = 2 if layout == "2d-2env" else 1
+        episode_len = torch.tensor([[7], [5]])[:num_envs]
+        step = torch.arange(num_steps).expand(num_envs, num_steps)
+        env = torch.arange(num_envs).unsqueeze(-1).expand(num_envs, num_steps)
+        data = TensorDict(
+            {
+                "env": env,
+                "step": step,
+                "episode": step // episode_len + 1000 * env,
+                "is_init": (step % episode_len == 0)[..., None],
+                ("next", "done"): (step % episode_len == episode_len - 1)[..., None],
+            },
+            [num_envs, num_steps],
+        )
+        capacity = num_envs * rows_per_env
+        if layout == "1d":
+            data = data[0]
+            storage = LazyTensorStorage(capacity)
+        else:
+            storage = LazyTensorStorage(capacity, ndim=2)
+        rb = TensorDictReplayBuffer(
+            storage=storage,
+            sampler=PrioritizedSliceSampler(
+                max_capacity=capacity,
+                alpha=0.7,
+                beta=0.5,
+                end_key=("next", "done"),
+                slice_len=slice_len,
+                strict_length=cut != "non_strict",
+                span=(False, True) if cut == "span" else False,
+            ),
+            batch_size=10 * slice_len,
+        )
+        for chunk in data.split(5, dim=-1):
+            rb.extend(chunk)
+        assert rb.storage.shape[0] == rows_per_env
+
+        for _ in range(50):
+            sample = rb.sample()
+            ends = sample["next", "truncated"].reshape(-1).nonzero().squeeze(-1) + 1
+            for slc in sample.tensor_split(ends[:-1].tolist()):
+                if cut == "strict":
+                    assert slc.shape == (slice_len,)
+                elif slc.shape[0] < slice_len:
+                    assert (
+                        slc["next", "done"][-1].item()
+                        or slc["step"][-1].item() == num_steps - 1
+                    )
+                assert (slc["env"] == slc["env"][0]).all()
+                assert (slc["episode"] == slc["episode"][0]).all()
+                assert (slc["step"].diff() == 1).all()
+                assert slc["is_init"][0].item()
+                assert not slc["is_init"][1:].any()
+
+    @pytest.mark.parametrize(
+        "end_kwargs",
+        [
+            {"end_key": ("next", "done")},
+            {"end_keys": [("next", "terminated"), ("next", "truncated")]},
+        ],
+    )
+    def test_slice_sampler_ndim2_single_env_end_signal(self, end_kwargs):
+        """A one-env 2-D storage reads its end-of-trajectory signal per step."""
+        num_steps, episode_len, slice_len = 30, 6, 3
+        step = torch.arange(num_steps).expand(1, num_steps)
+        done = (step % episode_len == episode_len - 1)[..., None]
+        data = TensorDict(
+            {
+                "step": step,
+                ("next", "done"): done,
+                ("next", "terminated"): done.clone(),
+                ("next", "truncated"): torch.zeros_like(done),
+            },
+            [1, num_steps],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(20, ndim=2),
+            sampler=SliceSampler(slice_len=slice_len, **end_kwargs),
+            batch_size=4 * slice_len,
+        )
+        for chunk in data.split(5, dim=1):
+            rb.extend(chunk)
+        for _ in range(20):
+            slices = rb.sample().reshape(-1, slice_len)["step"]
+            assert (slices.diff(dim=-1) == 1).all()
+            assert (slices // episode_len == slices[:, :1] // episode_len).all()
 
     @pytest.mark.parametrize("max_priority_within_buffer", [True, False])
     @pytest.mark.parametrize("alpha", [1.0, 0.6])
@@ -2717,6 +2990,145 @@ class TestStalenessAwareSampler:
         batch = rb.sample()
         assert batch.shape[0] == 8
 
+    @pytest.mark.parametrize(
+        "storage_type",
+        ["tensor", "lazy_stack_uniform", "lazy_stack_ragged"],
+        ids=["tensor_storage", "lazy_stack_uniform", "lazy_stack_ragged"],
+    )
+    def test_multidimensional_policy_version_sampling(self, storage_type):
+        torch.manual_seed(42)
+        sampler = StalenessAwareSampler(max_staleness=3)
+
+        if storage_type == "tensor":
+            rb = TensorDictReplayBuffer(
+                storage=LazyTensorStorage(10),
+                sampler=sampler,
+                batch_size=4,
+            )
+            stale_td = TensorDict(
+                {
+                    "observation": torch.zeros(5, 4),
+                    "policy_version": torch.tensor(
+                        [[0, 1, 2, 2]] * 5, dtype=torch.int64
+                    ),
+                },
+                batch_size=[5, 4],
+            )
+            fresh_td = TensorDict(
+                {
+                    "observation": torch.ones(5, 4),
+                    "policy_version": torch.tensor(
+                        [[9, 10, 8, 9]] * 5, dtype=torch.int64
+                    ),
+                },
+                batch_size=[5, 4],
+            )
+            rb.extend(stale_td)
+            rb.extend(fresh_td)
+        elif storage_type == "lazy_stack_uniform":
+            rb = ReplayBuffer(
+                storage=LazyStackStorage(10),
+                sampler=sampler,
+                batch_size=2,
+            )
+            stale_td = TensorDict(
+                {
+                    "observation": torch.zeros(5, 4),
+                    "policy_version": torch.tensor(
+                        [[0, 1, 2, 2]] * 5, dtype=torch.int64
+                    ),
+                },
+                batch_size=[5, 4],
+            )
+            fresh_td = TensorDict(
+                {
+                    "observation": torch.ones(5, 4),
+                    "policy_version": torch.tensor(
+                        [[9, 10, 8, 9]] * 5, dtype=torch.int64
+                    ),
+                },
+                batch_size=[5, 4],
+            )
+            rb.extend(stale_td)
+            rb.extend(fresh_td)
+        else:
+            rb = ReplayBuffer(
+                storage=LazyStackStorage(10),
+                sampler=sampler,
+                batch_size=2,
+            )
+            rb.add(
+                TensorDict(
+                    {
+                        "observation": torch.zeros(3),
+                        "policy_version": torch.tensor([1, 2, 2]),
+                    },
+                    batch_size=[],
+                )
+            )
+            rb.add(
+                TensorDict(
+                    {
+                        "observation": torch.zeros(5),
+                        "policy_version": torch.tensor([0, 1, 1, 2, 2]),
+                    },
+                    batch_size=[],
+                )
+            )
+            rb.add(
+                TensorDict(
+                    {
+                        "observation": torch.ones(4),
+                        "policy_version": torch.tensor([8, 8, 9, 9]),
+                    },
+                    batch_size=[],
+                )
+            )
+            rb.add(
+                TensorDict(
+                    {
+                        "observation": torch.ones(2),
+                        "policy_version": torch.tensor([9, 10]),
+                    },
+                    batch_size=[],
+                )
+            )
+
+        sampler.consumer_version = 10
+        for _ in range(10):
+            sample, info = rb.sample(return_info=True)
+            assert "staleness" in info
+            if isinstance(sample, TensorDict):
+                assert (sample["observation"] > 0.5).all()
+            else:
+                for item in sample:
+                    assert (item["observation"] > 0.5).all()
+            if storage_type in ("tensor", "lazy_stack_uniform"):
+                assert (info["staleness"] == 2).all()
+            else:
+                assert ((info["staleness"] == 1) | (info["staleness"] == 2)).all()
+
+    def test_multidimensional_negative_padding(self):
+        sampler = StalenessAwareSampler(max_staleness=5)
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(10),
+            sampler=sampler,
+            batch_size=2,
+        )
+        padded_td = TensorDict(
+            {
+                "observation": torch.ones(4, 5),
+                "policy_version": torch.tensor(
+                    [[9, 10, 8, -1, -1]] * 4, dtype=torch.int64
+                ),
+            },
+            batch_size=[4, 5],
+        )
+        rb.extend(padded_td)
+        sampler.consumer_version = 10
+        sample, info = rb.sample(return_info=True)
+        assert (info["staleness"] == 2).all()
+
 
 class TestPromptGroupSampler:
     @staticmethod
@@ -3117,6 +3529,40 @@ def test_prioritized_slice_sampler_doc_example():
     # print("episode", sample["episode"].tolist())
     # print("steps", sample["steps"].tolist())
     # print("weight", info["priority_weight"].tolist())
+
+
+@pytest.mark.parametrize("strict_length", [True, False])
+def test_prioritized_slice_sampler_slice_len_one(strict_length):
+    """With ``slice_len=1`` every transition, including an episode's last step, is a valid start."""
+    torch.manual_seed(0)
+    step = torch.arange(4).repeat(2)
+    data = TensorDict(
+        {
+            "episode": torch.arange(2).repeat_interleave(4),
+            "step": step,
+            ("next", "done"): (step == 3).unsqueeze(-1),
+        },
+        [8],
+    )
+    rb = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(8),
+        sampler=PrioritizedSliceSampler(
+            max_capacity=8,
+            alpha=1.0,
+            beta=1.0,
+            slice_len=1,
+            traj_key="episode",
+            strict_length=strict_length,
+        ),
+        batch_size=8,
+    )
+    index = rb.extend(data)
+    priority = torch.zeros(8)
+    priority[3] = 1.0
+    rb.update_priority(index, priority)
+    sample = rb.sample()
+    assert sample["episode"].tolist() == [0] * 8
+    assert sample["step"].tolist() == [3] * 8
 
 
 @pytest.mark.parametrize("device", get_default_devices())

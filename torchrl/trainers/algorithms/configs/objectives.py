@@ -8,12 +8,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import torch
+from hydra.utils import instantiate
+from omegaconf import MISSING
+
 from torchrl.objectives import (
     A2CLoss,
     ClipPPOLoss,
     CQLLoss,
     DDPGLoss,
     DQNLoss,
+    FQLLoss,
     IQLLoss,
     KLPENPPOLoss,
     PPOLoss,
@@ -21,6 +26,7 @@ from torchrl.objectives import (
     ReinforceLoss,
     SACLoss,
     TD3Loss,
+    TdMpc2Loss,
 )
 from torchrl.objectives.iql import DiscreteIQLLoss
 from torchrl.objectives.sac import DiscreteSACLoss
@@ -40,6 +46,106 @@ class LossConfig(ConfigBase):
 
     def __post_init__(self) -> None:
         """Post-initialization hook for loss configurations."""
+
+
+@dataclass
+class FQLLossConfig(LossConfig):
+    """Hydra configuration for :class:`~torchrl.objectives.FQLLoss`."""
+
+    flow_policy: Any = None
+    actor_network: Any = None
+    qvalue_network: Any = None
+    num_qvalue_nets: int = 2
+    alpha: float = 10.0
+    q_aggregation: str = "mean"
+    normalize_q_loss: bool = False
+    reduction: str = "mean"
+    gamma: float = 0.99
+    _target_: str = "torchrl.trainers.algorithms.configs.objectives.make_fql_loss"
+    _convert_: str = "object"
+
+
+def make_fql_loss(*, gamma=0.99, **kwargs) -> FQLLoss:
+    """Build FQL and configure its TD target discount."""
+    loss = FQLLoss(**kwargs)
+    loss.make_value_estimator(gamma=gamma)
+    return loss
+
+
+@dataclass
+class TdMpc2LossConfig(LossConfig):
+    """Hydra configuration for :class:`~torchrl.objectives.TdMpc2Loss`.
+
+    This configuration is intended to be instantiated with shared world-model,
+    policy-prior, and Q-ensemble instances supplied by a trainer factory.
+    """
+
+    world_model: Any = MISSING
+    policy_prior: Any = MISSING
+    q_ensemble: Any = MISSING
+    horizon: int = 3
+    discount: float = 0.99
+    rho: float = 0.5
+    consistency_coef: float = 20.0
+    reward_coef: float = 0.1
+    value_coef: float = 0.1
+    entropy_coef: float = 1e-4
+    scale_tau: float = 0.01
+    observation_key: Any = "observation"
+    action_key: Any = "action"
+    reward_key: Any = "reward"
+    terminated_key: Any = "terminated"
+    _target_: str = "torchrl.trainers.algorithms.configs.objectives._make_tdmpc2_loss"
+
+    def __post_init__(self) -> None:
+        """Post-initialization hook for TD-MPC2 loss configurations."""
+        super().__post_init__()
+
+
+def _make_tdmpc2_loss(
+    *,
+    world_model: Any,
+    policy_prior: Any,
+    q_ensemble: Any,
+    horizon: int = 3,
+    discount: float = 0.99,
+    rho: float = 0.5,
+    consistency_coef: float = 20.0,
+    reward_coef: float = 0.1,
+    value_coef: float = 0.1,
+    entropy_coef: float = 1e-4,
+    scale_tau: float = 0.01,
+    observation_key: Any = "observation",
+    action_key: Any = "action",
+    reward_key: Any = "reward",
+    terminated_key: Any = "terminated",
+) -> TdMpc2Loss:
+    """Build a TD-MPC2 loss from configured model components."""
+    components = {
+        "world_model": world_model,
+        "policy_prior": policy_prior,
+        "q_ensemble": q_ensemble,
+    }
+    for name, component in components.items():
+        if not isinstance(component, torch.nn.Module) and hasattr(
+            component, "_target_"
+        ):
+            components[name] = instantiate(component)
+    return TdMpc2Loss(
+        **components,
+        horizon=horizon,
+        discount=discount,
+        rho=rho,
+        consistency_coef=consistency_coef,
+        reward_coef=reward_coef,
+        value_coef=value_coef,
+        entropy_coef=entropy_coef,
+        scale_tau=scale_tau,
+        observation_key=_normalize_hydra_key(observation_key),
+        action_key=_normalize_hydra_key(action_key),
+        reward_key=_normalize_hydra_key(reward_key),
+        terminated_key=_normalize_hydra_key(terminated_key),
+    )
 
 
 @dataclass
@@ -79,6 +185,7 @@ class SACLossConfig(LossConfig):
     deactivate_vmap: bool = False
     use_prioritized_weights: str | bool = "auto"
     scalar_output_mode: str | None = None
+    backup_entropy: bool = True
     _target_: str = "torchrl.trainers.algorithms.configs.objectives._make_sac_loss"
 
     def __post_init__(self) -> None:
@@ -140,6 +247,27 @@ class TQCLossConfig(LossConfig):
     use_prioritized_weights: str | bool = "auto"
     scalar_output_mode: str | None = None
     _target_: str = "torchrl.objectives.TQCLoss"
+
+
+@dataclass
+class TransitiveQLossConfig(LossConfig):
+    """Hydra configuration for :class:`~torchrl.objectives.TransitiveQLoss`.
+
+    The actor, critic and oracle critic networks are supplied as instantiated
+    modules (or lists of modules for ensembles).
+    """
+
+    actor_network: Any = MISSING
+    qvalue_network: Any = MISSING
+    oracle_qvalue_network: Any = None
+    num_qvalue_nets: int = 2
+    discount: float = 0.99
+    expectile: float = 0.7
+    distance_weight: float = 0.0
+    alpha: float = 1.0
+    actor_action: str = "mode"
+    _target_: str = "torchrl.objectives.TransitiveQLoss"
+    _convert_: str = "object"
 
 
 @dataclass
@@ -432,7 +560,7 @@ class GAEConfig(LossConfig):
     gamma: float | None = None
     lmbda: float | None = None
     value_network: Any = None
-    average_gae: bool = True
+    average_gae: bool = False
     differentiable: bool = False
     vectorized: bool | None = None
     skip_existing: bool | None = None
@@ -537,6 +665,8 @@ class QMixerLossConfig(LossConfig):
     reward_key: Any = None
     done_key: Any = None
     terminated_key: Any = None
+    priority_weight_key: Any = None
+    use_prioritized_weights: str | bool = "auto"
     _target_: str = "torchrl.trainers.algorithms.configs.objectives._make_qmixer_loss"
 
     def __post_init__(self) -> None:
@@ -554,6 +684,7 @@ def _make_qmixer_loss(*args, **kwargs) -> QMixerLoss:
         "done_key",
         "terminated_key",
         "priority_key",
+        "priority_weight_key",
     ):
         if key in kwargs:
             value = kwargs.pop(key)
@@ -636,6 +767,7 @@ class IQLLossConfig(LossConfig):
     reduction: str | None = None
     deactivate_vmap: bool = False
     scalar_output_mode: str | None = None
+    use_prioritized_weights: str | bool = "auto"
     _target_: str = "torchrl.trainers.algorithms.configs.objectives._make_iql_loss"
 
     def __post_init__(self) -> None:
@@ -697,6 +829,7 @@ class CQLLossConfig(LossConfig):
     reduction: str | None = None
     deactivate_vmap: bool = False
     scalar_output_mode: str | None = None
+    use_prioritized_weights: str | bool = "auto"
     _target_: str = "torchrl.trainers.algorithms.configs.objectives._make_cql_loss"
 
     def __post_init__(self) -> None:

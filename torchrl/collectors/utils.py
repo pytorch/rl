@@ -15,6 +15,7 @@ import torch
 from pyvers import implement_for
 
 from tensordict import (
+    is_leaf_nontensor,
     NestedKey,
     NonTensorData,
     NonTensorStack,
@@ -23,7 +24,7 @@ from tensordict import (
     TensorDict,
     TensorDictBase,
 )
-from tensordict.base import _is_leaf_nontensor, _NESTED_TENSORS_AS_LISTS
+from tensordict.base import _NESTED_TENSORS_AS_LISTS
 from tensordict.utils import Buffer
 from torch import multiprocessing as mp, nn as nn
 from torch.nn import Parameter
@@ -223,31 +224,27 @@ def split_trajectories(
 
     rollout_tensordict = rollout_tensordict.copy()
     traj_ids = rollout_tensordict.get(traj_ids_key, None)
+    flatten_lanes = traj_ids is None and rollout_tensordict.ndim > 2
     if traj_ids is None:
         if done_key is None:
             done_key = "done"
-        done_key = ("next", done_key)
-        done = rollout_tensordict.get(done_key)
-        idx = (slice(None),) * (rollout_tensordict.ndim - 1) + (slice(None, -1),)
-        done_sel = done[idx]
-        pads = [1, 0]
-        pads = [0, 0] * (done.ndim - rollout_tensordict.ndim) + pads
-        done_sel = torch.nn.functional.pad(done_sel, pads)
-        if done_sel.shape != done.shape:
-            raise RuntimeError(
-                f"done and done_sel have different shape {done.shape} - {done_sel.shape} "
-            )
-        traj_ids = done_sel.cumsum(rollout_tensordict.ndim - 1)
-        traj_ids = traj_ids.squeeze(-1)
-        if rollout_tensordict.ndim > 1:
-            for i in range(1, rollout_tensordict.shape[0]):
-                traj_ids[i] += traj_ids[i - 1].max() + 1
+        done = rollout_tensordict.get(("next", done_key)).reshape(
+            rollout_tensordict.shape
+        )
+        # Start a trajectory at every lane boundary and after each terminal step.
+        starts = torch.nn.functional.pad(done[..., :-1], (1, 0), value=1)
+        traj_ids = (
+            starts.flatten()
+            .cumsum(0, dtype=torch.long)
+            .sub_(1)
+            .view(rollout_tensordict.shape)
+        )
         rollout_tensordict.set(traj_ids_key, traj_ids)
 
-    splits = traj_ids.reshape(-1)
-    splits = [(splits == i).sum().item() for i in splits.unique_consecutive()]
-    # if all splits are identical then we can skip this function
-    if len(set(splits)) == 1 and splits[0] == traj_ids.shape[-1]:
+    _, splits = torch.unique_consecutive(traj_ids.reshape(-1), return_counts=True)
+    splits = splits.tolist()
+    equal_lengths = len(set(splits)) == 1
+    if equal_lengths and splits[0] == traj_ids.shape[-1]:
         rollout_tensordict.set(
             mask_key,
             torch.ones(
@@ -258,6 +255,10 @@ def split_trajectories(
         )
         if rollout_tensordict.ndimension() == 1:
             rollout_tensordict = rollout_tensordict.unsqueeze(0)
+        elif flatten_lanes:
+            # Flatten can return a view. Keep the independent storage of the
+            # split-and-stack path for multidimensional rollouts.
+            rollout_tensordict = rollout_tensordict.flatten(0, -2).clone()
         return rollout_tensordict
 
     out_splits = rollout_tensordict.reshape(-1)
@@ -303,6 +304,24 @@ def split_trajectories(
                 *out_splits[1:],
                 batch_size=[len(out_splits), *out_splits[0].batch_size[:-1], -1],
             )
+
+    if (
+        equal_lengths
+        and type(out_splits) is TensorDict
+        and all(
+            type(value) in (torch.Tensor, TensorDict)
+            for value in out_splits.values(include_nested=True)
+        )
+    ):
+        # Keep stack's independent, contiguous output without building one
+        # TensorDict and one all-true mask per trajectory.
+        result = out_splits.unflatten(0, (len(splits), splits[0])).apply(
+            lambda value: value.clone(memory_format=torch.contiguous_format)
+        )
+        result.set(
+            mask_key, torch.ones(result.shape, dtype=torch.bool, device=result.device)
+        )
+        return result
 
     out_splits = out_splits.split(splits, 0)
 
@@ -540,9 +559,14 @@ def _make_meta_params(param):
 
 
 class _TrajectoryPool:
-    def __init__(self, ctx=None, lock: bool = False):
+    def __init__(self, ctx=None, lock: bool = False, *, device=None):
         self.ctx = ctx
-        self._traj_id = torch.zeros((), device="cpu", dtype=torch.int)
+        # Multiprocessing workers share a host-memory counter.
+        self._traj_id = torch.zeros(
+            (),
+            device="cpu" if ctx is not None or device is None else device,
+            dtype=torch.int if device is None else torch.int64,
+        )
         # Only use shared memory when multiprocessing context is provided
         # This avoids issues with shared memory when the mp subsystem is in a bad state
         if ctx is not None:
@@ -552,11 +576,18 @@ class _TrajectoryPool:
         else:
             self.lock = contextlib.nullcontext() if not lock else ctx.RLock()
 
+    @property
+    def next_id(self) -> torch.Tensor:
+        """Live counter for device-side updates by a single local collector."""
+        return self._traj_id
+
     def get_traj_and_increment(self, n=1, device=None):
         with self.lock:
-            v = self._traj_id.item()
-            out = torch.arange(v, v + n).to(device)
-            self._traj_id.copy_(1 + out[-1].item())
+            start = self._traj_id.item()
+            end = start + int(n)
+            # Without a storage device, policy-visible IDs follow the default device.
+            out = torch.arange(start, end, device=device)
+            self._traj_id.fill_(end)
         return out
 
     def state_dict(self) -> dict[str, torch.Tensor]:
@@ -800,7 +831,7 @@ def _traj_emit(
         # repeating the last element (the mask marks validity anyway)
         non_tensor_keys = [
             key
-            for key in traj.keys(True, True, is_leaf=_is_leaf_nontensor)
+            for key in traj.keys(True, True, is_leaf=is_leaf_nontensor)
             if isinstance(traj.get(key), (NonTensorData, NonTensorStack))
         ]
         if non_tensor_keys:

@@ -17,7 +17,7 @@ from typing import Any, TYPE_CHECKING
 import torch
 
 from tensordict import TensorDict, TensorDictBase
-from tensordict.utils import _zip_strict, NestedKey
+from tensordict.utils import NestedKey
 from torch import nn
 
 from torchrl._utils import _append_last
@@ -176,6 +176,33 @@ class ObservationNorm(ObservationTransform):
     def initialized(self) -> bool:
         return not isinstance(self.loc, nn.UninitializedBuffer)
 
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ) -> None:
+        for name in ("loc", "scale"):
+            buffer = getattr(self, name)
+            value = state_dict.get(prefix + name)
+            if isinstance(buffer, nn.UninitializedBuffer) and isinstance(
+                value, torch.Tensor
+            ):
+                buffer.materialize(shape=value.shape, dtype=value.dtype)
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+
     def init_stats(
         self,
         num_iter: int,
@@ -289,14 +316,7 @@ class ObservationNorm(ObservationTransform):
                 "Loc/Scale have not been initialized. Either pass in values in the constructor "
                 "or call the init_stats method"
             )
-        if self.standard_normal:
-            loc = self.loc
-            scale = self.scale
-            return (obs - loc) / scale
-        else:
-            scale = self.scale
-            loc = self.loc
-            return obs * scale + loc
+        return self._affine(obs, self.standard_normal)
 
     def _inv_apply_transform(self, state: torch.Tensor) -> torch.Tensor:
         if self.loc is None or self.scale is None:
@@ -304,14 +324,25 @@ class ObservationNorm(ObservationTransform):
                 "Loc/Scale have not been initialized. Either pass in values in the constructor "
                 "or call the init_stats method"
             )
-        if not self.standard_normal:
-            loc = self.loc
-            scale = self.scale
-            return (state - loc) / scale
-        else:
-            scale = self.scale
-            loc = self.loc
-            return state * scale + loc
+        return self._affine(state, ~self.standard_normal)
+
+    def _affine(self, value: torch.Tensor, normalize: torch.Tensor) -> torch.Tensor:
+        """Compute ``(value - loc) / scale`` where ``normalize`` is set and ``value * scale + loc`` elsewhere.
+
+        Both maps are written as ``(value * mul - sub) / div + add`` and only
+        the coefficients are selected, so each mode performs the same float
+        operations as its plain formula and no unused branch divides by
+        ``scale``. Each step is a binary op, so ``loc`` and ``scale`` can be
+        0-dim CPU tensors while ``value`` lives on an accelerator; fused ops
+        such as ``addcmul`` accept at most one CPU scalar operand.
+        """
+        one = torch.ones_like(self.scale)
+        zero = torch.zeros_like(self.loc)
+        mul = torch.where(normalize, one, self.scale)
+        sub = torch.where(normalize, self.loc, zero)
+        div = torch.where(normalize, self.scale, one)
+        add = torch.where(normalize, zero, self.loc)
+        return (value * mul - sub) / div + add
 
     @_apply_to_composite
     def transform_observation_spec(self, observation_spec: TensorSpec) -> TensorSpec:
@@ -495,7 +526,7 @@ class VecNorm(Transform, metaclass=_VecNormMeta):
         lock (mp.Lock): a lock to prevent race conditions between processes.
             Defaults to None (lock created during init).
         decay (number, optional): decay rate of the moving average.
-            default: 0.99
+            default: 0.9999
         eps (number, optional): lower bound of the running standard
             deviation (for numerical underflow). Default is 1e-4.
         shapes (List[torch.Size], optional): if provided, represents the shape
@@ -637,7 +668,7 @@ class VecNorm(Transform, metaclass=_VecNormMeta):
         if self.lock is not None:
             self.lock.acquire()
 
-        for key, key_out in _zip_strict(self.in_keys, self.out_keys):
+        for key, key_out in zip(self.in_keys, self.out_keys, strict=True):
             if key not in next_tensordict.keys(include_nested=True):
                 # TODO: init missing rewards with this
                 # for key_suffix in [_append_last(key, suffix) for suffix in ("_sum", "_ssq", "_count")]:
@@ -780,7 +811,7 @@ class VecNorm(Transform, metaclass=_VecNormMeta):
 
         tensordict = tensordict.copy()
         loc, scale = self._get_loc_scale()
-        for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+        for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
             if out_key not in tensordict.keys(include_nested=True):
                 continue
             value = tensordict.get(out_key)
@@ -817,7 +848,7 @@ class VecNorm(Transform, metaclass=_VecNormMeta):
         out = []
         loc = self.loc
         scale = self.scale
-        for key, key_out in _zip_strict(self.in_keys, self.out_keys):
+        for key, key_out in zip(self.in_keys, self.out_keys, strict=True):
             _out = ObservationNorm(
                 loc=loc.get(key),
                 scale=scale.get(key),

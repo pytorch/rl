@@ -24,16 +24,21 @@ jobs:
   # Job 1: vLLM tests (uses conda + pip)
   # Runs all LLM tests EXCEPT SGLang tests
   unittests-vllm:
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(join(github.event.pull_request.labels.*.name, ', '), 'llm/')) }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(join(github.event.pull_request.labels.*.name, ', '), 'llm/')) }}
     strategy:
+      fail-fast: false
       matrix:
-        python_version: ["3.12"]
-        cuda_arch_version: ["12.9"]
-    uses: pytorch/test-infra/.github/workflows/linux_job_v2.yml@main
+        include:
+          - shard: single-gpu
+            runner: mt-l-x86aavx2-11-41-l4
+          # Reuse Habitat's multi-GPU runner only for NCCL weight transfers.
+          - shard: nccl
+            runner: mt-l-x86aavx2-45-167-a10g-4
+    uses: pytorch/test-infra/.github/workflows/linux_job_v3.yml@main
     with:
       repository: pytorch/rl
-      runner: "linux.g6.4xlarge.experimental.nvidia.gpu"
-      docker-image: "pytorch/pytorch:2.8.0-cuda12.9-cudnn9-devel"
+      runner: ${{ matrix.runner }}
+      docker-image: "ghcr.io/pytorch/test-infra/osdc-cuda:cuda12.9.2-cudnn-devel-ubuntu24.04"
       timeout: 60
       script: |
         if [[ "${{ github.ref }}" =~ release/* ]]; then
@@ -61,22 +66,22 @@ jobs:
           TENSORDICT_EXPECTATION=stable
         fi
         PYTHON=./env/bin/python bash .github/unittest/helpers/assert_torch_tensordict_versions.sh "$TORCH_VERSION" "$TENSORDICT_EXPECTATION"
-        bash .github/unittest/llm/scripts_llm/run_test.sh
+        bash .github/unittest/llm/scripts_llm/run_test.sh "${{ matrix.shard }}"
         bash .github/unittest/llm/scripts_llm/post_process.sh
 
   # Job 2: SGLang tests (uses uv, separate from vLLM due to Triton version conflicts)
   # SGLang requires a different Triton version than vLLM, so we run it in a separate job
   unittests-sglang:
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(join(github.event.pull_request.labels.*.name, ', '), 'llm/')) }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(join(github.event.pull_request.labels.*.name, ', '), 'llm/')) }}
     strategy:
       matrix:
         python_version: ["3.12"]
         cuda_arch_version: ["12.9"]
-    uses: pytorch/test-infra/.github/workflows/linux_job_v2.yml@main
+    uses: pytorch/test-infra/.github/workflows/linux_job_v3.yml@main
     with:
       repository: pytorch/rl
-      runner: "linux.g6.4xlarge.experimental.nvidia.gpu"
-      docker-image: "pytorch/pytorch:2.8.0-cuda12.9-cudnn9-devel"
+      runner: "mt-l-x86aavx2-11-41-l4"
+      docker-image: "ghcr.io/pytorch/test-infra/osdc-cuda:cuda12.9.2-cudnn-devel-ubuntu24.04"
       timeout: 60
       script: |
         if [[ "${{ github.ref }}" =~ release/* ]]; then

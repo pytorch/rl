@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import multiprocessing as mp
+import warnings
 
 import numpy as np
 import pytest
@@ -32,8 +33,11 @@ from torchrl.objectives.llm.distillation import (
 )
 from torchrl.objectives.llm.grpo import (
     CISPOLoss,
+    DAPO,
     GRPOLoss,
     GRPOLossOutput,
+    GSPOLoss,
+    GSPOLossOutput,
     MCAdvantage,
     MCAdvantageSelector,
     RayMCAdvantage,
@@ -149,6 +153,38 @@ class TestMCAdvantage:
         assert out["advantage"].shape == out["next", "reward"].shape
         for chunk, exp in zip(out["advantage"].squeeze(-1).split([2, 3, 2]), expected):
             torch.testing.assert_close(chunk, exp.expand_as(chunk))
+
+    @pytest.mark.parametrize("trajectory_return", [None, "sum"])
+    def test_mc_advantage_uniform_fractional_rewards(self, trajectory_return):
+        # A group where every reward is the same fraction carries no learning
+        # signal. Its float32 mean is not exactly 0.7, and the rounding residue
+        # divided by the clamped std used to give every sample an advantage of
+        # about 0.06 (regression test).
+        adv_t = MCAdvantage(
+            grpo_size=8, prompt_key="group_id", trajectory_return=trajectory_return
+        )
+        for _ in range(7):
+            assert adv_t.inv(_make_group_traj(0, [0.7, 0.7])) is None
+        out = adv_t.inv(_make_group_traj(0, [0.7, 0.7]))
+        assert out is not None
+        assert (out["advantage"] == 0).all()
+
+    def test_mc_advantage_same_length_trajectories(self):
+        # Same-length trajectories concatenate into a regular TensorDict, whose
+        # rewards must be read as a regular tensor. get(as_nested_tensor=True)
+        # warns there with tensordict 0.15 and returns a nested tensor from
+        # 0.17 on, which leaves a nested advantage in a regular TensorDict.
+        adv_t = MCAdvantage(grpo_size=2, prompt_key="group_id")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            assert adv_t.inv(_make_group_traj(0, [0.0, 1.0])) is None
+            out = adv_t.inv(_make_group_traj(0, [1.0, 1.0]))
+        rewards = torch.tensor([0.0, 1.0, 1.0, 1.0])
+        expected = (rewards - rewards.mean()) / rewards.std()
+        assert not out["advantage"].is_nested
+        torch.testing.assert_close(out["advantage"].squeeze(-1), expected)
+        # the group can be sliced, as a replay buffer does
+        torch.testing.assert_close(out[:2]["advantage"].squeeze(-1), expected[:2])
 
     def test_mc_advantage_string_prompt_survives_contiguous(self):
         # String prompts are stored as NonTensorData in lazy-stacked
@@ -703,7 +739,80 @@ def _policy_loss_data(current_log_prob, sample_log_prob, advantage):
     )
 
 
+def _gspo_loss_data(seq_log_ratio, advantage, seed=0):
+    # Three rows with different padding; each row's mean log-ratio is seq_log_ratio[i].
+    generator = torch.Generator().manual_seed(seed)
+    mask = torch.tensor(
+        [[False, True, True, True, True], [False, False, True, True, True], [True] * 5]
+    )
+    sample_log_prob = -torch.rand(3, 5, generator=generator) - 0.5
+    noise = torch.where(mask, 0.3 * torch.randn(3, 5, generator=generator), 0.0)
+    noise = torch.where(
+        mask, noise - noise.sum(-1, keepdim=True) / mask.sum(-1, keepdim=True), 0.0
+    )
+    current_log_prob = (
+        sample_log_prob + torch.tensor(seq_log_ratio).unsqueeze(-1) + noise
+    )
+    advantage = torch.tensor(advantage).view(3, 1, 1).expand(3, 5, 1).clone()
+    data = TensorDict(
+        {
+            "current_log_prob": current_log_prob.requires_grad_(True),
+            "mask": mask,
+            ("tokens", "full"): torch.zeros(3, 5, dtype=torch.long),
+            ("log_probs", "full"): torch.where(mask, sample_log_prob, 0.0),
+            "advantage": advantage,
+        },
+        batch_size=[3],
+    )
+    return data, sample_log_prob
+
+
+def _gspo_reference_loss(current_log_prob, sample_log_prob, mask, advantage, eps):
+    # Sequence-level GSPO objective from the paper, written directly.
+    eps_low, eps_high = eps
+    log_ratio = torch.where(mask, current_log_prob - sample_log_prob, 0.0)
+    ratio = (log_ratio.sum(-1) / mask.sum(-1)).exp()
+    clipped = ratio.clamp(1 - eps_low, 1 + eps_high)
+    return -torch.minimum(ratio * advantage, clipped * advantage).mean()
+
+
 class TestLosses:
+    @pytest.mark.parametrize("reduction", [None, "mean", "sum", "none"])
+    @pytest.mark.parametrize("padding", [0, 2])
+    def test_grpo_token_mean_reduction(self, reduction, padding):
+        """Token reduction respects the requested loss and gradient scaling."""
+        data = _policy_loss_data(
+            current_log_prob=[-1.0] * (2 + padding),
+            sample_log_prob=[-1.0] * (2 + padding),
+            advantage=[1.0, 3.0] + [99.0] * padding,
+        )
+        data["mask"][..., 2:] = False
+        current_log_prob = data["current_log_prob"].requires_grad_()
+        loss_fn = GRPOLoss(
+            _FixedLogProbPolicy(),
+            reduction=reduction,
+            entropy_bonus=False,
+        )
+
+        loss = loss_fn(data).loss_objective
+        (gradient,) = torch.autograd.grad(loss.sum(), current_log_prob)
+
+        # Ratios are one, so each valid token contributes -advantage to both
+        # the loss and its derivative with respect to current log-probability.
+        expected_gradient = current_log_prob.new_tensor(
+            [[-1.0, -3.0] + [0.0] * padding]
+        )
+        if reduction == "none":
+            expected_loss = expected_gradient.unsqueeze(-1)
+        elif reduction == "sum":
+            expected_loss = current_log_prob.new_tensor(-4.0)
+        else:
+            expected_loss = current_log_prob.new_tensor(-2.0)
+            expected_gradient = expected_gradient / 2
+
+        torch.testing.assert_close(loss, expected_loss)
+        torch.testing.assert_close(gradient, expected_gradient)
+
     def test_grpo_entropy_mc_when_analytic_is_nonfinite(self):
         loss_fn = GRPOLoss(actor_network=None)
         loc = torch.zeros(3, 4)
@@ -878,6 +987,104 @@ class TestLosses:
         )
 
         torch.testing.assert_close(loss.loss_objective, torch.tensor(-0.8))
+
+    @pytest.mark.parametrize(
+        "seq_log_ratio,eps",
+        [
+            ([0.2, -0.25, 0.05], (0.2, 0.2)),
+            ([0.2, -0.25, 0.0001], (3e-4, 4e-4)),
+        ],
+    )
+    def test_gspo_matches_sequence_objective(self, seq_log_ratio, eps):
+        advantage = [1.0, -0.5, 2.0]
+        data, sample_log_prob = _gspo_loss_data(seq_log_ratio, advantage)
+        loss_fn = GSPOLoss(
+            _FixedLogProbPolicy(),
+            clip_epsilon=eps,
+            aggregation="prompt_mean",
+            entropy_bonus=False,
+        )
+        loss = loss_fn(data)
+        assert isinstance(loss, GSPOLossOutput)
+        current_log_prob = data["current_log_prob"]
+        (grad,) = torch.autograd.grad(loss.loss_objective.sum(), current_log_prob)
+
+        current_ref = current_log_prob.detach().requires_grad_(True)
+        expected = _gspo_reference_loss(
+            current_ref, sample_log_prob, data["mask"], torch.tensor(advantage), eps
+        )
+        (expected_grad,) = torch.autograd.grad(expected, current_ref)
+
+        torch.testing.assert_close(loss.loss_objective.reshape(()), expected)
+        torch.testing.assert_close(grad, expected_grad)
+        assert (grad[~data["mask"]] == 0).all()
+
+    @pytest.mark.parametrize("bound", ["high", "low"])
+    def test_gspo_clips_whole_sequence(self, bound):
+        eps_low, eps_high = 3e-4, 4e-4
+        if bound == "high":
+            log_ratio = torch.tensor(eps_high).log1p().item() + 2e-5
+            clipped_sign = 1.0
+        else:
+            log_ratio = torch.tensor(-eps_low).log1p().item() - 2e-5
+            clipped_sign = -1.0
+        # Rows 0 and 1 are out of bounds; only row 0's advantage sign is clipped.
+        data, _ = _gspo_loss_data(
+            [log_ratio, log_ratio, 0.0], [clipped_sign, -clipped_sign, 1.0]
+        )
+        loss_fn = GSPOLoss(
+            _FixedLogProbPolicy(),
+            clip_epsilon=(eps_low, eps_high),
+            aggregation="prompt_mean",
+            entropy_bonus=False,
+        )
+        loss = loss_fn(data)
+        (grad,) = torch.autograd.grad(
+            loss.loss_objective.sum(), data["current_log_prob"]
+        )
+        mask = data["mask"]
+        assert (grad[0] == 0).all()
+        assert (grad[1][mask[1]] != 0).all()
+        assert (grad[2][mask[2]] != 0).all()
+
+    def test_gspo_token_advantages(self):
+        # Each token's gradient follows its own advantage: -A_t * s_i / |y_i|.
+        data = _policy_loss_data(
+            current_log_prob=[0.0, 0.0],
+            sample_log_prob=[0.0, 0.0],
+            advantage=[1.0, -1.0],
+        )
+        data["current_log_prob"].requires_grad_(True)
+        loss = GSPOLoss(
+            _FixedLogProbPolicy(), aggregation="prompt_mean", entropy_bonus=False
+        )(data)
+        (grad,) = torch.autograd.grad(
+            loss.loss_objective.sum(), data["current_log_prob"]
+        )
+        torch.testing.assert_close(grad, torch.tensor([[-0.5, 0.5]]))
+
+    def test_gspo_half_precision_long_sequence(self):
+        # The per-sequence sum of log-ratios (3 * 32768) exceeds the fp16 range.
+        data = _policy_loss_data(
+            current_log_prob=[-1.0] * 32768,
+            sample_log_prob=[-4.0] * 32768,
+            advantage=[-0.01] * 32768,
+        ).apply(lambda x: x.half() if x.is_floating_point() else x)
+        loss = GSPOLoss(
+            _FixedLogProbPolicy(), aggregation="prompt_mean", entropy_bonus=False
+        )(data)
+        assert torch.isfinite(loss.loss_objective).all()
+
+    def test_gspo_paper_defaults(self):
+        loss_fn = GSPOLoss(_FixedLogProbPolicy())
+        assert loss_fn.aggregation == "prompt_mean"
+        torch.testing.assert_close(loss_fn.clip_epsilon_low, torch.tensor(3e-4))
+        torch.testing.assert_close(loss_fn.clip_epsilon_high, torch.tensor(4e-4))
+        assert GSPOLoss(aggregation=None).aggregation == "prompt_mean"
+
+    def test_gspo_rejects_kl_mask(self):
+        with pytest.raises(ValueError, match="kl_mask_threshold"):
+            GSPOLoss(_FixedLogProbPolicy(), kl_mask_threshold=0.1)
 
 
 class _FixedSFTPolicy(torch.nn.Module):
@@ -1446,6 +1653,156 @@ class TestDistillation:
         loss_vals = loss_fn(td)
         assert loss_vals.loss_distill.device.type == "cuda"
         assert torch.isfinite(loss_vals.loss_distill)
+
+
+class TestGRPOLossRefactorBehavior:
+    """Regression tests covering the _kl_to_ref refactor and the DAPO bug fix.
+
+    Each test is written so that it *fails* if the specific bug it covers is
+    reintroduced, by asserting externally observable behavior rather than
+    implementation details.
+    """
+
+    def test_set_keys_ref_log_probs_is_respected_by_kl_to_ref(self):
+        """When a custom ref_log_probs key is configured but absent from the input,
+        _kl_to_ref must raise KeyError naming the missing key rather than silently
+        falling back to the hardcoded default key.
+
+        Before the fix, forward() pre-fetched ref_log_probs and passed the result
+        (None when the configured key is absent) to _kl_to_ref.  _kl_to_ref then
+        fell back to its default key parameter ("next", "ref_log_probs") and silently
+        read data the user never intended — producing a loss with no diagnostic.
+
+        After the fix, _kl_to_ref fetches using the configured key directly and
+        raises KeyError immediately when it is absent.
+
+        Setup: data stored under the DEFAULT key ("next", "ref_log_probs", "full")
+        only; custom_key is intentionally absent.  Old code: reads default key
+        silently, no error.  New code: raises KeyError naming custom_key.
+        """
+        policy = _FixedLogProbPolicy()
+        ref_lp = torch.log(torch.tensor([0.5]))
+
+        data = _policy_loss_data(
+            current_log_prob=ref_lp.tolist(),
+            sample_log_prob=[0.0],
+            advantage=[1.0],
+        )
+        # Populate the DEFAULT key so old code would silently read from it.
+        data[("next", "ref_log_probs", "full")] = ref_lp.unsqueeze(-1)
+        # The custom key below is intentionally ABSENT from data.
+        custom_key = ("my_custom_ref", "log_probs")
+
+        loss_fn = GRPOLoss(
+            policy,
+            clip_epsilon=0.2,
+            entropy_bonus=False,
+            kl_to_ref_coeff=0.1,
+        )
+        loss_fn.set_keys(ref_log_probs=custom_key)
+
+        # Old code: silently reads ("next", "ref_log_probs") — no error raised.
+        # New code: configured key is absent → KeyError naming custom_key.
+        with pytest.raises(KeyError, match="my_custom_ref"):
+            loss_fn(data)
+
+    def test_kl_to_ref_single_token_sequence(self):
+        """_kl_to_ref must not crash for single-token sequences (T == 1).
+
+        Before the fix an unconditional squeeze(-1) on a ref_log_prob of shape
+        [B, 1] collapsed the time axis to [B].  expand_as_right then received
+        mask of shape [B, 1] and ref_log_prob of shape [B] and raised:
+
+            RuntimeError: expand_as_right requires the destination tensor to have
+            less dimensions than the input tensor
+
+        The fix makes the squeeze conditional on ref having an extra trailing
+        dimension relative to cur_log_prob.  This test will raise RuntimeError
+        (not pass) if the unconditional squeeze is reintroduced.
+        """
+        cur_lp = torch.log(torch.tensor([0.5]))
+        ref_lp = cur_lp.clone()  # cur == ref => KL = 0
+
+        data = _policy_loss_data(
+            current_log_prob=cur_lp.tolist(),
+            sample_log_prob=[0.0],
+            advantage=[1.0],
+        )
+        # Shape [1, 1]: batch=1, T=1 — the shape that exposed the squeeze bug.
+        data[("next", "ref_log_probs", "full")] = ref_lp.unsqueeze(-1)
+
+        loss_fn = GRPOLoss(
+            _FixedLogProbPolicy(),
+            clip_epsilon=0.2,
+            entropy_bonus=False,
+            kl_to_ref_coeff=1.0,
+        )
+        # Must not raise RuntimeError; cur == ref => KL penalty is 0.
+        out = loss_fn(data)
+        torch.testing.assert_close(out.kl_to_ref, torch.tensor(0.0))
+
+    def test_kl_to_ref_hand_calculated_value(self):
+        """Verify the KL formula (k3 estimator) is computed correctly end-to-end.
+
+        This exercises the full path through forward() -> _kl_to_ref() with a
+        precisely known ref_log_prob, so any regression in how ref_log_prob is
+        fetched or used would produce a different numeric result.
+        """
+        cur_lp = torch.log(torch.tensor([0.5]))  # log(0.5) = -0.693...
+        ref_lp = torch.log(torch.tensor([0.25]))  # log(0.25) = -1.386...
+        # k3 KL estimator: (exp(ref - cur) - 1) - (ref - cur)
+        diff = ref_lp - cur_lp  # log(0.25) - log(0.5) = log(0.5) = -0.693...
+        expected_kl = (diff.expm1() - diff).mean()  # (0.5 - 1) - (-0.693) = 0.193...
+
+        data = _policy_loss_data(
+            current_log_prob=cur_lp.tolist(),
+            sample_log_prob=cur_lp.tolist(),
+            advantage=[1.0],
+        )
+        data[("next", "ref_log_probs", "full")] = ref_lp.unsqueeze(-1)
+
+        kl_coeff = 0.5
+        loss_fn = GRPOLoss(
+            _FixedLogProbPolicy(),
+            clip_epsilon=0.2,
+            entropy_bonus=False,
+            kl_to_ref_coeff=kl_coeff,
+        )
+        out = loss_fn(data)
+
+        torch.testing.assert_close(out.kl_to_ref, expected_kl)
+        torch.testing.assert_close(out.loss_kl_to_ref, kl_coeff * expected_kl)
+
+    def test_dapo_can_be_instantiated_with_actor_network(self):
+        """Before the fix, DAPO.__init__ took tensordict as its first positional
+        argument (a copy-paste of _kl_to_ref body). Calling
+        DAPO(actor_network, clip_epsilon=...) raised TypeError because 'clip_epsilon'
+        was not in the bogus __init__ signature.
+
+        This test will fail (TypeError) if the bogus __init__ is reintroduced.
+        It further verifies that the resulting loss is numerically identical to
+        GRPOLoss with the same asymmetric epsilon, confirming that DAPO actually
+        runs its inherited _compute_policy_objective correctly.
+        """
+        cur_lp = torch.log(torch.tensor([1.25]))  # ratio > 1, within clip range
+        data = _policy_loss_data(
+            current_log_prob=cur_lp.tolist(),
+            sample_log_prob=[0.0],
+            advantage=[1.0],
+        )
+
+        # Both DAPO and GRPOLoss share _compute_policy_objective; with the same
+        # asymmetric epsilon the numeric output must be identical.
+        eps = (0.20, 0.28)
+        dapo_out = DAPO(_FixedLogProbPolicy(), clip_epsilon=eps, entropy_bonus=False)(
+            data
+        )
+        grpo_out = GRPOLoss(
+            _FixedLogProbPolicy(), clip_epsilon=eps, entropy_bonus=False
+        )(data)
+
+        torch.testing.assert_close(dapo_out.loss_objective, grpo_out.loss_objective)
+        torch.testing.assert_close(dapo_out.clip_fraction, grpo_out.clip_fraction)
 
 
 @pytest.mark.slow

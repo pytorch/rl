@@ -5,11 +5,15 @@
 import argparse
 import functools
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 import torch
 from tensordict import TensorDict
+from torch.utils.data import DataLoader
 from torchrl.data import (
+    HERReplayBuffer,
     LazyMemmapStorage,
     LazyStackStorage,
     LazyTensorStorage,
@@ -17,12 +21,15 @@ from torchrl.data import (
     RateLimitedReplayBuffer,
     ReplayBuffer,
     ReplayBufferEnsemble,
+    tensordict_collate,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
     TensorDictRoundRobinWriter,
 )
+from torchrl.data.datasets.openx import OpenXExperienceReplay
 from torchrl.data.replay_buffers import (
     PrioritizedSampler,
+    PrioritizedSliceSampler,
     PromptGroupSampler,
     RandomSampler,
     RoundRobinWriter,
@@ -83,6 +90,27 @@ def sample(rb):
     rb.sample()
 
 
+@pytest.mark.parametrize("readers", [1, 4])
+@pytest.mark.parametrize("download", [False, True], ids=["offline", "reuse-cache"])
+def test_openx_cached_readers(benchmark, tmp_path, readers, download):
+    TensorDict({"observation": torch.arange(512)}, [512]).memmap(tmp_path / "fixture")
+    barrier = Barrier(readers)
+
+    def open_cache():
+        barrier.wait()
+        return OpenXExperienceReplay(
+            "fixture", root=tmp_path, streaming=False, download=download
+        )
+
+    with ThreadPoolExecutor(max_workers=readers) as workers:
+
+        def open_all():
+            pending = [workers.submit(open_cache) for _ in range(readers)]
+            return [future.result() for future in pending]
+
+        benchmark(open_all)
+
+
 @pytest.mark.parametrize("operation", ["write", "sample"])
 def test_routed_streaming_replay_buffer(benchmark, operation):
     num_streams = 8
@@ -124,6 +152,141 @@ def test_routed_streaming_replay_buffer(benchmark, operation):
         benchmark.pedantic(rb.extend, setup=prepare_write, rounds=50)
     else:
         benchmark.pedantic(sample, setup=prepare_sample, rounds=50)
+
+
+_MIXED_CAPACITY = 100_000
+_MIXED_FRAMES = 1_000
+_MIXED_BATCH = 256
+
+
+def _mixed_source_members(device, samplers):
+    members = []
+    for kind in samplers.split("_"):
+        sampler = (
+            PrioritizedSampler(_MIXED_CAPACITY, alpha=0.6, beta=0.4)
+            if kind == "per"
+            else None
+        )
+        members.append(
+            TensorDictReplayBuffer(
+                storage=LazyTensorStorage(_MIXED_CAPACITY, device=device),
+                sampler=sampler,
+                writer=TensorDictRoundRobinWriter(track_generations=True),
+            )
+        )
+    return members
+
+
+def _mixed_source_batch(device, generator, shared):
+    intervention = torch.rand(_MIXED_FRAMES, generator=generator) < shared
+    return TensorDict(
+        {
+            "observation": torch.randn(_MIXED_FRAMES, 32, generator=generator),
+            "action": torch.randn(_MIXED_FRAMES, 7, generator=generator),
+            ("next", "reward"): torch.zeros(_MIXED_FRAMES, 1),
+            "intervention": intervention.unsqueeze(-1),
+            "route": torch.stack([intervention, torch.ones_like(intervention)], -1),
+        },
+        [_MIXED_FRAMES],
+    ).to(device)
+
+
+@pytest.mark.parametrize("implementation", ["ensemble", "hand_wired"])
+@pytest.mark.parametrize("operation", ["extend", "sample", "update_priority"])
+@pytest.mark.parametrize("samplers", ["per_uniform", "per_per", "uniform_uniform"])
+@pytest.mark.parametrize("shared", [0.1, 1.0])
+def test_mixed_source_replay_buffer(
+    benchmark, shared, samplers, operation, implementation
+):
+    """HIL-SERL-style replay: a demo member and an online member, 50/50 batches.
+
+    ``shared`` is the share of written rows routed to both members, as
+    interventions are. ``ensemble`` uses one ``ReplayBufferEnsemble`` with mask
+    routing and exact fractions; ``hand_wired`` does the same work with two
+    buffers: the same writes, returning the write generation of every copy; a
+    50/50 batch carrying each row's member, index and write generation (what
+    routed write-back needs); and priority updates sent to the prioritized
+    members.
+    """
+    if operation == "update_priority" and samplers == "uniform_uniform":
+        pytest.skip("no prioritized member to update")
+    device = _replay_boundary_device()
+    generator = torch.Generator().manual_seed(0)
+    members = _mixed_source_members(device, samplers)
+    data = _mixed_source_batch(device, generator, shared)
+    half = _MIXED_BATCH // 2
+    if implementation == "ensemble":
+        rb = ReplayBufferEnsemble(
+            *members,
+            routing_key="route",
+            routing_mode="mask",
+            fractions=[0.5, 0.5],
+            batch_size=_MIXED_BATCH,
+        )
+
+        def write():
+            rb.extend(data)
+
+        def draw():
+            return rb.sample()
+
+        def update(batch):
+            rb.update_tensordict_priority(batch)
+
+    else:
+        demo, online = members
+        prioritized = [
+            isinstance(member.sampler, PrioritizedSampler) for member in members
+        ]
+
+        def write():
+            online_index = online.extend(data)
+            demo_index = demo.extend(data[data["intervention"].squeeze(-1)])
+            return (
+                online.writer.generations_of(online_index),
+                demo.writer.generations_of(demo_index),
+            )
+
+        def draw():
+            parts = []
+            for member_id, member in enumerate(members):
+                batch = member.sample(half)
+                local = batch.get("index")
+                batch = batch.exclude("index")
+                batch.set(
+                    "index",
+                    TensorDict(
+                        {
+                            "buffer_ids": torch.full_like(local, member_id),
+                            "index": local,
+                        },
+                        [half],
+                    ),
+                )
+                batch.set("index_generation", member.writer.generations_of(local))
+                if "priority_weight" not in batch.keys():
+                    batch.set("priority_weight", torch.ones(half, device=device))
+                parts.append(batch)
+            return torch.cat(parts)
+
+        def update(batch):
+            for member_id, member in enumerate(members):
+                if not prioritized[member_id]:
+                    continue
+                part = batch[member_id * half : (member_id + 1) * half]
+                part = part.exclude("index").set("index", part.get(("index", "index")))
+                member.update_tensordict_priority(part)
+
+    for _ in range(20):
+        write()
+    if operation == "extend":
+        benchmark(write)
+    elif operation == "sample":
+        benchmark(draw)
+    else:
+        batch = draw()
+        batch.set("td_error", torch.rand(_MIXED_BATCH, device=device))
+        benchmark(update, batch)
 
 
 def _replay_boundary_device():
@@ -208,6 +371,70 @@ def test_slice_sampler_boundary_query_benchmark(
         end_key=("next", "done"),
     )
     benchmark(sampler._get_stop_and_length, rb.storage)
+
+
+@pytest.mark.parametrize("storage_cls", [LazyTensorStorage, LazyMemmapStorage])
+@pytest.mark.parametrize("pixels", [False, True], ids=["vector", "pixels"])
+def test_her_sample(benchmark, storage_cls, pixels):
+    """Measure HER sampling with and without images unrelated to the goal."""
+    size = 1024
+    rb = HERReplayBuffer(
+        storage=storage_cls(size),
+        batch_size=256,
+        reward_fn=lambda td: -(td["achieved_goal"] - td["desired_goal"]).norm(
+            dim=-1, keepdim=True
+        ),
+    )
+    data = TensorDict(
+        {
+            "achieved_goal": torch.randn(size, 3),
+            "desired_goal": torch.randn(size, 3),
+            ("next", "reward"): torch.zeros(size, 1),
+            ("next", "done"): (torch.arange(size) % 32 == 31).unsqueeze(-1),
+        },
+        [size],
+    )
+    if pixels:
+        data["pixels"] = torch.zeros(size, 3, 128, 128, dtype=torch.uint8)
+    rb.extend(data)
+    rb.sample()  # Build the episode cache outside the timed region.
+    benchmark(rb.sample)
+
+
+@pytest.mark.parametrize("pixels", [False, True], ids=["vector", "pixels"])
+def test_slice_sampler_payload(benchmark, pixels):
+    """Measure full replay sampling including the observation gather."""
+    device = _replay_boundary_device()
+    size = 1024
+    shape, dtype = ((3, 84, 84), torch.uint8) if pixels else ((32,), torch.float32)
+    steps = torch.arange(size, device=device)
+    rb = TensorDictReplayBuffer(
+        storage=LazyTensorStorage(size, device=device),
+        sampler=SliceSampler(slice_len=16, traj_key="trajectory", cache_values=True),
+        batch_size=512,
+        generator=torch.Generator(device=device).manual_seed(0),
+    )
+    rb.extend(
+        TensorDict(
+            {
+                "trajectory": steps // 64,
+                "observation": torch.zeros(size, *shape, dtype=dtype, device=device),
+                ("next", "done"): (steps % 64 == 63).unsqueeze(-1),
+                ("next", "terminated"): (steps % 64 == 63).unsqueeze(-1),
+                "is_init": (steps % 64 == 0).unsqueeze(-1),
+            },
+            [size],
+            device=device,
+        )
+    )
+
+    def sample():
+        rb.sample()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+
+    sample()
+    benchmark(sample)
 
 
 @pytest.mark.parametrize(
@@ -413,6 +640,59 @@ def test_torchrl_buffer_dataset(benchmark):
     assert len(samples) == 256
 
 
+def _resize_frames(data):
+    """Per-frame stand-in for decoders whose cost is serial per sample."""
+    frames = [
+        torch.nn.functional.interpolate(
+            frame[None].float(), size=(128, 128), mode="bilinear", align_corners=False
+        )[0]
+        for frame in data["pixels"]
+    ]
+    return data.set("pixels_resized", torch.stack(frames))
+
+
+@pytest.mark.parametrize("num_workers", [0, 2, 4])
+def test_replay_buffer_dataset_workers(benchmark, num_workers):
+    rb = TensorDictReplayBuffer(storage=LazyMemmapStorage(1024), batch_size=32)
+    rb.extend(
+        TensorDict(
+            {"pixels": torch.randint(0, 256, (1024, 3, 96, 96), dtype=torch.uint8)},
+            batch_size=[1024],
+        )
+    )
+    rb.append_transform(_resize_frames)
+    loader = DataLoader(
+        rb.as_dataset(),
+        batch_size=None,
+        num_workers=num_workers,
+        collate_fn=tensordict_collate,
+        persistent_workers=num_workers > 0,
+    )
+    iterator = iter(loader)
+    benchmark.pedantic(next, args=(iterator,), warmup_rounds=8, rounds=64)
+
+
+@pytest.mark.parametrize("adapter", [True, False], ids=["as_dataset", "storage"])
+def test_storage_dataset_fetch(benchmark, adapter):
+    rb = TensorDictReplayBuffer(storage=LazyMemmapStorage(10_000))
+    rb.extend(
+        TensorDict(
+            {"obs": torch.randn(10_000, 64), "action": torch.randn(10_000, 8)},
+            batch_size=[10_000],
+        )
+    )
+    dataset = rb.storage.as_dataset() if adapter else rb.storage
+    loader = DataLoader(
+        dataset, batch_size=256, shuffle=True, collate_fn=tensordict_collate
+    )
+
+    def epoch_batch():
+        for batch in loader:
+            return batch
+
+    benchmark.pedantic(epoch_batch, warmup_rounds=2, rounds=16)
+
+
 def _skip_or_fail_unavailable(message):
     if os.getenv("TORCHRL_BENCHMARK_DEVICE") in {"CPU", "GPU"}:
         pytest.fail(message)
@@ -568,6 +848,20 @@ def _prioritized_replay_buffer_benchmark_configs():
             TensorDictReplayBuffer,
             LazyTensorStorage,
             functools.partial(SliceSampler, num_slices=8, traj_key="traj"),
+            10_000,
+        ],
+        [
+            TensorDictReplayBuffer,
+            LazyTensorStorage,
+            functools.partial(
+                PrioritizedSliceSampler,
+                max_capacity=10_000,
+                alpha=0.7,
+                beta=0.5,
+                num_slices=8,
+                traj_key="traj",
+                truncated_key=None,
+            ),
             10_000,
         ],
         [_TensorDictPrioritizedReplayBuffer, ListStorage, None, 4000],

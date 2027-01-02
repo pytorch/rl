@@ -15,7 +15,6 @@ import numpy as np
 import torch
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import CudaGraphModule, TensorDictModule, TensorDictModuleBase
-from tensordict.utils import _zip_strict
 from torch import multiprocessing as mp, nn
 from torchrl import logger as torchrl_logger
 from torchrl._utils import (
@@ -210,8 +209,11 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
             If provided, it will be rounded up to the closest multiple of frames_per_batch.
             Defaults to ``None`` (i.e. no random frames).
         reset_at_each_iter (bool, optional): Whether environments should be reset
-            at the beginning of a batch collection.
-            Defaults to ``False``.
+            at the beginning of a batch collection. Each reset starts new
+            trajectories with fresh ``("collector", "traj_ids")``. With
+            ``trajs_per_batch``, episodes interrupted by the reset are
+            discarded, unless ``set_truncated=True`` marks them as truncated,
+            in which case they are yielded. Defaults to ``False``.
         postproc (Callable, optional): A post-processing transform, such as
             a :class:`~torchrl.envs.Transform` or a :class:`~torchrl.data.postprocs.MultiStep`
             instance.
@@ -321,10 +323,10 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
             workers append :class:`~torchrl.envs.transforms.InitTracker` and
             recurrent-state :class:`~torchrl.envs.transforms.TensorDictPrimer`
             transforms to their envs if the env specs don't already provide
-            them. ``False`` disables it; ``None`` (default through v0.14)
-            preserves pre-v0.15 behavior and emits a
+            them. ``False`` disables it; ``None`` (default through v0.15)
+            preserves pre-v0.16 behavior and emits a
             :class:`FutureWarning` when wrapping would have been needed.
-            Default flips to ``True`` in v0.15.
+            Default flips to ``True`` in v0.16.
         weight_updater (WeightUpdaterBase or constructor, optional): An instance of :class:`~torchrl.collectors.WeightUpdaterBase`
             or its subclass, responsible for updating the policy weights on remote inference workers.
             If not provided, a :class:`~torchrl.collectors.MultiProcessedWeightUpdater` will be used by default,
@@ -516,6 +518,7 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
         create_env_fn, total_frames_per_batch = self._setup_workers_and_env_fns(
             create_env_fn, num_workers, frames_per_batch
         )
+        self.requested_frames_per_batch = total_frames_per_batch
 
         # Set up basic configuration
         self.set_truncated = set_truncated
@@ -602,7 +605,6 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
         )
 
         # Set up split trajectories
-        self.requested_frames_per_batch = total_frames_per_batch
         self.reset_when_done = reset_when_done
         self._setup_split_trajs(split_trajs, reset_when_done)
 
@@ -776,8 +778,11 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
         self._fallback_policy = None  # Policy to use for weight extraction fallback
 
         if not any(policy_factory):
-            for policy_device, env_maker, env_maker_kwargs in _zip_strict(
-                self.policy_device, self.create_env_fn, self.create_env_kwargs
+            for policy_device, env_maker, env_maker_kwargs in zip(
+                self.policy_device,
+                self.create_env_fn,
+                self.create_env_kwargs,
+                strict=True,
             ):
                 policy_new_device, get_weights_fn = self._get_policy_and_device(
                     policy=policy,
@@ -1066,6 +1071,13 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
         self.cat_results = cat_results
 
     def _check_replay_buffer_init(self):
+        """Initialise an empty replay-buffer storage before the workers write to it.
+
+        The storage is laid out from a fake batch of the same shape as the
+        batches the workers write, ``(*env_batch_size, time)`` with ``time``
+        the number of steps each worker collects per env, so that a storage
+        with fewer dimensions than that batch stores rows of the right length.
+        """
         if self.replay_buffer is None:
             return
 
@@ -1149,8 +1161,13 @@ class MultiCollector(BaseCollector, metaclass=_MultiCollectorMeta):
                 fake_td["collector", "traj_ids"] = torch.zeros(
                     fake_td.shape, dtype=torch.long
                 )
+                time_steps = -(
+                    -self.frames_per_batch_worker(worker_idx=0)
+                    // max(fake_td.numel(), 1)
+                )
+                fake_td = fake_td.unsqueeze(-1).expand(*fake_td.shape, time_steps)
                 # Use extend to avoid time-related transforms to fail
-                self.replay_buffer.extend(fake_td.unsqueeze(-1))
+                self.replay_buffer.extend(fake_td)
             self.replay_buffer.empty()
 
     def _should_init_replay_buffer_from_worker(self, storage):
@@ -2154,6 +2171,9 @@ also that the state dict is synchronised across processes if needed."""
             seed = new_seed
         self.reset()
         return seed
+
+    def _discards_in_flight_trajectories(self) -> bool:
+        return self.reset_at_each_iter
 
     def reset(self, reset_idx: Sequence[bool] | None = None) -> None:
         """Resets the environments to a new initial state.

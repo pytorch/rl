@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import importlib.util
 import json
 import os
 import random
-import re
 import time
 from functools import partial
 
@@ -551,6 +551,14 @@ By embracing such metaphors, we're encouraged to look beyond the obvious and app
 class TestMATHRewardParser:
     """Unit tests for the MATH reward parser (no model/dataset required)."""
 
+    @pytest.mark.parametrize(
+        "reference, predicted", [("$2<x<5$", "$(2,5)$"), ("$(2,5)$", "$2<x<5$")]
+    )
+    def test_math_verify_uses_reference_as_gold(self, reference, predicted):
+        verifier = pytest.importorskip("math_verify")
+        expected = verifier.verify(verifier.parse(reference), verifier.parse(predicted))
+        assert MATHRewardParser.answers_match(predicted, reference) == expected
+
     def test_extract_boxed_simple(self):
         assert MATHRewardParser.extract_boxed(r"The answer is $\boxed{42}$.") == "42"
 
@@ -730,7 +738,7 @@ class TestTools:
             "```python\n"
             "print(1 + 1)\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "2\n"
@@ -759,7 +767,7 @@ class TestTools:
         ).all()
         # Check what happens if there is no tool response
         r = rc.clone()
-        r["history"].full = h.extend(
+        r["history"].full = r["history"].prompt.extend(
             History(
                 role="assistant",
                 content="Here is a response without a python code to execute.",
@@ -776,18 +784,11 @@ class TestTools:
             "<|im_start|>user\n"
             "This is the user prompt<|im_end|>\n"
             "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "print(1 + 1)\n"
-            "```<|im_end|>\n"
-            "    <|im_start|>assistant\n"
             "Here is a response without a python code to execute.<|im_end|>\n"
-            "    <|im_start|>assistant\n"
+            "<|im_start|>assistant\n"
         ]
 
     def test_python_interpreter_persistent(self):
-        pass
-
         from transformers import AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-3B")
@@ -832,7 +833,7 @@ class TestTools:
             "```python\n"
             "a=1\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "\n"
@@ -843,7 +844,7 @@ class TestTools:
             "a+=1\n"
             "assert a == 2\n"
             "```<|im_end|>\n"
-            "    <|im_start|>tool\n"
+            "<|im_start|>tool\n"
             "<tool_response>\n"
             "Code block 1 executed successfully:\n"
             "\n"
@@ -881,45 +882,12 @@ class TestTools:
             dim=-1,
         )
         s, s_ = env.step_and_maybe_reset(s_)
-        assert re.match(
-            s_["history"].prompt.apply_chat_template(
-                tokenizer=tokenizer, add_generation_prompt=True
-            )[0],
-            r"<|im_start|>system\n"
-            "I'm the system, do as I say<|im_end|>\n"
-            "<|im_start|>user\n"
-            "This is the user prompt<|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            'raise ValueError("This is an error")\n'
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 failed:\n"
-            "Error: This is an error\n"
-            "Traceback:\n"
-            "Traceback (most recent call last):\n"
-            '  File "*.py", '
-            "line 12, in run_code\n"
-            "    exec(compiled, globals(), locals_dict)\n"
-            '  File "<string>", line 1, in <module>\n'
-            "ValueError: This is an error\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "a=1\n"
-            "assert a == 1\n"
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 executed successfully:\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n",
-        )
+        history = s_["history"].prompt[0]
+        assert history[-3].role == "tool"
+        assert history[-3].content.startswith("Code block 1 failed:\n")
+        assert "ValueError: This is an error" in history[-3].content
+        assert history[-1].role == "tool"
+        assert history[-1].content == "Code block 1 executed successfully:\n"
 
     def test_python_interpreter_persistent_reset(self):
         from transformers import AutoTokenizer
@@ -953,30 +921,12 @@ class TestTools:
             dim=-1,
         )
         s, s_ = env.step_and_maybe_reset(r)
-        assert re.match(
-            s_["history"].prompt.apply_chat_template(
-                tokenizer=tokenizer, add_generation_prompt=True
-            )[0],
-            "<|im_start|>system\n"
-            "I'm the system, do as I say<|im_end|>\n"
-            "<|im_start|>user\n"
-            "This is the user prompt<|im_end|>\n"
-            "<|im_start|>assistant\n"
-            "Here is a python code to execute:\n"
-            "```python\n"
-            "# check if a is still defined\n"
-            'if "a" in globals():\n'
-            '    raise RuntimeError("a is still defined")\n'
-            "else:\n"
-            '    print("a is not defined")\n'
-            "```<|im_end|>\n"
-            "    <|im_start|>user\n"
-            "<tool_response>\n"
-            "Code block 1 executed successfully:\n"
-            "a is not defined\n"
-            "\n"
-            "</tool_response><|im_end|>\n"
-            "<|im_start|>assistant\n",
+        history = s_["history"].prompt[0]
+        assert len(history) == 4
+        assert history[-1].role == "tool"
+        assert (
+            history[-1].content
+            == "Code block 1 executed successfully:\na is not defined\n"
         )
 
     @pytest.mark.skipif(not _has_transformers, reason="requires transformers")
@@ -1310,7 +1260,7 @@ class TestThinkingPrompt:
         env = base_env.reset_dataloader()
         env = base_env.append_transform(
             AddThinkingPrompt(
-                cond=lambda td: td["reward"] < 50,
+                cond=lambda td: ~td["success"],
                 role=role,
                 edit_last_turn=edit_last_turn,
                 zero_reward=zero_reward,
@@ -1332,6 +1282,7 @@ class TestThinkingPrompt:
             History(role="assistant", content=policy_answer).view(1, 1), dim=-1
         )
         s = env.step(reset)
+        assert not s["next", "success"].any()
         if zero_reward:
             assert (s["next", "reward"] == 0).all()
         else:
@@ -1375,7 +1326,7 @@ class TestThinkingPrompt:
         env = env.reset_dataloader()
         env = env.append_transform(
             AddThinkingPrompt(
-                cond=lambda td: td["reward"] < 50,
+                cond=lambda td: ~td["success"],
                 role=role,
                 edit_last_turn=edit_last_turn,
                 zero_reward=zero_reward,
@@ -1397,6 +1348,8 @@ class TestThinkingPrompt:
             History(role="assistant", content=policy_answer).view(1, 1), dim=-1
         )
         s = env.step(reset)
+        assert s["next", "success"].all()
+        assert s[0]["next", "history"].prompt[-1].content == policy_answer
         assert (s["next", "reward"] != 0).all(), s["next", "reward"]
         assert s[0]["next", "history"].prompt[-1].role == "assistant"
         assert s["next", "done"].all()
@@ -1430,12 +1383,16 @@ class TestChatEnvIntegration:
         envs.VLLM_HOST_IP = "0.0.0.0" or "127.0.0.1"
 
         try:
-            model = LLM("Qwen/Qwen2.5-0.5B")
+            model = LLM("Qwen/Qwen2.5-0.5B", gpu_memory_utilization=0.3)
             tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
             tokenizer.pad_token = tokenizer.eos_token
-            return model, tokenizer
         except Exception as e:
             pytest.skip(f"Failed to load vLLM model: {e}")
+
+        yield model, tokenizer
+        del model
+        gc.collect()
+        torch.cuda.empty_cache()
 
     @pytest.mark.skipif(not _has_vllm, reason="vllm not available")
     @pytest.mark.skipif(not _has_datasets, reason="datasets not available")

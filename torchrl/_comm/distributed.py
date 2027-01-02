@@ -32,7 +32,7 @@ from typing import Literal
 
 import torch
 import torch.distributed as dist
-from tensordict.base import _is_leaf_nontensor, TensorDictBase
+from tensordict import is_leaf_nontensor, TensorDictBase
 from tensordict.utils import NestedKey
 
 from torchrl import implement_for
@@ -138,11 +138,11 @@ def _store_flag_is_set(store: dist.Store, key: str) -> bool:
 
 
 def _sorted_leaf_keys(spec: TensorDictBase) -> list[NestedKey]:
-    # _is_leaf_nontensor surfaces NonTensorData leaves (excluded by the
+    # is_leaf_nontensor surfaces NonTensorData leaves (excluded by the
     # default leaf iterator) so validation rejects them instead of ignoring
     # them; the keys are sorted so both peers derive the same wire order.
     keys = list(
-        spec.keys(include_nested=True, leaves_only=True, is_leaf=_is_leaf_nontensor)
+        spec.keys(include_nested=True, leaves_only=True, is_leaf=is_leaf_nontensor)
     )
     return sorted(keys, key=lambda k: (k,) if isinstance(k, str) else tuple(k))
 
@@ -569,7 +569,8 @@ class TorchDistributedTransport(RequestReplyTransport):
         timeout (float, optional): rendezvous and store timeout in seconds.
             Defaults to ``300.0``.
         host (str, optional): interface for the rendezvous store. Defaults
-            to the local hostname address.
+            to the address the local hostname resolves to, or ``127.0.0.1``
+            when the hostname does not resolve (common in containers).
         port (int, optional): port for the rendezvous store. Defaults to an
             OS-assigned free port.
         metadata_spec (MetadataSpec, optional): flat scalar control metadata
@@ -650,7 +651,16 @@ class TorchDistributedTransport(RequestReplyTransport):
         if _store_info is not None:
             host, port = _store_info
         elif host is None:
-            host = socket.gethostbyname(socket.gethostname())
+            try:
+                host = socket.gethostbyname(socket.gethostname())
+            except socket.gaierror:
+                host = "127.0.0.1"
+                torchrl_logger.warning(
+                    f"Hostname {socket.gethostname()!r} does not resolve; the "
+                    "TorchDistributedTransport store listens on 127.0.0.1, so "
+                    "only clients on this machine can connect. Pass host= to "
+                    "reach clients on other machines."
+                )
         # Let TCPStore bind the ephemeral port itself. Probing with a temporary
         # socket and closing it before constructing the store leaves a race in
         # which another process can claim the advertised port.

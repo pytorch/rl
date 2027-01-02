@@ -6,23 +6,42 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import doctest
 import functools
 import json
+import math
 import pickle
+import sys
 import threading
+import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
+from unittest.mock import Mock
 
 import pytest
 import torch
 import torchrl
-from _rb_common import OLD_TORCH, ReplayBufferRNG, TensorDictReplayBufferRNG
+from _rb_common import (
+    _episode_data,
+    _ReplayRowsExporter,
+    OLD_TORCH,
+    ReplayBufferRNG,
+    TensorDictReplayBufferRNG,
+)
 from tensordict import assert_allclose_td, TensorDict, TensorDictBase
+from torch import multiprocessing as mp
+from torch.utils.data import ConcatDataset, DataLoader
 from torchrl._utils import rl_warnings
 from torchrl.data import (
     PrioritizedReplayBuffer,
     RateLimitedReplayBuffer,
     ReplayBuffer,
+    ReplayBufferEnsemble,
     Sequence,
+    StorageDataset,
+    SubgoalTriplet,
+    tensordict_collate,
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
 )
@@ -31,6 +50,7 @@ from torchrl.data.replay_buffers.samplers import (
     ConsumingSampler,
     PrioritizedSampler,
     RandomSampler,
+    SamplerEnsemble,
     SamplerWithoutReplacement,
     SliceSampler,
 )
@@ -45,7 +65,7 @@ from torchrl.data.replay_buffers.writers import (
     RoundRobinWriter,
     TensorDictRoundRobinWriter,
 )
-from torchrl.envs.transforms.transforms import Transform
+from torchrl.envs.transforms.transforms import RenameTransform, Transform
 from torchrl.objectives.llm import MCAdvantage
 
 
@@ -205,7 +225,58 @@ def test_replay_buffer_insert_transform_rejects_unshareable_when_shared():
         rb.insert_transform(0, transform)
 
 
+def _sample_in_child(rb, queue):
+    queue.put(rb.sample().tolist())
+
+
+def _sample_batches_in_child(rb, queue):
+    queue.put([rb.sample().tolist() for _ in range(3)])
+
+
+class _SlowGetStorage(LazyTensorStorage):
+    def get(self, index):
+        time.sleep(1.0)
+        return super().get(index)
+
+
 class TestRNG:
+    def test_generator_state_survives_spawn(self):
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(100),
+            batch_size=8,
+            generator=torch.Generator().manual_seed(0),
+        )
+        rb.extend(torch.arange(100))
+        ctx = mp.get_context("spawn")
+        queue = ctx.Queue()
+        process = ctx.Process(target=_sample_in_child, args=(rb, queue))
+        process.start()
+        try:
+            assert queue.get(timeout=120) == rb.sample().tolist()
+        finally:
+            process.join()
+
+    def test_prefetch_queue_is_not_copied_to_spawned_process(self):
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(1000),
+            batch_size=8,
+            prefetch=3,
+            generator=torch.Generator().manual_seed(0),
+        )
+        rb.extend(torch.arange(1000))
+        rb.sample()
+        ctx = mp.get_context("spawn")
+        queue = ctx.Queue()
+        process = ctx.Process(target=_sample_batches_in_child, args=(rb, queue))
+        process.start()
+        try:
+            child = queue.get(timeout=120)
+        finally:
+            process.join()
+        queued = [rb.sample().tolist() for _ in range(3)]
+        assert len(child) == 3
+        assert child != queued
+
     def test_rb_rng(self):
         state = torch.random.get_rng_state()
         rb = ReplayBufferRNG(
@@ -2015,6 +2086,9 @@ class TestRateLimitedReplayBuffer:
         thread = threading.Thread(target=sample)
         thread.start()
         assert started.wait(timeout=1)
+        deadline = time.monotonic() + 5
+        while rb.stats()["sample_wait_count"] < 2 and time.monotonic() < deadline:
+            time.sleep(0.001)
         rb.shutdown()
         assert completed.wait(timeout=1)
         thread.join(timeout=1)
@@ -3298,7 +3372,9 @@ class TestUpdateIfPresent:
         assert not result.updated.item()
         assert result.stale_count == 1
         assert len(rb) == 5
-        torch.testing.assert_close(rb._storage._storage["obs"][index], before)
+        torch.testing.assert_close(
+            rb._storage._storage["obs"][index], before, equal_nan=True
+        )
 
     def test_sampled_handles_roundtrip(self):
         rb, _, _, _ = self._make_rb()
@@ -3824,6 +3900,903 @@ class TestUpdateIfPresentVersioned:
         assert result.version_rejected_count == 0
         assert result.stale_count == 10
         assert (rb[:]["obs"] == 0).all()
+
+
+def _skip_fork_on_windows(context):
+    if context == "fork" and sys.platform == "win32":
+        pytest.skip("fork is not available on Windows")
+
+
+class _BlockingReplayRowsExporter(_ReplayRowsExporter):
+    def __init__(self, entered, release):
+        self.entered, self.release = entered, release
+
+    def to_external(self, dataset):
+        first = dataset[0].clone()
+        self.entered.set()
+        if not self.release.wait(timeout=5):
+            raise RuntimeError("Timed out waiting to finish export.")
+        return [first, *[dataset[index].clone() for index in range(1, len(dataset))]]
+
+
+class _ExportBoundaryWriter(RoundRobinWriter):
+    def __init__(self, entered):
+        super().__init__()
+        self.entered = entered
+
+    def extend(self, data):
+        self.entered.set()
+        return super().extend(data)
+
+
+class _ExportBoundarySampler(RandomSampler):
+    def __init__(self, entered):
+        super().__init__()
+        self.entered = entered
+
+    def sample(self, storage, batch_size):
+        self.entered.set()
+        return super().sample(storage, batch_size)
+
+
+def _write_during_replay_export(rb, ready, start, attempting, finished):
+    ready.set()
+    if not start.wait(timeout=15):
+        raise RuntimeError("Timed out waiting to write replay data.")
+    attempting.set()
+    rb.extend(TensorDict({"obs": torch.tensor([9, 9])}, [2]))
+    finished.set()
+
+
+class TestReplayBufferExport:
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_cuda_streams_finish_before_export_returns(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(1, device="cuda"))
+        rb.extend(TensorDict({"obs": torch.zeros(1, device="cuda")}, [1]))
+        torch.cuda.synchronize()
+        writer_stream, reader_stream = torch.cuda.Stream(), torch.cuda.Stream()
+        completed = torch.cuda.Event()
+        with torch.cuda.stream(writer_stream):
+            torch.cuda._sleep(20_000_000)
+            rb.extend(TensorDict({"obs": torch.full((1,), 9.0, device="cuda")}, [1]))
+
+        class Exporter(_ReplayRowsExporter):
+            def to_external(self, dataset):
+                with torch.cuda.stream(reader_stream):
+                    torch.cuda._sleep(20_000_000)
+                    rows = super().to_external(dataset)
+                    completed.record()
+                return rows
+
+        rows = rb.export(Exporter())
+        assert completed.query()
+        assert rows[0]["obs"].item() == 9
+
+    @pytest.mark.parametrize("device_type, synced", [("tpu", True), ("cpu", False)])
+    def test_tpu_syncs_around_export(self, monkeypatch, device_type, synced):
+        """Export waits for TPU devices before and after reading."""
+        events = []
+        monkeypatch.setattr(torch.accelerator, "synchronize", events.append)
+        monkeypatch.setattr(
+            torch,
+            "tpu",
+            Mock(
+                synchronize=Mock(
+                    side_effect=AssertionError("use torch.accelerator.synchronize")
+                )
+            ),
+            raising=False,
+        )
+
+        class Exporter(_ReplayRowsExporter):
+            def to_external(self, dataset):
+                events.append("export")
+                return super().to_external(dataset)
+
+        rb = ReplayBuffer(storage=LazyTensorStorage(1))
+        rb.extend(TensorDict({"obs": torch.ones(1)}, [1]))
+        device = None
+        if device_type == "tpu":
+            # torch.device("tpu") requires torch_tpu to rename PrivateUse1.
+            device = Mock(type="tpu", index=0)
+            monkeypatch.setattr(rb.storage, "_content_devices", lambda: {device})
+
+        rows = rb.export(Exporter())
+
+        assert [row["obs"].item() for row in rows] == [1]
+        assert events == ([device, "export", device] if synced else ["export"])
+
+    @pytest.mark.parametrize(
+        "storage_type", [ListStorage, LazyTensorStorage, LazyMemmapStorage]
+    )
+    def test_physical_data_and_transform(self, storage_type):
+        generator = torch.Generator().manual_seed(0)
+        rb = ReplayBuffer(storage=storage_type(3), generator=generator)
+        rb.extend(TensorDict({"stored": torch.arange(5)}, [5]))
+        rb.append_transform(RenameTransform(in_keys=["stored"], out_keys=["sampled"]))
+        rng_state = generator.get_state().clone()
+        shared_before = rb.storage[0]["stored"].is_shared()
+
+        rows = rb.export(_ReplayRowsExporter())
+
+        assert [row["stored"].item() for row in rows] == [3, 4, 2]
+        assert all("sampled" not in row for row in rows)
+        assert torch.equal(generator.get_state(), rng_state)
+        assert rb.write_count == 5
+        assert rb.storage[0]["stored"].is_shared() == shared_before
+        assert "sampled" in rb.sample(1)
+
+    @pytest.mark.parametrize("episodic", [False, True])
+    def test_multidimensional_storage(self, episodic):
+        rb = ReplayBuffer(storage=LazyTensorStorage(6, ndim=2), dim_extend=0)
+        data = TensorDict(
+            {
+                "obs": torch.tensor([[11, 1], [10, 0]]),
+                "episode": torch.tensor([[1, 0], [1, 0]]),
+                "step": torch.tensor([[1, 1], [0, 0]]),
+            },
+            [2, 2],
+        )
+        rb.extend(data)
+
+        kwargs = {"trajectory_key": "episode", "step_key": "step"} if episodic else {}
+        rows = rb.export(_ReplayRowsExporter(), **kwargs)
+
+        assert [row["obs"].item() for row in rows] == (
+            [0, 1, 10, 11] if episodic else [11, 1, 10, 0]
+        )
+        assert all(row.batch_size == torch.Size([]) for row in rows)
+        assert_allclose_td(rb.storage[:], data)
+
+    def test_ensemble_exports_members_separately(self):
+        rb = ReplayBufferEnsemble(ReplayBuffer(), ReplayBuffer())
+        with pytest.raises(NotImplementedError, match="member"):
+            rb.export(_ReplayRowsExporter())
+
+    def test_consumed_entries_are_exported(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(2), consume_after_n_samples=1)
+        rb.extend(TensorDict({"obs": torch.arange(2)}, [2]))
+        rb.sample(2)
+        assert len(rb) == 0
+        rows = rb.export(_ReplayRowsExporter())
+        assert [row["obs"].item() for row in rows] == [0, 1]
+
+    @pytest.mark.parametrize("ndim", [1, 2])
+    def test_empty(self, ndim):
+        rb = ReplayBuffer(storage=LazyTensorStorage(4, ndim=ndim))
+        assert rb.export(_ReplayRowsExporter()) == []
+        assert (
+            rb.export(_ReplayRowsExporter(), trajectory_key="episode", step_key="step")
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        "storage_type", [ListStorage, LazyTensorStorage, LazyMemmapStorage]
+    )
+    def test_interleaved_episodes(self, storage_type):
+        rb = ReplayBuffer(storage=storage_type(4))
+        rb.extend(
+            TensorDict(
+                {
+                    "obs": torch.tensor([11, 1, 10, 0]),
+                    ("collector", "traj_ids"): torch.tensor([1, 0, 1, 0]),
+                    ("metadata", "step"): torch.tensor([[1], [1], [0], [0]]),
+                },
+                [4],
+            )
+        )
+        rows = rb.export(
+            _ReplayRowsExporter(),
+            trajectory_key=("collector", "traj_ids"),
+            step_key=("metadata", "step"),
+        )
+        assert [row["obs"].item() for row in rows] == [0, 1, 10, 11]
+        assert [row["collector", "traj_ids"].item() for row in rows] == [0, 0, 1, 1]
+        assert [row["metadata", "step"].item() for row in rows] == [0, 1, 0, 1]
+        assert [row["obs"].item() for row in rb.export(_ReplayRowsExporter())] == [
+            11,
+            1,
+            10,
+            0,
+        ]
+
+    def test_overwritten_and_partial_episodes(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(5))
+        rb.extend(_episode_data(range(6), [0, 1, 0, 1, 0, 1], [0, 0, 2, 1, 4, 3]))
+        rows = rb.export(
+            _ReplayRowsExporter(), trajectory_key="episode", step_key="step"
+        )
+        assert [row["obs"].item() for row in rows] == [2, 4, 1, 3, 5]
+        assert [row["step"].item() for row in rows] == [2, 4, 0, 1, 3]
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"trajectory_key": "episode"}, {"step_key": "step"}]
+    )
+    def test_requires_both_keys(self, kwargs):
+        rb = ReplayBuffer()
+        with pytest.raises(ValueError, match="together"):
+            rb.export(_ReplayRowsExporter(), **kwargs)
+
+    @pytest.mark.parametrize("storage_type", [ListStorage, LazyTensorStorage])
+    @pytest.mark.parametrize(
+        ("step", "error", "message"),
+        [
+            (torch.tensor([0, 0]), RuntimeError, "duplicate"),
+            (torch.tensor([0, -1]), ValueError, "non-negative"),
+            (torch.tensor([0.0, 1.0]), TypeError, "integer"),
+            (torch.tensor([[0, 1], [2, 3]]), RuntimeError, "scalar"),
+        ],
+    )
+    def test_invalid_episode_metadata(self, storage_type, step, error, message):
+        rb = ReplayBuffer(storage=storage_type(2))
+        rb.extend(
+            TensorDict({"episode": torch.zeros(2, dtype=torch.long), "step": step}, [2])
+        )
+        with pytest.raises(error, match=message):
+            rb.export(_ReplayRowsExporter(), trajectory_key="episode", step_key="step")
+
+    @pytest.mark.parametrize("storage_type", [ListStorage, LazyTensorStorage])
+    def test_missing_episode_metadata(self, storage_type):
+        rb = ReplayBuffer(storage=storage_type(2))
+        rb.extend(TensorDict({"episode": torch.zeros(2, dtype=torch.long)}, [2]))
+        with pytest.raises(KeyError, match="step"):
+            rb.export(_ReplayRowsExporter(), trajectory_key="episode", step_key="step")
+
+    def test_episode_metadata_requires_tensordict(self):
+        rb = ReplayBuffer(storage=ListStorage(2))
+        rb.extend(torch.arange(2))
+        with pytest.raises(TypeError, match="TensorDict"):
+            rb.export(_ReplayRowsExporter(), trajectory_key="episode", step_key="step")
+
+    @pytest.mark.parametrize("shared", [False, True])
+    @pytest.mark.parametrize("operation", ["extend", "sample"])
+    def test_blocks_concurrent_operations(self, shared, operation):
+        entered = threading.Event()
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(2),
+            shared=shared,
+            writer=_ExportBoundaryWriter(entered),
+            sampler=_ExportBoundarySampler(entered),
+        )
+        rb.extend(TensorDict({"obs": torch.arange(2)}, [2]))
+        entered.clear()
+        exporting = threading.Event()
+        release = threading.Event()
+        attempting = threading.Event()
+        finished = threading.Event()
+
+        def operate():
+            attempting.set()
+            result = (
+                rb.extend(TensorDict({"obs": torch.tensor([9, 9])}, [2]))
+                if operation == "extend"
+                else rb.sample(1)
+            )
+            finished.set()
+            return result
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            export = executor.submit(
+                rb.export, _BlockingReplayRowsExporter(exporting, release)
+            )
+            try:
+                assert exporting.wait(timeout=5)
+                future = executor.submit(operate)
+                assert attempting.wait(timeout=5)
+                assert not entered.wait(timeout=0.05)
+                assert not finished.is_set()
+            finally:
+                release.set()
+            rows = export.result(timeout=5)
+            future.result(timeout=5)
+            assert entered.is_set()
+        assert [row["obs"].item() for row in rows] == [0, 1]
+        if operation == "extend":
+            assert rb.storage[0]["obs"].item() == 9
+
+    def test_waits_for_prefetch_and_submitted_update(self):
+        rb = _OrderedUpdateReplayBuffer(
+            storage=LazyTensorStorage(2),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+            batch_size=2,
+            prefetch=2,
+        )
+        index = rb.extend(TensorDict({"obs": torch.zeros(2, dtype=torch.long)}, [2]))
+        generation = rb.writer.generations_of(index)
+        rb.sample()
+        assert rb.prefetch_started.wait(timeout=5)
+        rb.submit_update_if_present(
+            index=index, generation=generation, patch={"obs": torch.full((2,), 9)}
+        )
+        entered = threading.Event()
+
+        class Exporter(_ReplayRowsExporter):
+            def to_external(self, dataset):
+                entered.set()
+                return super().to_external(dataset)
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                export = executor.submit(rb.export, Exporter())
+                try:
+                    assert not entered.wait(timeout=0.05)
+                    rb.release_prefetch.set()
+                    assert rb.update_started.wait(timeout=5)
+                    assert not entered.wait(timeout=0.05)
+                finally:
+                    rb.release_prefetch.set()
+                    rb.release_update.set()
+                rows = export.result(timeout=5)
+            assert [row["obs"].item() for row in rows] == [9, 9]
+            assert rb.sample()["obs"].tolist() == [0, 0]
+        finally:
+            rb.release_prefetch.set()
+            rb.release_update.set()
+            rb.shutdown()
+
+    def test_shared_buffer_blocks_producer_process(self):
+        boundary = mp.Event()
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(2),
+            shared=True,
+            writer=_ExportBoundaryWriter(boundary),
+        )
+        rb.extend(TensorDict({"obs": torch.arange(2)}, [2]))
+        boundary.clear()
+        rb.storage.as_dataset()
+        ready, start, attempting, finished = (mp.Event() for _ in range(4))
+        producer = mp.Process(
+            target=_write_during_replay_export,
+            args=(rb, ready, start, attempting, finished),
+        )
+        exporting, release = threading.Event(), threading.Event()
+
+        producer.start()
+        try:
+            assert ready.wait(timeout=15)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    rb.export, _BlockingReplayRowsExporter(exporting, release)
+                )
+                try:
+                    assert exporting.wait(timeout=5)
+                    start.set()
+                    assert attempting.wait(timeout=5)
+                    assert not boundary.wait(timeout=0.05)
+                    assert not finished.is_set()
+                finally:
+                    release.set()
+                rows = future.result(timeout=5)
+            producer.join(timeout=10)
+            assert producer.exitcode == 0
+            assert boundary.is_set()
+            assert finished.is_set()
+            assert [row["obs"].item() for row in rows] == [0, 1]
+            assert rb.storage[0]["obs"].item() == 9
+        finally:
+            start.set()
+            release.set()
+            producer.join(timeout=5)
+            if producer.is_alive():
+                producer.terminate()
+                producer.join(timeout=5)
+
+    @pytest.mark.parametrize("failure", ["exporter", "pending_update"])
+    def test_error_releases_buffer(self, failure):
+        class FailingExporter:
+            def to_external(self, dataset):
+                raise RuntimeError("conversion failed")
+
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(2),
+            writer=RoundRobinWriter(track_generations=True),
+            shared=True,
+        )
+        index = rb.extend(TensorDict({"obs": torch.arange(2)}, [2]))
+        error, message = RuntimeError, "conversion failed"
+        if failure == "pending_update":
+            rb.submit_update_if_present(
+                index=index,
+                generation=rb.writer.generations_of(index),
+                patch={"missing": torch.ones(2)},
+            )
+            error, message = KeyError, "missing"
+        with pytest.raises(error, match=message):
+            rb.export(FailingExporter())
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(
+                rb.extend, TensorDict({"obs": torch.tensor([9])}, [1])
+            ).result(timeout=5)
+        assert rb.storage[0]["obs"].item() == 9
+        rb.shutdown()
+
+    def test_docstring_examples(self):
+        runner = doctest.DocTestRunner()
+        test = doctest.DocTestParser().get_doctest(
+            ReplayBuffer.export.__doc__, {}, "ReplayBuffer.export", None, 0
+        )
+        assert runner.run(test).failed == 0
+
+
+class TestTorchDataInterop:
+    def test_storage_dataset_sharing_option(self):
+        storage = LazyTensorStorage(2)
+        storage.set(range(2), TensorDict({"obs": torch.arange(2)}, [2]))
+        dataset = StorageDataset(storage, share_memory=False)
+        assert not dataset[0]["obs"].is_shared()
+        assert [dataset[i]["obs"].item() for i in range(len(dataset))] == [0, 1]
+        assert storage.as_dataset()[0]["obs"].is_shared()
+        assert dataset[0]["obs"].is_shared()
+
+    def test_storage_dataloader(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(20))
+        rb.extend(TensorDict({"obs": torch.arange(20)}, [20]))
+        loader = DataLoader(
+            rb.storage.as_dataset(), batch_size=8, collate_fn=tensordict_collate
+        )
+        batches = list(loader)
+        assert [batch.shape for batch in batches] == [(8,), (8,), (4,)]
+        assert (
+            torch.cat([batch["obs"] for batch in batches]) == torch.arange(20)
+        ).all()
+
+    def test_storage_dataloader_without_adapter_reads_items(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(20))
+        rb.extend(TensorDict({"obs": torch.arange(20)}, [20]))
+        lengths = []
+
+        def collate(items):
+            lengths.append(len(items))
+            return torch.stack([item["obs"] for item in items])
+
+        loader = DataLoader(rb.storage, batch_size=8, collate_fn=collate)
+        assert (torch.cat(list(loader)) == torch.arange(20)).all()
+        assert lengths == [8, 8, 4]
+
+    @pytest.mark.parametrize("context", ["fork", "spawn"])
+    def test_storage_dataloader_workers(self, context):
+        _skip_fork_on_windows(context)
+        rb = ReplayBuffer(storage=LazyTensorStorage(100))
+        rb.extend(
+            TensorDict(
+                {"obs": torch.arange(100), ("nested", "obs"): torch.arange(100)},
+                [100],
+            )
+        )
+        rb.append_transform(lambda data: data)
+        loader = DataLoader(
+            rb.storage.as_dataset(),
+            batch_size=7,
+            shuffle=True,
+            num_workers=2,
+            collate_fn=tensordict_collate,
+            multiprocessing_context=context,
+            timeout=120,
+        )
+        batches = list(loader)
+        obs = torch.cat([batch["obs"] for batch in batches])
+        nested = torch.cat([batch["nested", "obs"] for batch in batches])
+        assert (obs.sort().values == torch.arange(100)).all()
+        assert (nested == obs).all()
+
+    def test_storage_dataloader_ragged_list_storage(self):
+        rb = ReplayBuffer(storage=ListStorage(10))
+        rb.extend(
+            [
+                TensorDict({"x": torch.zeros(2)}, [2]),
+                TensorDict({"x": torch.ones(3)}, [3]),
+            ]
+        )
+        loader = DataLoader(
+            rb.storage.as_dataset(), batch_size=2, collate_fn=tensordict_collate
+        )
+        batch = next(iter(loader))
+        assert batch.shape[0] == 2
+        assert batch[0]["x"].shape == (2,)
+        assert batch[1]["x"].shape == (3,)
+
+    def test_storage_dataloader_tuple_batches(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(10))
+        rb.extend((torch.arange(10), torch.arange(10, 20)))
+        loader = DataLoader(
+            rb.storage.as_dataset(), batch_size=3, collate_fn=tensordict_collate
+        )
+        first, second = next(iter(loader))
+        assert (first == torch.arange(3)).all()
+        assert (second == torch.arange(10, 13)).all()
+
+    def test_storage_dataloader_rejects_ensemble(self):
+        buffers = [ReplayBuffer(storage=LazyTensorStorage(10)) for _ in range(2)]
+        for rb in buffers:
+            rb.extend(TensorDict({"obs": torch.arange(10)}, [10]))
+        storage = ReplayBufferEnsemble(*buffers).storage
+        with pytest.raises(NotImplementedError, match="flat"):
+            storage.as_dataset()
+
+    def test_storage_dataloader_flattens_ndim(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(20, ndim=2))
+        rb.extend(TensorDict({"obs": torch.arange(20).view(4, 5)}, [4, 5]))
+        with pytest.raises(RuntimeError, match="flatten"):
+            rb.storage.as_dataset()
+        loader = DataLoader(
+            rb.storage.flatten().as_dataset(),
+            batch_size=8,
+            collate_fn=tensordict_collate,
+        )
+        batches = list(loader)
+        assert [batch.shape for batch in batches] == [(8,), (8,), (4,)]
+        values = torch.cat([batch["obs"] for batch in batches])
+        assert (values.sort().values == torch.arange(20)).all()
+
+    def test_storage_dataloader_concat(self):
+        buffers = [ReplayBuffer(storage=LazyTensorStorage(10)) for _ in range(2)]
+        for offset, rb in enumerate(buffers):
+            rb.extend(TensorDict({"obs": torch.arange(10) + 10 * offset}, [10]))
+        dataset = ConcatDataset([rb.storage.as_dataset() for rb in buffers])
+        loader = DataLoader(dataset, batch_size=8, collate_fn=tensordict_collate)
+        batches = list(loader)
+        assert [batch.shape for batch in batches] == [(8,), (8,), (4,)]
+        assert (
+            torch.cat([batch["obs"] for batch in batches]) == torch.arange(20)
+        ).all()
+
+    def test_as_dataset_matches_iteration(self):
+        def make_rb():
+            rb = ReplayBuffer(
+                storage=LazyTensorStorage(50),
+                batch_size=5,
+                generator=torch.Generator().manual_seed(0),
+            )
+            rb.extend(torch.arange(50))
+            return rb
+
+        expected = list(islice(make_rb(), 3))
+        loader = DataLoader(
+            make_rb().as_dataset(num_batches=3),
+            batch_size=None,
+            collate_fn=tensordict_collate,
+        )
+        batches = list(loader)
+        assert len(batches) == 3
+        for batch, reference in zip(batches, expected):
+            assert (batch == reference).all()
+        with pytest.raises(RuntimeError, match="batch_size"):
+            ReplayBuffer(storage=LazyTensorStorage(20)).as_dataset()
+
+    @pytest.mark.parametrize("context", ["fork", "spawn"])
+    @pytest.mark.parametrize("num_batches", [1, 5])
+    def test_as_dataset_workers(self, context, num_batches):
+        _skip_fork_on_windows(context)
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(100),
+            sampler=SliceSampler(num_slices=2, traj_key="episode"),
+            batch_size=8,
+        )
+        rb.extend(
+            TensorDict(
+                {"obs": torch.arange(100), "episode": torch.arange(100) // 10}, [100]
+            )
+        )
+        rb.append_transform(RenameTransform(["obs"], ["renamed"], create_copy=True))
+        loader = DataLoader(
+            rb.as_dataset(num_batches=num_batches),
+            batch_size=None,
+            num_workers=2,
+            collate_fn=tensordict_collate,
+            multiprocessing_context=context,
+            timeout=120,
+        )
+        batches = list(loader)
+        assert len(batches) == num_batches
+        for batch in batches:
+            assert batch.shape == (8,)
+            assert (batch["renamed"] == batch["obs"]).all()
+            episodes = batch["episode"].view(2, 4)
+            assert (episodes == episodes[:, :1]).all()
+
+    def test_as_dataset_reseeds_workers(self):
+        def sample_epochs(num_workers, num_epochs):
+            torch.manual_seed(0)
+            rb = ReplayBuffer(
+                storage=LazyTensorStorage(1000),
+                batch_size=8,
+                generator=torch.Generator().manual_seed(0),
+            )
+            rb.extend(torch.arange(1000))
+            loader = DataLoader(
+                rb.as_dataset(num_batches=4),
+                batch_size=None,
+                num_workers=num_workers,
+                persistent_workers=True,
+                collate_fn=tensordict_collate,
+                timeout=120,
+            )
+            return [
+                [tuple(batch.tolist()) for batch in loader] for _ in range(num_epochs)
+            ]
+
+        (batches,) = sample_epochs(num_workers=2, num_epochs=1)
+        assert len(set(batches)) == 4
+        assert sample_epochs(num_workers=2, num_epochs=1) == [batches]
+        first, second = sample_epochs(num_workers=1, num_epochs=2)
+        assert first != second
+
+    @pytest.mark.parametrize("context", ["fork", "spawn"])
+    def test_as_dataset_workers_read_parent_writes(self, context):
+        _skip_fork_on_windows(context)
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(1000), batch_size=64)
+        rb.extend(TensorDict({"obs": torch.full((10,), -1)}, [10]))
+        loader = DataLoader(
+            rb.as_dataset(num_batches=20),
+            batch_size=None,
+            num_workers=1,
+            persistent_workers=True,
+            collate_fn=tensordict_collate,
+            multiprocessing_context=context,
+            timeout=120,
+        )
+        list(loader)
+        rb.extend(TensorDict({"obs": torch.arange(500)}, [500]))
+        batches = list(loader)
+        index = torch.cat([batch["index"] for batch in batches])
+        obs = torch.cat([batch["obs"] for batch in batches])
+        assert (index >= 10).any()
+        assert (obs == rb.storage[index]["obs"]).all()
+
+    def test_as_dataset_rejects_stale_fork_copy(self):
+        _skip_fork_on_windows("fork")
+        rb = ReplayBuffer(storage=LazyTensorStorage(100), batch_size=8)
+        dataset = rb.as_dataset(num_batches=2)
+        rb.extend(torch.arange(100))
+        loader = DataLoader(
+            dataset,
+            batch_size=None,
+            num_workers=1,
+            collate_fn=tensordict_collate,
+            multiprocessing_context="fork",
+            timeout=120,
+        )
+        with pytest.raises(RuntimeError, match="stale rows"):
+            list(loader)
+
+    @pytest.mark.parametrize("context", ["fork", "spawn"])
+    def test_as_dataset_workers_drop_prefetched_batches(self, context):
+        _skip_fork_on_windows(context)
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(1000),
+            batch_size=8,
+            prefetch=3,
+            generator=torch.Generator().manual_seed(0),
+        )
+        rb.extend(torch.arange(1000))
+        rb.sample()
+        loader = DataLoader(
+            rb.as_dataset(num_batches=6),
+            batch_size=None,
+            num_workers=2,
+            collate_fn=tensordict_collate,
+            multiprocessing_context=context,
+            timeout=120,
+        )
+        batches = [tuple(batch.tolist()) for batch in loader]
+        queued = {tuple(rb.sample().tolist()) for _ in range(3)}
+        assert len(set(batches)) == 6
+        assert not queued & set(batches)
+
+    def test_as_dataset_forks_during_prefetch(self):
+        _skip_fork_on_windows("fork")
+        rb = ReplayBuffer(storage=_SlowGetStorage(100), batch_size=8, prefetch=2)
+        rb.extend(torch.arange(100))
+        rb.sample()
+        loader = DataLoader(
+            rb.as_dataset(num_batches=2),
+            batch_size=None,
+            num_workers=1,
+            collate_fn=tensordict_collate,
+            multiprocessing_context="fork",
+            timeout=60,
+        )
+        assert len(list(loader)) == 2
+
+    def test_as_dataset_forks_during_async_update(self):
+        _skip_fork_on_windows("fork")
+        rb = TensorDictReplayBuffer(
+            storage=_SlowGetStorage(100),
+            writer=TensorDictRoundRobinWriter(track_generations=True),
+            batch_size=8,
+            prefetch=2,
+        )
+        rb.extend(TensorDict({"obs": torch.zeros(100, 3)}, [100]))
+        sample = rb.sample()
+        rb.submit_update_if_present(
+            index=sample["index"],
+            generation=sample["index_generation"],
+            patch={"obs": torch.ones(8, 3)},
+        )
+        loader = DataLoader(
+            rb.as_dataset(num_batches=2),
+            batch_size=None,
+            num_workers=1,
+            collate_fn=tensordict_collate,
+            multiprocessing_context="fork",
+            timeout=60,
+        )
+        assert len(list(loader)) == 2
+
+    def test_as_dataset_shared_state_sampler_without_workers(self):
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(20),
+            sampler=SamplerWithoutReplacement(),
+            batch_size=5,
+        )
+        rb.extend(torch.arange(20))
+        loader = DataLoader(
+            rb.as_dataset(), batch_size=None, collate_fn=tensordict_collate
+        )
+        values = torch.cat(list(loader))
+        assert (values.sort().values == torch.arange(20)).all()
+
+    def test_as_dataset_rate_limited_buffer_requires_share(self):
+        rb = RateLimitedReplayBuffer(
+            storage=LazyTensorStorage(1000), batch_size=10, samples_per_insert=1.0
+        )
+        rb.extend(torch.arange(100))
+        with pytest.raises(RuntimeError, match="cannot share"):
+            pickle.dumps(rb.as_dataset())
+        rb.share(True)
+        loader = DataLoader(
+            rb.as_dataset(num_batches=5),
+            batch_size=None,
+            num_workers=2,
+            collate_fn=tensordict_collate,
+            timeout=120,
+        )
+        assert sum(batch.numel() for batch in loader) == 50
+        assert rb.stats()["samples_returned"] == 50
+
+    @pytest.mark.parametrize(
+        "sampler",
+        [
+            SamplerWithoutReplacement,
+            functools.partial(
+                SamplerEnsemble,
+                RandomSampler(),
+                SamplerWithoutReplacement(),
+                p=[0.5, 0.5],
+            ),
+        ],
+        ids=["inherited_default", "ensemble"],
+    )
+    def test_as_dataset_rejects_shared_state_samplers(self, sampler):
+        rb = ReplayBuffer(
+            storage=LazyTensorStorage(20), sampler=sampler(), batch_size=5
+        )
+        rb.extend(torch.arange(20))
+        loader = DataLoader(
+            rb.as_dataset(),
+            batch_size=None,
+            num_workers=1,
+            collate_fn=tensordict_collate,
+            timeout=120,
+        )
+        with pytest.raises(RuntimeError, match="cannot share"):
+            list(loader)
+        with pytest.raises(RuntimeError, match="cannot share"):
+            pickle.dumps(rb.as_dataset())
+
+
+class TestSubgoalTriplet:
+    @staticmethod
+    def _buffer(lengths, unit, capacity=None, batch_size=4096, open_last=False):
+        """Episodes of the given lengths; each record stores its episode and in-episode step.
+
+        With ``open_last``, the last episode is still being written (no done flag).
+        """
+        episode = torch.cat(
+            [torch.full((n,), e, dtype=torch.long) for e, n in enumerate(lengths)]
+        )
+        step = torch.cat([torch.arange(n) for n in lengths])
+        done = torch.cat([torch.arange(n) == n - 1 for n in lengths]).unsqueeze(-1)
+        done[-1] = not open_last
+        data = TensorDict(
+            {"episode": episode, "step": step, ("next", "done"): done},
+            batch_size=[len(step)],
+        )
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(capacity or len(step)),
+            batch_size=batch_size,
+            sample_unit=unit,
+        )
+        rb.extend(data)
+        return rb
+
+    @pytest.mark.parametrize("goal_discount", [0.9, None])
+    def test_records_ordered_within_episode(self, goal_discount):
+        """Holds across the write seam of a wrapped buffer whose newest episode is open."""
+        torch.manual_seed(0)
+        rb = self._buffer(
+            [7, 20, 3, 12],
+            SubgoalTriplet(goal_discount=goal_discount),
+            capacity=30,
+            open_last=True,
+        )
+        batch = rb.sample().unflatten(0, (-1, 4))
+        assert (batch["episode"] == batch["episode"][:, :1]).all()
+        state, subgoal, goal, policy_goal = batch["step"].unbind(-1)
+        assert (state <= subgoal).all() and (subgoal < goal).all()
+        assert (state < policy_goal).all()
+        assert (batch["step_offset"] == batch["step"] - state.unsqueeze(-1)).all()
+        assert batch["validity_mask"].all()
+
+    def test_final_anchor_moves_back(self):
+        unit = SubgoalTriplet()
+        rb = self._buffer([5, 4], unit)
+        index, info = unit.expand(torch.tensor([4, 8]), {}, rb.storage)
+        records = rb.storage[index].unflatten(0, (-1, 4))
+        assert records["step"][:, 0].tolist() == [3, 2]
+        assert records["step"][:, 2].tolist() == [4, 3]
+        assert info["anchor_index"][::4].tolist() == [4, 8]
+
+    def test_goal_offset_distribution(self):
+        torch.manual_seed(0)
+        unit = SubgoalTriplet(goal_discount=0.9)
+        rb = self._buffer([2000], unit)
+        _, info = unit.expand(torch.zeros(20000, dtype=torch.long), {}, rb.storage)
+        offsets = info["step_offset"].view(-1, 4).float()
+        assert offsets[:, 2].mean() == pytest.approx(10.0, rel=0.05)
+        assert offsets[:, 3].mean() == pytest.approx(1000.0, rel=0.05)
+        p = 0.1
+        mean_inverse_goal = -p * math.log(p) / (1 - p)
+        assert (offsets[:, 1] / offsets[:, 2]).mean() == pytest.approx(
+            0.5 - 0.5 * mean_inverse_goal, abs=0.01
+        )
+
+    @pytest.mark.parametrize("anchor", [2, 9], ids=["interior", "episode_end"])
+    def test_priority_update_targets_anchors(self, anchor):
+        """Prioritized replay writes the sampled anchor's priority, not its goal records'.
+
+        An anchor drawn on the last record of its episode reads its records from
+        the previous step, but its priority stays on the drawn index.
+        """
+        torch.manual_seed(0)
+        unit = SubgoalTriplet(goal_discount=0.5)
+        rb = TensorDictPrioritizedReplayBuffer(
+            alpha=1.0,
+            beta=1.0,
+            storage=LazyTensorStorage(20),
+            batch_size=1000,
+            sample_unit=unit,
+        )
+        done = torch.zeros(20, 1, dtype=torch.bool)
+        done[[9, 19]] = True
+        rb.extend(TensorDict({("next", "done"): done}, batch_size=[20]))
+        index, info = unit.expand(torch.tensor([anchor]), {}, rb.storage)
+        batch = rb.storage[index]
+        batch.update(info)
+        batch["index"] = index
+        batch["td_error"] = torch.tensor([1e-3, 1e-3, 1e3, 1e3])
+        rb.update_tensordict_priority(batch)
+        _, info = rb.sample(return_info=True)
+        assert (info["anchor_index"][::4] == anchor).float().mean() > 0.9
+
+    def test_buffer_generator_controls_sampling(self):
+        """Seeding the buffer reproduces its batches whatever the global seed."""
+        batches = []
+        for global_seed in (1, 2):
+            rb = self._buffer(
+                [12, 18], SubgoalTriplet(goal_discount=0.9), batch_size=16
+            )
+            rb.set_rng(torch.Generator().manual_seed(0))
+            torch.manual_seed(global_seed)
+            batches.append(rb.sample()["step"])
+        assert torch.equal(*batches)
+
+    def test_single_record_episode_is_invalid(self):
+        unit = SubgoalTriplet()
+        rb = self._buffer([1, 6], unit)
+        _, info = unit.expand(torch.tensor([0, 1]), {}, rb.storage)
+        assert info["validity_mask"].view(-1, 4).all(-1).tolist() == [False, True]
 
 
 if __name__ == "__main__":

@@ -19,12 +19,13 @@ import types
 import typing
 import warnings
 from functools import partial
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 import torch
 from tensordict import TensorDict
-from tensordict.nn import TensorDictModule, TensorDictSequential
+from tensordict.nn import NormalParamExtractor, TensorDictModule, TensorDictSequential
 from torchrl import logger as torchrl_logger, trainers as trainers_module
 from torchrl.checkpoint import Checkpoint
 from torchrl.collectors import (
@@ -33,15 +34,16 @@ from torchrl.collectors import (
     MultiAsyncCollector,
     MultiSyncCollector,
 )
+from torchrl.data import Bounded
 from torchrl.data.replay_buffers.replay_buffers import (
     ReplayBuffer,
+    ReplayBufferEnsemble,
     TensorDictReplayBuffer,
 )
 from torchrl.data.replay_buffers.samplers import (
     PrioritizedSampler,
     PrioritizedSliceSampler,
     RandomSampler,
-    SamplerEnsemble,
     SamplerWithoutReplacement,
     SliceSampler,
     SliceSamplerWithoutReplacement,
@@ -62,20 +64,24 @@ from torchrl.data.replay_buffers.writers import (
     TensorDictRoundRobinWriter,
     WriterEnsemble,
 )
-from torchrl.envs import AsyncEnvPool, ParallelEnv, SerialEnv, TransformedEnv
+from torchrl.envs import AsyncEnvPool, EnvBase, ParallelEnv, SerialEnv, TransformedEnv
 from torchrl.envs.libs.vmas import VmasEnv
 from torchrl.modules import (
     ConvNet,
     DreamerV3DiscreteActor,
     DreamerV3MLP,
     MLP,
+    ProbabilisticActor,
     RSSMPosteriorV3,
     RSSMPriorV3,
     RSSMStateEstimatorV3,
     TanhModule,
+    TanhNormal,
+    TdMpc2QEnsemble,
     ValueOperator,
 )
 from torchrl.modules.tensordict_module.exploration import AdditiveGaussianModule
+from torchrl.objectives import DQNLoss, SACLoss, SoftUpdate
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.ppo import ClipPPOLoss, KLPENPPOLoss, PPOLoss
 from torchrl.record.loggers import (
@@ -85,11 +91,15 @@ from torchrl.record.loggers import (
 from torchrl.record.loggers.trackio import TrackioLogger
 from torchrl.record.loggers.wandb import WandbLogger
 from torchrl.testing.mocking_classes import ContinuousActionVecMockEnv, CountingEnv
-from torchrl.trainers import Trainer
+from torchrl.trainers import OptimizationStepper, TargetNetUpdaterHook, Trainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper
 from torchrl.trainers.trainers import CountFramesLog
 
 # Test if configs can be imported (requires hydra)
 try:
+    from hydra import compose, initialize_config_dir
+    from hydra.core.global_hydra import GlobalHydra
+    from hydra.errors import InstantiationException
     from hydra.utils import instantiate as instantiate_config
     from torchrl.trainers.algorithms import configs as algorithm_configs
     from torchrl.trainers.algorithms.configs.modules import (
@@ -209,6 +219,15 @@ _CONFIG_PARITY_UNRESOLVED = {
     "TanhNormalModelConfig": "_make_tanh_normal_model composes a TensorDictModule "
     "and a ProbabilisticTensorDictModule into a ProbabilisticTensorDictSequential; "
     "there is no single wrapped class whose __init__ the Config fields mirror.",
+    "TdMpc2MLPConfig": "_make_tdmpc2_mlp fixes the TorchRL MLP architecture and "
+    "initialization to the TDMPC2-specific MLP kwargs; the remaining MLP kwargs "
+    "are intentionally not configurable.",
+    "TdMpc2WorldModelConfig": "The composite factory uses high-level architecture "
+    "and key fields that do not correspond to WorldModel.__init__ parameters.",
+    "TdMpc2PolicyPriorConfig": "The factory uses high-level architecture fields "
+    "but instantiates a TensorDictModule, so the kwargs do not match.",
+    "TdMpc2QEnsembleConfig": "The composite factory builds and parameterizes a "
+    "vectorized distributional Q-function ensemble.",
     "LionConfig": "_target_ references torch.optim.Lion, which is not available in "
     "the torch versions TorchRL currently supports.",
 }
@@ -228,6 +247,9 @@ _CONFIG_PARITY_DEFAULTS_CHECKED = frozenset(
         "MultiAsyncCollectorConfig",
         "MultiStepTransformConfig",
         "MultiSyncCollectorConfig",
+        "SamplerEnsembleConfig",
+        "SubgoalTripletConfig",
+        "TransitiveQLossConfig",
     }
 )
 
@@ -269,7 +291,6 @@ _CONFIG_PARITY_KNOWN_GAPS = frozenset(
         "Reward2GoTransformConfig",
         "RewardSumConfig",
         "SMACv2EnvConfig",
-        "SamplerEnsembleConfig",
         "SelectTransformConfig",
         "SignTransformConfig",
         "SliceSamplerWithoutReplacementConfig",
@@ -665,11 +686,12 @@ class TestDataConfigs:
 
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
     def test_sample_unit_configs(self):
-        """Test TransitionConfig and SequenceConfig."""
+        """Test TransitionConfig, SequenceConfig and SubgoalTripletConfig."""
         from hydra.utils import instantiate
-        from torchrl.data.replay_buffers import Sequence, Transition
+        from torchrl.data.replay_buffers import Sequence, SubgoalTriplet, Transition
         from torchrl.trainers.algorithms.configs.data import (
             SequenceConfig,
+            SubgoalTripletConfig,
             TransitionConfig,
         )
 
@@ -683,6 +705,13 @@ class TestDataConfigs:
         assert isinstance(unit, Sequence)
         assert unit.length == 8
         assert unit.episode_boundary == "stop"
+        assert unit.done_key == ("next", "done")
+
+        cfg = SubgoalTripletConfig(goal_discount=None, policy_goal_discount=0.9)
+        unit = instantiate(cfg)
+        assert isinstance(unit, SubgoalTriplet)
+        assert unit.goal_discount is None
+        assert unit.policy_goal_discount == 0.9
         assert unit.done_key == ("next", "done")
 
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
@@ -888,26 +917,90 @@ class TestDataConfigs:
         writer = instantiate(cfg)
         assert isinstance(writer, ImmutableDatasetWriter)
 
-    def test_sampler_ensemble_config(self):
-        """Test SamplerEnsembleConfig."""
+    @staticmethod
+    def _ensemble_buffer(sampler):
+        storages = StorageEnsemble(LazyTensorStorage(4), LazyTensorStorage(4))
+        for member, storage in enumerate(storages._storages):
+            storage.set(
+                torch.arange(4),
+                TensorDict(
+                    member=torch.full((4,), member),
+                    step=torch.arange(4),
+                    batch_size=[4],
+                ),
+            )
+        return ReplayBufferEnsemble(
+            storages=storages,
+            samplers=sampler,
+            writers=WriterEnsemble(RoundRobinWriter(), RoundRobinWriter()),
+            batch_size=8,
+        )
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    @pytest.mark.parametrize(
+        "strategy,expected_members",
+        [
+            ({"p": [0.0, 1.0]}, [[1] * 4, [1] * 4]),
+            ({"sample_from_all": True}, [[0] * 4, [1] * 4]),
+            ({"p": [1.0, 0.0], "num_buffer_sampled": 1}, [[0] * 8]),
+            ({"fractions": [0.25, 0.75]}, [0] * 2 + [1] * 6),
+        ],
+    )
+    def test_sampler_ensemble_config(self, strategy, expected_members):
+        """A YAML-shaped SamplerEnsembleConfig drives sampling in a buffer ensemble."""
+        from hydra.utils import instantiate
+        from omegaconf import OmegaConf
+        from torchrl.trainers.algorithms.configs.data import SamplerEnsembleConfig
+
+        cfg = OmegaConf.merge(
+            OmegaConf.structured(SamplerEnsembleConfig),
+            {
+                "samplers": [
+                    {"_target_": "torchrl.data.replay_buffers.RandomSampler"},
+                    {"_target_": "torchrl.data.replay_buffers.RandomSampler"},
+                ],
+                **strategy,
+            },
+        )
+        rb = self._ensemble_buffer(instantiate(cfg))
+        assert rb.sample()["member"].tolist() == expected_members
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_sampler_ensemble_config_member_samplers(self):
+        """Each nested sampler config drives its own ensemble member."""
+        from hydra.utils import instantiate
+        from torchrl.trainers.algorithms.configs.data import (
+            RandomSamplerConfig,
+            SamplerEnsembleConfig,
+            SamplerWithoutReplacementConfig,
+        )
+
+        cfg = SamplerEnsembleConfig(
+            samplers=[SamplerWithoutReplacementConfig(), RandomSamplerConfig()],
+            sample_from_all=True,
+        )
+        rb = self._ensemble_buffer(instantiate(cfg))
+        for _ in range(5):
+            steps = rb.sample()["step"]
+            assert sorted(steps[0].tolist()) == [0, 1, 2, 3]
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_sampler_ensemble_config_conflicting_strategy(self):
+        """Hydra surfaces the p / sample_from_all conflict at instantiation."""
+        from hydra.errors import InstantiationException
+        from hydra.utils import instantiate
         from torchrl.trainers.algorithms.configs.data import (
             RandomSamplerConfig,
             SamplerEnsembleConfig,
         )
 
         cfg = SamplerEnsembleConfig(
-            samplers=[RandomSamplerConfig(), RandomSamplerConfig()], p=[0.5, 0.5]
+            samplers=[RandomSamplerConfig(), RandomSamplerConfig()],
+            p=[0.5, 0.5],
+            sample_from_all=True,
         )
-        assert cfg._target_ == "torchrl.data.replay_buffers.SamplerEnsemble"
-        assert len(cfg.samplers) == 2
-        assert cfg.p == [0.5, 0.5]
-
-        # Test instantiation - use direct instantiation to avoid Union type issues
-        sampler1 = RandomSampler()
-        sampler2 = RandomSampler()
-        sampler = SamplerEnsemble(sampler1, sampler2, p=[0.5, 0.5])
-        assert isinstance(sampler, SamplerEnsemble)
-        assert len(sampler._samplers) == 2
+        with pytest.raises(InstantiationException, match="sample_from_all"):
+            instantiate(cfg)
 
     def test_prioritized_slice_sampler_config(self):
         """Test PrioritizedSliceSamplerConfig."""
@@ -1018,7 +1111,10 @@ class TestDataConfigs:
             span=False,  # Use bool instead of Union[bool, int, tuple]
             use_gpu=False,  # Use bool instead of Union[torch.device, bool]
         )
-        assert cfg._target_ == "torchrl.data.replay_buffers.SliceSampler"
+        assert (
+            cfg._target_
+            == "torchrl.trainers.algorithms.configs.data._make_slice_sampler"
+        )
         assert cfg.num_slices == 10
         assert cfg.slice_len is None
         assert cfg.end_key == ("next", "done")
@@ -1046,14 +1142,26 @@ class TestDataConfigs:
             SliceSamplerConfig(
                 num_slices=2,
                 output_layout="batch_time",
+                end_key=["next", "done"],
+                truncated_key=["next", "truncated"],
+                init_key=["metadata", "is_init"],
                 slice_end_key=("metadata", "slice_end"),
                 time_dim_name="sequence",
             )
         )
 
         assert sampler.output_layout == "batch_time"
+        assert sampler.end_key == ("next", "done")
+        assert sampler.end_keys is None
+        assert sampler.truncated_key == ("next", "truncated")
+        assert sampler.init_key == ("metadata", "is_init")
         assert sampler.slice_end_key == ("metadata", "slice_end")
         assert sampler.time_dim_name == "sequence"
+
+        sampler_with_end_keys = instantiate(
+            SliceSamplerConfig(num_slices=2, end_keys=[["next", "done"]])
+        )
+        assert sampler_with_end_keys.end_keys == (("next", "done"),)
 
     def test_streaming_slice_sampler_config(self):
         """Test StreamingSliceSamplerConfig."""
@@ -1150,8 +1258,10 @@ class TestDataConfigs:
         assert storage.max_size == 1000
         assert storage.stack_dim == 1
 
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
     def test_storage_ensemble_config(self):
         """Test StorageEnsembleConfig."""
+        from hydra.utils import instantiate
         from torchrl.trainers.algorithms.configs.data import (
             ListStorageConfig,
             StorageEnsembleConfig,
@@ -1159,20 +1269,11 @@ class TestDataConfigs:
 
         cfg = StorageEnsembleConfig(
             storages=[ListStorageConfig(max_size=100), ListStorageConfig(max_size=200)],
-            transforms=[],
         )
-        assert cfg._target_ == "torchrl.data.replay_buffers.StorageEnsemble"
-        assert len(cfg.storages) == 2
-        assert len(cfg.transforms) == 0
-
-        # Test instantiation - use direct instantiation since StorageEnsemble expects *storages
-        storage1 = ListStorage(max_size=100)
-        storage2 = ListStorage(max_size=200)
-        storage = StorageEnsemble(
-            storage1, storage2, transforms=[None, None]
-        )  # Provide transforms for each storage
+        storage = instantiate(cfg)
         assert isinstance(storage, StorageEnsemble)
-        assert len(storage._storages) == 2
+        assert storage.max_size == 300
+        assert [member.max_size for member in storage._storages] == [100, 200]
 
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
     def test_lazy_memmap_storage_config(self):
@@ -1373,6 +1474,233 @@ class TestModuleConfigs:
         mlp(torch.randn(10, 10))
         # Note: instantiate() has issues with string class names for MLP
         # This is a known limitation - the MLP constructor expects actual classes
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_mlp_config(self):
+        """Test TdMpc2MLPConfig."""
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+        from torchrl.trainers.algorithms.configs import TdMpc2MLPConfig
+
+        cfg = TdMpc2MLPConfig(
+            in_features=10,
+            out_features=5,
+            depth=2,
+            num_cells=32,
+            device="cpu",
+        )
+        network = instantiate(cfg)
+
+        assert isinstance(network, MLP)
+        assert isinstance(network[-2], torch.nn.Mish)
+        assert isinstance(network[-1], torch.nn.Linear)
+        assert network(torch.randn(3, 10)).shape == (3, 5)
+        assert all(parameter.device.type == "cpu" for parameter in network.parameters())
+
+        registered = ConfigStore.instance().load("network/tdmpc2_mlp.yaml")
+        assert registered.node["_target_"] == cfg._target_
+
+        configured = instantiate(
+            TdMpc2MLPConfig(
+                in_features=10,
+                out_features=8,
+                depth=2,
+                num_cells=16,
+                dropout=0.1,
+                output_activation={
+                    "_target_": "torch.nn.Tanh",
+                },
+                device="cpu",
+            )
+        )
+        assert isinstance(configured, MLP)
+        assert isinstance(configured[-1], torch.nn.Tanh)
+        assert [
+            module.p for module in configured if isinstance(module, torch.nn.Dropout)
+        ] == [0.1, 0.0]
+        assert configured(torch.randn(3, 10)).shape == (3, 8)
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_world_model_config(self):
+        """Test TdMpc2WorldModelConfig."""
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+        from torchrl.modules import WorldModel
+        from torchrl.trainers.algorithms.configs import TdMpc2WorldModelConfig
+
+        cfg = TdMpc2WorldModelConfig(
+            observation_dim=7,
+            action_dim=3,
+            latent_dim=16,
+            encoder_dim=11,
+            encoder_depth=1,
+            mlp_dim=13,
+            simnorm_dim=4,
+            num_bins=5,
+            observation_key=["agent", "observation"],
+            action_key=["agent", "action"],
+            latent_key=["agent", "latent"],
+            reward_logits_key=["agent", "reward_logits"],
+        )
+        world_model = instantiate(cfg)
+
+        assert isinstance(world_model, WorldModel)
+        assert world_model.encoder.in_keys == [("agent", "observation")]
+        assert world_model.encoder.out_keys == [("agent", "latent")]
+        assert world_model.dynamics.in_keys == [
+            ("agent", "latent"),
+            ("agent", "action"),
+        ]
+        assert world_model.dynamics.out_keys == [("next", "agent", "latent")]
+        assert world_model.reward_head.in_keys == [
+            ("agent", "latent"),
+            ("agent", "action"),
+        ]
+        assert world_model.reward_head.out_keys == [("next", "agent", "reward_logits")]
+
+        batch_shape = torch.Size((2, 3))
+        td = TensorDict(
+            {
+                ("agent", "observation"): torch.randn(*batch_shape, 7),
+                ("agent", "action"): torch.randn(*batch_shape, 3),
+            },
+            batch_size=batch_shape,
+        )
+        out = world_model(td)
+
+        assert out["agent", "latent"].shape == (*batch_shape, 16)
+        assert out["next", "agent", "latent"].shape == (*batch_shape, 16)
+        assert out["next", "agent", "reward_logits"].shape == (
+            *batch_shape,
+            5,
+        )
+        assert torch.count_nonzero(out["next", "agent", "reward_logits"]) == 0
+
+        registered = ConfigStore.instance().load("model/tdmpc2_world_model.yaml")
+        assert registered.node["_target_"] == cfg._target_
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_policy_prior_config(self):
+        """Test TdMpc2PolicyPriorConfig."""
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+        from torchrl.trainers.algorithms.configs import TdMpc2PolicyPriorConfig
+
+        cfg = TdMpc2PolicyPriorConfig(
+            latent_dim=16,
+            action_dim=3,
+            mlp_dim=13,
+        )
+        policy_prior = instantiate(cfg)
+
+        assert isinstance(policy_prior, TensorDictModule)
+        assert policy_prior.in_keys == ["latent"]
+        assert policy_prior.out_keys == [
+            "action",
+            "mean",
+            "log_std",
+            "entropy",
+            "scaled_entropy",
+        ]
+        output = policy_prior(TensorDict({"latent": torch.randn(2, 16)}, [2]))
+        assert output["action"].shape == (2, 3)
+
+        registered = ConfigStore.instance().load("model/tdmpc2_policy_prior.yaml")
+        assert registered.node["_target_"] == cfg._target_
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_q_ensemble_config(self):
+        """Test TdMpc2QEnsembleConfig."""
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+        from torchrl.trainers.algorithms.configs.modules import TdMpc2QEnsembleConfig
+
+        cfg = TdMpc2QEnsembleConfig(
+            latent_dim=16,
+            action_dim=3,
+            mlp_dim=13,
+            num_q=5,
+            num_bins=5,
+        )
+        q_ensemble = instantiate(cfg)
+
+        assert isinstance(q_ensemble, TdMpc2QEnsemble)
+        assert q_ensemble.in_keys == ["latent", "action"]
+        assert q_ensemble.out_keys == ["q_logits"]
+        assert q_ensemble.q_value_key == "q_value"
+        batch_shape = torch.Size((2, 3))
+        td = TensorDict(
+            {
+                "latent": torch.randn(*batch_shape, 16),
+                "action": torch.randn(*batch_shape, 3),
+            },
+            batch_size=batch_shape,
+        )
+        output = q_ensemble(td)
+        assert output["q_logits"].shape == (*batch_shape, 5, 5)
+
+        torch.manual_seed(0)
+        output = q_ensemble.reduce(output, reduction="min")
+        assert output["q_value"].shape == (*batch_shape, 1)
+
+        registered = ConfigStore.instance().load("model/tdmpc2_q_ensemble.yaml")
+        assert registered.node["_target_"] == cfg._target_
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_planner_config(self):
+        """Test TdMpc2PlannerConfig."""
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+        from torchrl.modules import TdMpc2Planner
+        from torchrl.trainers.algorithms.configs.modules import (
+            TdMpc2PlannerConfig,
+            TdMpc2PolicyPriorConfig,
+            TdMpc2QEnsembleConfig,
+            TdMpc2WorldModelConfig,
+        )
+
+        world_model = instantiate(
+            TdMpc2WorldModelConfig(
+                observation_dim=5,
+                action_dim=2,
+                latent_dim=8,
+                encoder_dim=12,
+                mlp_dim=16,
+                simnorm_dim=4,
+                num_bins=5,
+            )
+        )
+        policy_prior = instantiate(
+            TdMpc2PolicyPriorConfig(latent_dim=8, action_dim=2, mlp_dim=16)
+        )
+        q_ensemble = instantiate(
+            TdMpc2QEnsembleConfig(
+                latent_dim=8,
+                action_dim=2,
+                mlp_dim=16,
+                num_q=2,
+                num_bins=5,
+                dropout=0.0,
+            )
+        )
+        cfg = TdMpc2PlannerConfig(
+            world_model=world_model,
+            policy_prior=policy_prior,
+            q_ensemble=q_ensemble,
+            horizon=2,
+            discount=0.97,
+            num_samples=4,
+            num_elites=2,
+            num_pi_trajs=0,
+            iterations=1,
+        )
+        planner = instantiate(cfg)
+        assert isinstance(planner, TdMpc2Planner)
+        assert planner.world_model is world_model
+        assert planner.policy_prior is policy_prior
+        assert planner.q_ensemble is q_ensemble
+        registered = ConfigStore.instance().load("model/tdmpc2_planner.yaml")
+        assert registered.node["_target_"] == cfg._target_
 
     @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
     @pytest.mark.parametrize(("out_features", "expected_features"), [(4, 4), (None, 8)])
@@ -1865,8 +2193,63 @@ class TestCollectorsConfig:
             frames_per_batch=10,
             total_frames=10,
         )
-        collector_instance = instantiate(cfg)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="SharedMemWeightSyncScheme was created without",
+                category=FutureWarning,
+            )
+            collector_instance = instantiate(cfg)
         try:
+            assert next(iter(collector_instance)).numel() == 10
+        finally:
+            collector_instance.shutdown(timeout=10)
+
+    @pytest.mark.parametrize("env_cfg_type", ["dataclass", "dictconfig"])
+    @pytest.mark.parametrize("collector", ["multi_sync", "multi_async"])
+    @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_multi_collector_config_single_env(self, collector, env_cfg_type):
+        """A single env config plus ``num_workers`` is shared by every worker."""
+        from hydra.utils import instantiate
+        from omegaconf import OmegaConf
+        from torchrl.trainers.algorithms.configs.collectors import (
+            MultiAsyncCollectorConfig,
+            MultiSyncCollectorConfig,
+        )
+        from torchrl.trainers.algorithms.configs.envs_libs import GymEnvConfig
+
+        cfg_cls = {
+            "multi_sync": MultiSyncCollectorConfig,
+            "multi_async": MultiAsyncCollectorConfig,
+        }[collector]
+        env_cfg = GymEnvConfig(env_name="Pendulum-v1")
+        if env_cfg_type == "dictconfig":
+            env_cfg = OmegaConf.structured(env_cfg)
+        cfg = cfg_cls(
+            create_env_fn=env_cfg,
+            num_workers=2,
+            frames_per_batch=10,
+            total_frames=10,
+        )
+        assert cfg.create_env_fn._partial_
+        # The caller's config is not marked partial, so it can still build an
+        # env directly, e.g. for evaluation.
+        assert not env_cfg._partial_
+        eval_env = instantiate(env_cfg)
+        try:
+            assert isinstance(eval_env, EnvBase)
+        finally:
+            eval_env.close()
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="SharedMemWeightSyncScheme was created without",
+                category=FutureWarning,
+            )
+            collector_instance = instantiate(cfg)
+        try:
+            assert collector_instance.num_workers == 2
             assert next(iter(collector_instance)).numel() == 10
         finally:
             collector_instance.shutdown(timeout=10)
@@ -1901,7 +2284,6 @@ class TestCollectorsConfig:
 
         # Define cfg_cls and kwargs based on collector type
         if collector == "async":
-
             cfg_cls = AsyncCollectorConfig
             kwargs = {"create_env_fn": env_cfg, "frames_per_batch": 10}
         elif collector == "multi_sync":
@@ -1925,7 +2307,9 @@ class TestCollectorsConfig:
 
         # Check create_env_fn
         if collector in ["multi_sync", "multi_async"]:
-            assert cfg.create_env_fn == [env_cfg]
+            # A partial copy: the caller's env_cfg is left unchanged.
+            assert cfg.create_env_fn == [dataclasses.replace(env_cfg, _partial_=True)]
+            assert not env_cfg._partial_
         else:
             assert cfg.create_env_fn == env_cfg
 
@@ -1934,7 +2318,13 @@ class TestCollectorsConfig:
         else:
             assert not cfg.policy._partial_
 
-        collector_instance = instantiate(cfg)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="SharedMemWeightSyncScheme was created without",
+                category=FutureWarning,
+            )
+            collector_instance = instantiate(cfg)
         try:
             if collector == "async":
                 assert isinstance(collector_instance, AsyncCollector)
@@ -2020,7 +2410,13 @@ class TestCollectorsConfig:
         else:
             cfg = cfg_cls(policy=exploratory_policy_cfg, **kwargs)
 
-        collector_instance = instantiate(cfg)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="SharedMemWeightSyncScheme was created without",
+                category=FutureWarning,
+            )
+            collector_instance = instantiate(cfg)
 
         try:
             assert isinstance(collector_instance, expected_cls)
@@ -2060,6 +2456,76 @@ class TestLossConfigs:
         assert module.value_chunk_dim == 1
         assert module.group_key == ("metadata", "task_id")
         assert module.tensor_keys.valid == ("collector", "mask")
+
+    def test_gae_config_average_gae_default_matches_gae(self):
+        from hydra.utils import instantiate
+
+        from torchrl.objectives.value import GAE
+        from torchrl.trainers.algorithms.configs.objectives import GAEConfig
+
+        gae = GAE(gamma=0.99, lmbda=0.95, value_network=None)
+        assert gae.average_gae is False
+        assert GAEConfig().average_gae is False
+        module = instantiate(GAEConfig(gamma=0.99, lmbda=0.95))
+        assert isinstance(module, GAE)
+        assert module.average_gae is False
+        assert module.average_gae is gae.average_gae
+
+    @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+    def test_tdmpc2_loss_config(self):
+        from hydra.core.config_store import ConfigStore
+        from hydra.utils import instantiate
+
+        from torchrl.objectives import TdMpc2Loss
+        from torchrl.trainers.algorithms.configs import (
+            TdMpc2LossConfig,
+            TdMpc2PolicyPriorConfig,
+            TdMpc2QEnsembleConfig,
+            TdMpc2WorldModelConfig,
+        )
+
+        cfg = TdMpc2LossConfig(
+            world_model=TdMpc2WorldModelConfig(
+                observation_dim=5,
+                action_dim=2,
+                latent_dim=8,
+                encoder_dim=12,
+                mlp_dim=16,
+                simnorm_dim=4,
+                num_bins=5,
+            ),
+            policy_prior=TdMpc2PolicyPriorConfig(
+                latent_dim=8, action_dim=2, mlp_dim=16
+            ),
+            q_ensemble=TdMpc2QEnsembleConfig(
+                latent_dim=8,
+                action_dim=2,
+                mlp_dim=16,
+                num_bins=5,
+                dropout=0.0,
+            ),
+        )
+        loss = instantiate(cfg)
+
+        assert isinstance(loss, TdMpc2Loss)
+        assert loss.in_keys == [
+            "observation",
+            "action",
+            ("next", "observation"),
+            ("next", "reward"),
+            ("next", "terminated"),
+        ]
+        assert loss.out_keys == [
+            "loss_consistency",
+            "loss_reward",
+            "loss_value",
+        ]
+        assert loss.horizon == cfg.horizon
+        assert loss.discount.item() == pytest.approx(cfg.discount)
+        assert loss.q_ensemble.num_bins == cfg.q_ensemble.num_bins
+        assert ConfigStore.instance().load("loss/tdmpc2.yaml").node["_target_"] == (
+            cfg._target_
+        )
 
     @pytest.mark.parametrize("loss_type", ["clip", "kl", "ppo"])
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
@@ -2200,6 +2666,56 @@ class TestLossConfigs:
         else:
             assert type(loss) is SACLoss
 
+    def test_transitive_q_loss_config(self):
+        from hydra.utils import instantiate
+        from torchrl.modules import (
+            IndependentNormal,
+            MLP,
+            NormalParamExtractor,
+            ProbabilisticActor,
+        )
+        from torchrl.objectives import TransitiveQLoss
+        from torchrl.trainers.algorithms.configs.modules import (
+            MLPConfig,
+            TensorDictModuleConfig,
+        )
+        from torchrl.trainers.algorithms.configs.objectives import TransitiveQLossConfig
+
+        actor = ProbabilisticActor(
+            TensorDictSequential(
+                TensorDictModule(
+                    MLP(in_features=6, out_features=4, num_cells=[8]),
+                    in_keys=["observation", "goal"],
+                    out_keys=["param"],
+                ),
+                TensorDictModule(
+                    NormalParamExtractor(),
+                    in_keys=["param"],
+                    out_keys=["loc", "scale"],
+                ),
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=IndependentNormal,
+        )
+        critic = TensorDictModuleConfig(
+            module=MLPConfig(in_features=8, out_features=1, num_cells=[8]),
+            in_keys=["observation", "goal", "action"],
+            out_keys=["state_action_value"],
+        )
+        cfg = TransitiveQLossConfig(
+            actor_network=actor,
+            qvalue_network=[critic, critic],
+            discount=0.9,
+            expectile=0.6,
+        )
+        loss = instantiate(cfg)
+        assert type(loss) is TransitiveQLoss
+        assert loss.discount == 0.9
+        assert loss.expectile == 0.6
+        weights = loss.qvalue_network_params["module", "0", "weight"]
+        assert weights.shape[0] == 2
+        assert not torch.equal(weights[0], weights[1])
+
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     def test_dqn_loss_config(self):
         from torchrl.trainers.algorithms.configs.objectives import DQNLossConfig
@@ -2225,6 +2741,33 @@ class TestLossConfigs:
         assert cfg.loss_function == "l2"
         assert cfg.delay_value is True
         assert cfg.gamma == 0.9
+
+    def test_qmixer_loss_config_priority_weight_key(self):
+        from torchrl.data import OneHot
+        from torchrl.modules import QMixer, QValueActor
+        from torchrl.trainers.algorithms.configs.objectives import (
+            _make_qmixer_loss,
+            QMixerLossConfig,
+        )
+
+        assert QMixerLossConfig().priority_weight_key is None
+        local_value_network = QValueActor(
+            torch.nn.Linear(3, 2),
+            in_keys=[("agents", "observation")],
+            spec=OneHot(2),
+            action_space="one-hot",
+        )
+        mixer_network = TensorDictModule(
+            QMixer(state_shape=(3,), mixing_embed_dim=4, n_agents=2, device="cpu"),
+            in_keys=[("agents", "chosen_action_value"), "state"],
+            out_keys=["chosen_action_value"],
+        )
+        loss = _make_qmixer_loss(
+            local_value_network=local_value_network,
+            mixer_network=mixer_network,
+            priority_weight_key=["sampler", "weight"],
+        )
+        assert loss.tensor_keys.priority_weight == ("sampler", "weight")
 
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     def test_ddpg_loss_config(self):
@@ -2478,6 +3021,84 @@ class TestLoggerConfigs:
         assert init_kwargs["entity"] == "unit-test"
 
 
+class _TdMpc2ConfigCollector:
+    def __init__(self, policy, total_frames=100, auto_register_policy_transforms=False):
+        self.policy = policy
+        self.total_frames = total_frames
+        self.auto_register_policy_transforms = auto_register_policy_transforms
+
+
+def _make_tdmpc2_config_collector(
+    *, policy, total_frames=100, auto_register_policy_transforms=False
+):
+    return _TdMpc2ConfigCollector(
+        policy,
+        total_frames=total_frames,
+        auto_register_policy_transforms=auto_register_policy_transforms,
+    )
+
+
+def _make_tdmpc2_config_replay_buffer():
+    return ReplayBuffer(
+        storage=LazyTensorStorage(12),
+        sampler=SliceSampler(
+            slice_len=3,
+            output_layout="batch_time",
+            end_key=("next", "done"),
+            truncated_key=("next", "truncated"),
+            strict_length=True,
+            init_key=None,
+        ),
+        batch_size=6,
+    )
+
+
+def _make_tdmpc2_config_components():
+    from hydra.utils import instantiate
+    from torchrl.trainers.algorithms.configs import (
+        TdMpc2LossConfig,
+        TdMpc2PolicyPriorConfig,
+        TdMpc2QEnsembleConfig,
+        TdMpc2WorldModelConfig,
+    )
+
+    world_model = instantiate(
+        TdMpc2WorldModelConfig(
+            observation_dim=5,
+            action_dim=2,
+            latent_dim=8,
+            encoder_dim=12,
+            mlp_dim=16,
+            simnorm_dim=4,
+            num_bins=5,
+        )
+    )
+    policy_prior = instantiate(
+        TdMpc2PolicyPriorConfig(latent_dim=8, action_dim=2, mlp_dim=16)
+    )
+    q_ensemble = instantiate(
+        TdMpc2QEnsembleConfig(
+            latent_dim=8,
+            action_dim=2,
+            mlp_dim=16,
+            num_q=2,
+            num_bins=5,
+            dropout=0.0,
+        )
+    )
+    loss = instantiate(
+        TdMpc2LossConfig(
+            world_model=world_model,
+            policy_prior=policy_prior,
+            q_ensemble=q_ensemble,
+            horizon=3,
+            discount=0.97,
+            rho=0.5,
+        )
+    )
+    return world_model, policy_prior, q_ensemble, loss
+
+
 @pytest.mark.skipif(
     not _python_version_compatible, reason="Python 3.10+ required for config system"
 )
@@ -2498,6 +3119,7 @@ class TestTrainerConfigs:
             "ReinforceTrainerConfig",
             "SACTrainerConfig",
             "TD3TrainerConfig",
+            "TdMpc2TrainerConfig",
         ],
     )
     @pytest.mark.parametrize(
@@ -2528,6 +3150,140 @@ class TestTrainerConfigs:
         assert isinstance(rotation, CheckpointRotation)
         assert rotation.keep_last == 3
         assert rotation.keep_best == ("reward", "max")
+
+    def test_tdmpc2_default_optimizers(self):
+        from hydra.utils import instantiate
+        from torchrl.trainers.algorithms.configs import TdMpc2TrainerConfig
+        from torchrl.trainers.algorithms.tdmpc2 import TdMpc2Trainer
+
+        _, _, _, loss = _make_tdmpc2_config_components()
+        trainer = instantiate(
+            TdMpc2TrainerConfig(
+                collector=_make_tdmpc2_config_collector,
+                total_frames=100,
+                loss_module=loss,
+                replay_buffer=_make_tdmpc2_config_replay_buffer(),
+                progress_bar=False,
+            )
+        )
+
+        assert isinstance(trainer, TdMpc2Trainer)
+        assert trainer.optimization_stepper.optimizer_model.param_groups[0][
+            "lr"
+        ] == pytest.approx(3e-4 * 0.3)
+        assert trainer.optimization_stepper.optimizer_actor.param_groups[0][
+            "eps"
+        ] == pytest.approx(1e-5)
+        assert trainer.optimization_stepper.optimizer_model.param_groups[1][
+            "lr"
+        ] == pytest.approx(3e-4)
+        assert (
+            trainer.optimization_stepper.optimizer_model.defaults["capturable"] is False
+        )
+        assert (
+            trainer.optimization_stepper.optimizer_actor.defaults["capturable"] is False
+        )
+        assert trainer.clip_norm == pytest.approx(20.0)
+
+    def test_tdmpc2_shared_execution_graph(self):
+        from hydra.utils import instantiate
+        from torchrl.modules import TdMpc2Planner
+        from torchrl.trainers.algorithms.configs import (
+            TdMpc2LossConfig,
+            TdMpc2PolicyPriorConfig,
+            TdMpc2QEnsembleConfig,
+            TdMpc2TrainerConfig,
+            TdMpc2WorldModelConfig,
+        )
+        from torchrl.trainers.algorithms.tdmpc2 import TdMpc2Trainer
+
+        world_model = TdMpc2WorldModelConfig(
+            observation_dim=5,
+            action_dim=2,
+            latent_dim=8,
+            encoder_dim=12,
+            mlp_dim=16,
+            simnorm_dim=4,
+            num_bins=5,
+        )
+        policy_prior = TdMpc2PolicyPriorConfig(
+            latent_dim=8,
+            action_dim=2,
+            mlp_dim=16,
+        )
+        q_ensemble = TdMpc2QEnsembleConfig(
+            latent_dim=8,
+            action_dim=2,
+            mlp_dim=16,
+            num_q=2,
+            num_bins=5,
+            dropout=0.0,
+        )
+        loss = TdMpc2LossConfig(
+            world_model=None,
+            policy_prior=None,
+            q_ensemble=None,
+            horizon=3,
+            discount=0.97,
+            rho=0.5,
+            _partial_=True,
+        )
+        trainer = instantiate(
+            TdMpc2TrainerConfig(
+                collector=partial(_make_tdmpc2_config_collector, total_frames=123),
+                total_frames=None,
+                loss_module=loss,
+                world_model=world_model,
+                policy_prior=policy_prior,
+                q_ensemble=q_ensemble,
+                replay_buffer=_make_tdmpc2_config_replay_buffer(),
+                progress_bar=False,
+            )
+        )
+        loss = trainer.loss_module
+        planner = trainer.planner
+
+        assert isinstance(trainer, TdMpc2Trainer)
+        assert trainer.total_frames == 123
+        assert trainer.collector.policy is planner
+        assert trainer.collector.auto_register_policy_transforms is True
+        assert isinstance(planner, TdMpc2Planner)
+        assert planner.world_model is loss.world_model
+        assert planner.policy_prior is loss.policy_prior
+        assert planner.q_ensemble is loss.q_ensemble
+        assert trainer._checkpoint_policy() is planner
+
+        encoder_ids = {
+            id(parameter) for parameter in loss.world_model.encoder.parameters()
+        }
+        policy_ids = {id(parameter) for parameter in loss.policy_prior.parameters()}
+        q_ids = {id(parameter) for parameter in loss.q_ensemble.q_params.parameters()}
+        model_optimizer_ids = {
+            id(parameter)
+            for group in trainer.optimization_stepper.optimizer_model.param_groups
+            for parameter in group["params"]
+        }
+        actor_optimizer_ids = {
+            id(parameter)
+            for group in trainer.optimization_stepper.optimizer_actor.param_groups
+            for parameter in group["params"]
+        }
+
+        planner_ids = {id(parameter) for parameter in planner.parameters()}
+        assert encoder_ids | policy_ids | q_ids <= planner_ids
+        assert encoder_ids <= model_optimizer_ids
+        assert (
+            model_optimizer_ids
+            == {id(parameter) for parameter in loss.world_model.parameters()} | q_ids
+        )
+        assert actor_optimizer_ids == policy_ids
+        assert not model_optimizer_ids & actor_optimizer_ids
+        for online, target in zip(
+            loss.q_ensemble.q_params.data.values(True, True),
+            loss.q_ensemble.target_q_params.data.values(True, True),
+        ):
+            assert online.data_ptr() != target.data_ptr()
+            torch.testing.assert_close(online, target, atol=0, rtol=0)
 
     @staticmethod
     def _resume_cfg(rotation_dir, budget, logger, resume=None):
@@ -2711,6 +3467,9 @@ class TestTrainerConfigs:
             logger=None,
             save_trainer_file=None,
             replay_buffer=None,
+            optimization_stepper=algorithm_configs.DefaultOptimizationStepperConfig(
+                compile={"backend": "eager"}
+            ),
         )
         config = OmegaConf.merge(
             OmegaConf.structured(config), OmegaConf.create({"telemetry": "minimal"})
@@ -2727,6 +3486,12 @@ class TestTrainerConfigs:
             def __init__(self, **kwargs):
                 self.kwargs = kwargs
 
+        options = {}
+        if "_execution_whitelist_" in inspect.signature(instantiate_config).parameters:
+            options[
+                "_execution_whitelist_"
+            ] = "torchrl.trainers.DefaultOptimizationStepper"
+        stepper = instantiate_config(config.optimization_stepper, **options)
         trainer = _make_onpolicy_trainer(
             CapturingTrainer,
             collector=collector,
@@ -2738,8 +3503,13 @@ class TestTrainerConfigs:
             replay_buffer=None,
             add_gae=False,
             telemetry=config.telemetry,
+            optimization_stepper=stepper,
         )
         assert trainer.kwargs["telemetry"] == "minimal"
+        assert isinstance(
+            trainer.kwargs["optimization_stepper"],
+            trainers_module.DefaultOptimizationStepper,
+        )
 
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     def test_a2c_trainer_config(self):
@@ -3007,6 +3777,52 @@ class TestTrainerConfigs:
         # implemented (Trainer.state_dict iterates registered modules).
         hook.load_state_dict(hook.state_dict())
 
+    @pytest.mark.parametrize("name", [None, "custom_name"])
+    def test_target_net_updater_hook_registration(self, name):
+        class OneBatchCollector:
+            init_random_frames = 0
+
+            def __iter__(self):
+                yield TensorDict({}, batch_size=[1])
+
+            def shutdown(self):
+                pass
+
+        class NoOpStepper(OptimizationStepper):
+            def step(self, trainer, sub_batch):
+                return TensorDict({"loss": torch.zeros(())}, [])
+
+        loss = DQNLoss(
+            TensorDictModule(torch.nn.Linear(1, 2), ["observation"], ["action_value"]),
+            action_space="one-hot",
+            delay_value=True,
+        )
+        with torch.no_grad():
+            for parameter in loss.value_network_params.values(True, True):
+                parameter.zero_()
+        updater = SoftUpdate(loss, eps=0.5)
+        with torch.no_grad():
+            for parameter in loss.value_network_params.values(True, True):
+                parameter.fill_(1)
+        trainer = Trainer(
+            collector=OneBatchCollector(),
+            total_frames=1,
+            frame_skip=1,
+            optim_steps_per_batch=1,
+            loss_module=loss,
+            optimization_stepper=NoOpStepper(),
+            progress_bar=False,
+        )
+        hook = TargetNetUpdaterHook(updater)
+        with pytest.warns(UserWarning, match="From v0.15.1"):
+            if name is None:
+                hook.register(trainer)
+            else:
+                hook.register(trainer, name=name)
+        trainer.train()
+        for target in loss.target_value_network_params.values(True, True):
+            torch.testing.assert_close(target, torch.full_like(target, 0.5))
+
     @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
     def test_ddpg_trainer_config(self):
         from torchrl.trainers.algorithms.configs.trainers import DDPGTrainerConfig
@@ -3147,6 +3963,221 @@ class TestTrainerConfigs:
         torch.testing.assert_close(trainer.loss_module.min_action, torch.tensor(-1.0))
         torch.testing.assert_close(trainer.loss_module.max_action, torch.tensor(1.0))
 
+    @staticmethod
+    def _tanh_normal_actor():
+        return ProbabilisticActor(
+            TensorDictModule(
+                torch.nn.Sequential(torch.nn.Linear(3, 2), NormalParamExtractor()),
+                in_keys=["observation"],
+                out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=TanhNormal,
+        )
+
+    @staticmethod
+    def _mock_collector():
+        collector = MagicMock(spec=AsyncCollector)
+        collector.total_frames = 16
+        collector._weight_sync_schemes = None
+        return collector
+
+    @pytest.mark.parametrize("with_critic", [True, False])
+    def test_ppo_trainer_networks_with_partial_loss(self, with_critic):
+        from hydra.utils import instantiate
+        from torchrl.objectives import ClipPPOLoss
+        from torchrl.trainers.algorithms.configs.trainers import PPOTrainerConfig
+
+        actor = self._tanh_normal_actor()
+        critic = (
+            ValueOperator(torch.nn.Linear(3, 1), in_keys=["observation"])
+            if with_critic
+            else None
+        )
+        cfg = PPOTrainerConfig(
+            collector=self._mock_collector,
+            total_frames=16,
+            optim_steps_per_batch=1,
+            loss_module=partial(ClipPPOLoss),
+            optimizer=partial(torch.optim.Adam, lr=1e-3),
+            actor_network=actor,
+            critic_network=critic,
+            replay_buffer=None,
+            logger=None,
+            save_trainer_file=None,
+            progress_bar=False,
+        )
+
+        with warnings.catch_warnings():
+            # experimental-trainer and deprecated-hook warnings
+            warnings.simplefilter("ignore")
+            trainer = instantiate(cfg)
+
+        assert trainer.loss_module.actor_network is actor
+        assert trainer.loss_module.critic_network is critic
+
+    @pytest.mark.parametrize("trainer_name", ["iql", "cql"])
+    def test_offline_trainer_networks_as_modules(self, trainer_name):
+        from hydra.utils import instantiate
+        from torchrl.objectives import CQLLoss, IQLLoss, SoftUpdate
+        from torchrl.trainers.algorithms.configs.trainers import (
+            CQLTrainerConfig,
+            IQLTrainerConfig,
+        )
+
+        networks = {
+            "actor_network": self._tanh_normal_actor(),
+            "qvalue_network": ValueOperator(
+                torch.nn.Linear(4, 1), in_keys=["observation", "action"]
+            ),
+        }
+        if trainer_name == "iql":
+            config_cls, loss = IQLTrainerConfig, partial(IQLLoss)
+            networks["value_network"] = ValueOperator(
+                torch.nn.Linear(3, 1), in_keys=["observation"]
+            )
+        else:
+            # The mocked collector has no action spec for CQL's target entropy.
+            config_cls = CQLTrainerConfig
+            loss = partial(CQLLoss, action_spec=Bounded(-1.0, 1.0, (1,)))
+        cfg = config_cls(
+            collector=self._mock_collector,
+            total_frames=16,
+            optim_steps_per_batch=1,
+            loss_module=loss,
+            optimizer=partial(torch.optim.Adam, lr=1e-3),
+            target_net_updater=partial(SoftUpdate, eps=0.99),
+            replay_buffer=None,
+            logger=None,
+            save_trainer_file=None,
+            progress_bar=False,
+            **networks,
+        )
+
+        with warnings.catch_warnings():
+            # experimental-trainer and deprecated-hook warnings
+            warnings.simplefilter("ignore")
+            trainer = instantiate(cfg)
+
+        assert trainer.loss_module.actor_network is networks["actor_network"]
+        if trainer_name == "iql":
+            assert trainer.loss_module.value_network is networks["value_network"]
+
+    def _sac_loss(self, value_network=False):
+        loss = SACLoss(
+            self._tanh_normal_actor(),
+            ValueOperator(MLP(4, 1, num_cells=[8]), in_keys=["observation", "action"]),
+            value_network=ValueOperator(
+                MLP(3, 1, num_cells=[8]), in_keys=["observation"]
+            )
+            if value_network
+            else None,
+            target_entropy=-1.0,
+        )
+        loss.make_value_estimator(gamma=0.9)
+        return loss
+
+    def _sac_config(self, config_name, loss_module=None, **kwargs):
+        return getattr(algorithm_configs, config_name)(
+            collector=self._mock_collector,
+            total_frames=16,
+            optim_steps_per_batch=1,
+            loss_module=self._sac_loss() if loss_module is None else loss_module,
+            target_net_updater=partial(SoftUpdate, eps=0.99),
+            replay_buffer=ReplayBuffer(storage=LazyTensorStorage(4)),
+            logger=None,
+            save_trainer_file=None,
+            progress_bar=False,
+            enable_logging=False,
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize(
+        "config_name,value_network",
+        [
+            ("SACTrainerConfig", False),
+            ("OfflineToOnlineTrainerConfig", False),
+            ("SACTrainerConfig", True),
+        ],
+    )
+    def test_sac_stepper_built_from_trainer_loss(self, config_name, value_network):
+
+        torch.manual_seed(0)
+        cfg = self._sac_config(
+            config_name,
+            loss_module=self._sac_loss(value_network=value_network),
+            optimizer=partial(torch.optim.SGD, lr=0.1),
+            actor_update_interval=2,
+            collector_policy=partial(TensorDictSequential),
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            trainer = instantiate_config(cfg)
+        assert trainer.optimizer is None
+        loss = trainer.loss_module
+        assert trainer.collector_policy[0] is loss.actor_network
+        batch = TensorDict(
+            {
+                "observation": torch.randn(8, 3),
+                "action": torch.rand(8, 1) * 2 - 1,
+                ("next", "observation"): torch.randn(8, 3),
+                ("next", "reward"): torch.randn(8, 1),
+                ("next", "done"): torch.zeros(8, 1, dtype=torch.bool),
+                ("next", "terminated"): torch.zeros(8, 1, dtype=torch.bool),
+            },
+            [8],
+        )
+        moved = []
+        for _ in range(2):
+            actor = loss.actor_network_params.detach().clone()
+            critic = loss.qvalue_network_params.detach().clone()
+            alpha = loss.log_alpha.detach().clone()
+            value = (
+                loss.value_network_params.detach().clone() if value_network else None
+            )
+            trainer.optimization_stepper.step(trainer, batch)
+            if value_network:
+                assert not (loss.value_network_params == value).all()
+            moved.append(
+                (
+                    not (loss.actor_network_params == actor).all(),
+                    not (loss.qvalue_network_params == critic).all(),
+                    not torch.equal(loss.log_alpha.detach(), alpha),
+                )
+            )
+        assert moved == [(True, True, True), (False, True, False)]
+
+    def test_sac_config_rejects_collector_policy_copy(self):
+
+        cfg = self._sac_config(
+            "SACTrainerConfig",
+            optimizer=partial(torch.optim.SGD, lr=0.1),
+            collector_policy=TensorDictSequential(self._tanh_normal_actor()),
+        )
+        with warnings.catch_warnings(), pytest.raises(
+            InstantiationException, match="not a copy"
+        ):
+            warnings.simplefilter("ignore")
+            instantiate_config(cfg)
+
+    def test_sac_config_rejects_stepper_of_another_loss(self):
+
+        other = self._sac_loss()
+        stepper = SACOptimizationStepper(
+            torch.optim.SGD(
+                other.qvalue_network_params.flatten_keys().values(), lr=0.1
+            ),
+            torch.optim.SGD(other.actor_network_params.flatten_keys().values(), lr=0.1),
+        )
+        cfg = self._sac_config(
+            "SACTrainerConfig", optimizer=None, optimization_stepper=stepper
+        )
+        with warnings.catch_warnings(), pytest.raises(
+            InstantiationException, match="not in the trainer's"
+        ):
+            warnings.simplefilter("ignore")
+            instantiate_config(cfg)
+
 
 _DQN_TRAINER_YAML = """
 defaults:
@@ -3262,6 +4293,29 @@ trainer:
 """
 
 
+_SOTA_DIR = Path(__file__).parents[1] / "sota-implementations"
+_SOTA_TRAINER_CONFIGS = sorted(
+    [
+        *_SOTA_DIR.glob("*_trainer/config/*.yaml"),
+        *_SOTA_DIR.glob("vla_grpo/config/*.yaml"),
+    ]
+)
+
+
+@pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
+@pytest.mark.parametrize(
+    "config_file",
+    _SOTA_TRAINER_CONFIGS,
+    ids=[f"{path.parents[1].name}/{path.stem}" for path in _SOTA_TRAINER_CONFIGS],
+)
+def test_sota_trainer_config_runs_in_output_dir(config_file):
+    """Every SOTA trainer config makes Hydra run in its own output dir, so runs don't share checkpoints and logs."""
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(config_dir=str(config_file.parent), version_base="1.3"):
+        cfg = compose(config_name=config_file.stem, return_hydra_config=True)
+    assert cfg.hydra.job.chdir is True
+
+
 @pytest.mark.skipif(not _has_hydra, reason="Hydra is not installed")
 @pytest.mark.skipif(not _has_gymnasium, reason="Gymnasium is not installed")
 @pytest.mark.skipif(
@@ -3276,7 +4330,8 @@ trainer:
 )
 class TestHydraParsing:
     @pytest.fixture(autouse=True, scope="module")
-    def init_hydra(self):
+    @classmethod
+    def init_hydra(cls):
         from hydra.core.global_hydra import GlobalHydra
 
         GlobalHydra.instance().clear()

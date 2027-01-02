@@ -11,6 +11,7 @@ import sys
 import warnings
 from functools import partial
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -24,6 +25,7 @@ from tensordict.nn import (
 )
 from torch import autograd, nn
 from torch.utils._pytree import tree_map
+from torchrl.data import OneHot
 from torchrl.modules import (
     IndependentNormal,
     OneHotCategorical,
@@ -156,6 +158,40 @@ def _map_all(*tensors_or_other, device):
 
 
 class TestTanhNormal:
+    def test_numpy_scalar_bounds_preserve_dtype(self):
+        dist = TanhNormal(torch.zeros(3), 0.5, low=np.float64(-2), high=np.float64(3))
+        assert dist.low.dtype == dist.high.dtype == torch.float64
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    @pytest.mark.parametrize("update", [False, True])
+    def test_cuda_graph_scalar_parameters(self, update):
+        loc = torch.zeros(8, 3, device="cuda")
+
+        def sample():
+            if update:
+                dist = TanhNormal(loc, 0.5, low=-2.0, high=3.0)
+                dist.update(loc, 0.75)
+            else:
+                dist = TanhNormal(loc, torch.ones_like(loc))
+            return dist.rsample_and_log_prob()
+
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            sample()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            actual = sample()
+        for seed in (1, 2):
+            loc.fill_(0.2 * seed)
+            torch.manual_seed(seed)
+            expected = sample()
+            torch.manual_seed(seed)
+            graph.replay()
+            torch.testing.assert_close(actual, expected)
+
     @pytest.mark.parametrize(
         "low", [-torch.ones(3), -1, 3 * torch.tensor([-1.0, -2.0, -0.5]), -0.1]
     )
@@ -384,6 +420,25 @@ class TestTanhNormal:
         assert mode.shape == loc.shape
         assert (mode.std(0).max() < 0.1).all(), mode.std(0)
 
+    @pytest.mark.parametrize("low, high", [(-1.0, 1.0), (-2.0, 3.0), (5.0, 10.0)])
+    def test_tanhnormal_tanh_loc_bounds(self, low, high):
+        # tanh_loc squashes the pre-tanh location; the bounds must not shift it
+        upscale = 5.0
+        loc = torch.tensor([-8.0, -0.5, 0.0, 0.5, 8.0], dtype=torch.double)
+        scale = torch.full_like(loc, 0.1)
+        dist = TanhNormal(
+            loc, scale, upscale=upscale, low=low, high=high, tanh_loc=True
+        )
+        expected = torch.tensor(
+            [
+                low
+                + (high - low) * (1 + math.tanh(upscale * math.tanh(x / upscale))) / 2
+                for x in loc.tolist()
+            ],
+            dtype=torch.double,
+        )
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+
     @pytest.mark.parametrize("event_dims", [0, 1, 2])
     def test_tanhnormal_event_dims(self, event_dims):
         scale = 1
@@ -578,6 +633,29 @@ class TestIndependentNormal:
 
 
 class TestTruncatedNormal:
+    def test_log_prob_fullgraph(self):
+        dist = TruncatedNormal(torch.zeros(3, 2), torch.ones(3, 2))
+        value = torch.tensor(
+            [[0.25, -0.5], [-1.25, 0.1], [0.4, 1.25]], requires_grad=True
+        )
+        eager = dist.log_prob(value)
+        compiled = torch.compile(dist.log_prob, backend="aot_eager", fullgraph=True)(
+            value
+        )
+
+        standard_normal = torch.distributions.Normal(0.0, 1.0)
+        normalizer = standard_normal.cdf(torch.tensor(1.0)) - standard_normal.cdf(
+            torch.tensor(-1.0)
+        )
+        expected = (standard_normal.log_prob(value[0]) - normalizer.log()).sum()
+        torch.testing.assert_close(compiled, eager)
+        torch.testing.assert_close(compiled[0], expected)
+        assert torch.isneginf(compiled[1:]).all()
+        grad = torch.autograd.grad(compiled[0], value)[0]
+        torch.testing.assert_close(
+            grad, torch.tensor([[-0.25, 0.5], [0.0, 0.0], [0.0, 0.0]])
+        )
+
     @pytest.mark.parametrize("device", get_default_devices())
     @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
     @pytest.mark.parametrize("tensor_bounds", [False, True])
@@ -1064,6 +1142,47 @@ class TestMaskedCategorical:
 
 
 class TestOneHotCategorical:
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("batch_shape", [(), (2,), (2, 3)])
+    @pytest.mark.parametrize("use_probs", [False, True])
+    def test_tied_mode(self, batch_shape, use_probs, device):
+        logits = torch.tensor(
+            [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 1.0, 2.0]], device=device
+        )
+        logits = logits.expand(*batch_shape, 3, 3)
+        params = {"probs": logits.softmax(-1)} if use_probs else {"logits": logits}
+        dist = OneHotCategorical(**params)
+        expected = F.one_hot(torch.tensor([0, 1, 2], device=device), 3).expand(
+            *batch_shape, 3, 3
+        )
+        torch.testing.assert_close(dist.mode, expected)
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+        torch.testing.assert_close(
+            dist.log_prob(dist.mode),
+            torch.distributions.Categorical(**params).log_prob(expected.argmax(-1)),
+        )
+
+    def test_ordinal_tied_mode(self):
+        dist = OneHotOrdinal(torch.zeros(3))
+        expected = torch.tensor([1, 0, 0])
+        torch.testing.assert_close(dist.mode, expected)
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+
+    @pytest.mark.parametrize("mask_type", ["unmasked", "dense"])
+    def test_tied_mode_compile(self, mask_type):
+        logits = torch.zeros(3)
+        if mask_type == "unmasked":
+            dist = OneHotCategorical(logits=logits)
+            expected = torch.tensor([1, 0, 0])
+        else:
+            dist = MaskedOneHotCategorical(
+                logits=logits, mask=torch.tensor([True, False, True])
+            )
+            expected = torch.tensor([1, 0, 0])
+        torch.testing.assert_close(dist.mode, expected)
+        compiled = torch.compile(lambda: dist.mode, backend="eager", fullgraph=True)
+        torch.testing.assert_close(compiled(), expected)
+
     def test_one_hot(self):
         torch.manual_seed(0)
         logits = torch.randn(1, 10)
@@ -1100,8 +1219,55 @@ class TestOneHotCategorical:
         s_b[s_b.detach().bool()].sum().backward()
         assert logits.grad is not None and logits.grad.norm() > 0
 
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("dist_cls", [OneHotCategorical, OneHotOrdinal])
+    def test_log_prob_spec_sample(self, dist_cls, device):
+        dist = dist_cls(torch.randn(4, 3, device=device))
+        action = OneHot(3, device=device).rand((4,))
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
 
 class TestMaskedOneHotCategorical:
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("sparse", [True, False])
+    def test_log_prob_spec_sample(self, sparse, device):
+        logits = torch.randn(4, 3, device=device)
+        mask = torch.tensor([True, False, True], device=device).expand(4, 3)
+        if sparse:
+            indices = torch.tensor([0, 2], device=device).expand(4, 2)
+            dist = MaskedOneHotCategorical(logits=logits, indices=indices)
+        else:
+            dist = MaskedOneHotCategorical(logits=logits, mask=mask)
+        action = OneHot(3, shape=(4, 3), device=device, mask=mask).rand()
+        assert action.dtype == torch.bool
+        torch.testing.assert_close(dist.log_prob(action), dist.log_prob(action.long()))
+
+    @pytest.mark.parametrize("device", get_default_devices())
+    @pytest.mark.parametrize("batch_shape", [(), (2,), (2, 3)])
+    @pytest.mark.parametrize("use_probs", [False, True])
+    @pytest.mark.parametrize("sparse", [False, True])
+    def test_tied_mode(self, batch_shape, use_probs, sparse, device):
+        logits = torch.tensor(
+            [[2.0, 9.0, 2.0, 0.0], [0.0, 9.0, 1.0, 2.0]], device=device
+        )
+        logits = logits.expand(*batch_shape, 2, 4)
+        params = {"probs": logits.softmax(-1)} if use_probs else {"logits": logits}
+        if sparse:
+            params["indices"] = torch.tensor([2, 0, 3], device=device).expand(
+                *batch_shape, 2, 3
+            )
+            expected_indices = torch.tensor([2, 3], device=device)
+        else:
+            params["mask"] = torch.tensor(
+                [True, False, True, True], device=device
+            ).expand(*batch_shape, 2, 4)
+            expected_indices = torch.tensor([0, 3], device=device)
+        dist = MaskedOneHotCategorical(**params)
+        expected = F.one_hot(expected_indices, 4).expand(*batch_shape, 2, 4)
+        torch.testing.assert_close(dist.mode, expected)
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+
     def test_errs(self):
         with pytest.raises(
             ValueError,
@@ -1853,6 +2019,30 @@ class TestLLMMaskedCategorical:
         masked_logits = dist.masked_logits
         expected_mode = masked_logits.argmax(dim=-1)
         torch.testing.assert_close(mode, expected_mode)
+
+    @pytest.mark.parametrize("token_level", [False, True])
+    def test_deterministic_sample_matches_mode(self, token_level):
+        """deterministic_sample must exist and equal the argmax of the masked logits."""
+        logits = torch.tensor(
+            [
+                [[1.0, 3.0, 2.0, 0.0], [4.0, 0.0, 1.0, 2.0], [0.0, 1.0, 5.0, 2.0]],
+                [[2.0, 0.0, 1.0, 4.0], [1.0, 6.0, 0.0, 2.0], [3.0, 1.0, 0.0, 2.0]],
+            ]
+        )
+        large_neg = torch.finfo(logits.dtype).min
+        if token_level:
+            mask = torch.ones_like(logits, dtype=torch.bool)
+            mask[0, 0, :2] = False
+            expected = logits.masked_fill(~mask, large_neg).argmax(dim=-1)
+        else:
+            mask = torch.ones(logits.shape[:-1], dtype=torch.bool)
+            mask[0, 0] = False
+            expected = logits.masked_fill(~mask.unsqueeze(-1), large_neg).argmax(dim=-1)
+
+        dist = LLMMaskedCategorical(logits=logits, mask=mask, ignore_index=-100)
+        torch.testing.assert_close(dist.mode, expected)
+        torch.testing.assert_close(dist.deterministic_sample, expected)
+        torch.testing.assert_close(dist.deterministic_sample, dist.mode)
 
     def test_entropy_correctness_position_level(self):
         """Test that entropy computation works correctly with position-level masking."""

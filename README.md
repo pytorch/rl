@@ -12,7 +12,7 @@
 <a href="https://pypi.org/project/torchrl-nightly"><img src="https://img.shields.io/pypi/v/torchrl-nightly?label=nightly" alt="pypi nightly version"></a>
 [![Downloads](https://static.pepy.tech/personalized-badge/torchrl?period=total&units=international_system&left_color=blue&right_color=orange&left_text=Downloads)](https://pepy.tech/project/torchrl)
 [![Downloads](https://static.pepy.tech/personalized-badge/torchrl-nightly?period=total&units=international_system&left_color=blue&right_color=orange&left_text=Downloads%20(nightly))](https://pepy.tech/project/torchrl-nightly)
-[![Discord Shield](https://dcbadge.vercel.app/api/server/cZs26Qq3Dd)](https://discord.gg/cZs26Qq3Dd)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/cZs26Qq3Dd)
 
 # TorchRL
 
@@ -50,21 +50,36 @@ shared-memory support, memmaps, lazy views, and `nn.Module` wrappers.
 [Examples](examples/) |
 [SOTA implementations](sota-implementations/)
 
-## Recent highlights
+## What's new in TorchRL 0.15
 
-TorchRL 0.13 and the preceding development cycle bring several user-visible
-improvements that are worth surfacing up front:
+TorchRL 0.15 introduces powerful new capabilities for robot learning, offline
+RL, data interoperability, and training at scale.
 
-- faster recurrent RL paths, including scan and Triton GRU/LSTM reset handling;
-- custom MuJoCo environments, satellite examples, and macro-control policies;
-- stronger multi-agent coverage through MAPPO, IPPO, `MultiAgentGAE`,
-  value-normalization utilities, and mixer configs;
-- better collector and replay-buffer ergonomics, including async prioritized
-  writes, ordered storage access, compact observations, HER, and optional CUDA
-  wheels for CUDA-based prioritized replay-buffer kernels;
-- new transforms and value-estimator improvements such as `ActionScaling`,
-  `FlattenAction`, `NextObservationDelta`, compact shifted estimators, and
-  chunked forwards.
+- **Robotics and deployment.** Use MuJoCo Menagerie and MicroDuck environments,
+  compose low-level controllers, and export TensorDict policies to ONNX.
+  [Menagerie example](examples/menagerie/) ·
+  [Low-level control tutorial](tutorials/sphinx-tutorials/low_level_controller.py)
+- **Model-based and offline RL.** TD-MPC2, Flow Q-Learning, and Transitive RL
+  provide components and training implementations for control and offline RL.
+  [TD-MPC2](sota-implementations/tdmpc2_trainer/) ·
+  [FQL](sota-implementations/fql/) ·
+  [Transitive RL](sota-implementations/transitive_rl/)
+- **PyTorch and dataset interoperability.** Use `buffer.as_dataset()` with a
+  PyTorch `DataLoader`, or `buffer.export(...)` to exchange trajectory data
+  with LeRobot and Hugging Face Datasets.
+  [PyTorch data integration](docs/source/reference/data_replaybuffers.rst) ·
+  [LeRobot tutorial](tutorials/sphinx-tutorials/lerobot_export.py)
+- **Data collection.** Use `replay_write_mode="trajectory"` to write complete
+  episodes to replay, with new readiness and policy-version controls.
+  [Collectors and execution models](#collectors-and-execution-models)
+- **Evaluation and checkpointing.** Evaluate across environments, schedule
+  evaluation during training, and resume supported recipes from checkpoints.
+  [Evaluation](docs/source/reference/collectors_eval.rst) ·
+  [Checkpointing](docs/source/reference/checkpoint.rst)
+- **Sequence models and RLHF.** Build Transformer-based policies and train
+  reward models from preference data.
+  [Transformer example](examples/agents/transformer_actor.py) ·
+  [Reward-model recipe](sota-implementations/reward_model_training/)
 
 ## A quick mental model
 
@@ -96,10 +111,13 @@ import torch
 from tensordict.nn import TensorDictModule
 from torch import nn
 
-from torchrl.envs import PendulumEnv, StepCounter, TransformedEnv
+from torchrl.envs import PendulumEnv, Stack, StepCounter, TransformedEnv
 
-# A PyTorch-native environment with an ordinary transform stack.
 env = TransformedEnv(PendulumEnv(), StepCounter(max_steps=200))
+# Stack the angle and angular velocity for the policy, keeping both keys for env.step.
+env.append_transform(
+    Stack(in_keys=["th", "thdot"], out_key="observation", del_keys=False)
+)
 
 # Policies are regular nn.Modules wrapped with explicit TensorDict keys.
 policy = TensorDictModule(
@@ -160,18 +178,22 @@ job runs for hours.
 
 Environment support includes:
 
-- PyTorch-native environments such as `PendulumEnv` and custom MuJoCo tasks.
+- PyTorch-native environments such as `PendulumEnv`, and custom MuJoCo tasks
+  built on `MujocoEnv`.
 - Wrappers for Gymnasium, Gym, DM Control, Brax, Jumanji, PettingZoo, VMAS,
   OpenSpiel, Safety-Gymnasium, Isaac Lab, and other optional libraries.
 - `SerialEnv`, `ParallelEnv`, and batched wrappers for local vectorization and
   multiprocessing.
 - Environment transforms for observation normalization, image conversion,
-  reward transforms, action masking, action scaling, auto-reset, frame stacking,
-  state reconstruction, and more.
+  reward transforms, action masking, action scaling (`ActionScaling`), action
+  flattening (`FlattenAction`), auto-reset, frame stacking, state reconstruction,
+  and more.
 
 Transforms are first-class TorchRL modules. They can run on-device, participate
 in specs, and be inserted, removed, or composed without wrapping the whole
 environment in opaque adapter layers.
+[Macro-control primitives](docs/source/reference/macro_primitives.rst) expand
+high-level commands into sequences of low-level actions.
 
 ```python
 from torchrl.envs import Compose, DoubleToFloat, ObservationNorm, TransformedEnv
@@ -217,13 +239,63 @@ For larger jobs, the collector family adds async execution, multiple worker
 processes, weight updaters, evaluator loops, profiling hooks, and fake-data
 helpers for testing downstream code without stepping an expensive environment.
 
+TorchRL 0.14 made it easier to scale data collection across local processes and
+distributed workers through a shared `Collector` API. For example, if `make_env`
+creates an environment, use multiple local processes with:
+
+```python
+multi_collector = Collector(
+    make_env, policy, num_collectors=4, sync=True, frames_per_batch=1024
+)
+```
+
+Here `sync=True` waits for all four workers. This call returns a
+`MultiSyncCollector`, the implementation that manages synchronous worker
+processes.
+
+The same `Collector` API supports several execution modes:
+
+- **Single process:** `Collector(make_env, policy, ...)` collects in the current
+  process.
+- **Synchronous workers:** `num_collectors=4, sync=True` collects across four
+  local workers and waits for each when forming a batch.
+- **Asynchronous workers:** `num_collectors=4, sync=False` receives data as
+  workers finish.
+- **Distributed workers:** `backend="ray"`, `"rpc"`, or `"distributed"` selects
+  a distributed execution backend.
+
+For asynchronous environment stepping and batched policy inference,
+`AsyncBatchedCollector` combines an `AsyncEnvPool`, which runs environments
+independently, with an inference server that groups their policy requests:
+
+```python
+from torchrl.collectors import AsyncBatchedCollector
+
+collector = AsyncBatchedCollector(
+    [make_env] * 4, policy=policy, frames_per_batch=1024, env_backend="threading"
+)
+```
+
+The async collector can also write to replay in the background. In 0.15,
+`replay_write_mode="trajectory"` writes complete episodes to replay,
+`buffer.sample(wait=True)` waits for sampleable data on supported buffers, and
+`multi_collector.worker_policy_versions()` reports each worker's policy version
+when `track_policy_version=True`.
+
+See [collector APIs](docs/source/reference/collectors_single.rst),
+[distributed collectors](docs/source/reference/collectors_distributed.rst),
+[async environments](docs/source/reference/envs_vectorized.rst), and
+[collectors and replay](docs/source/reference/collectors_replay.rst).
+
 ### Replay buffers and offline data
 
 TorchRL replay buffers are modular: storage, sampler, writer, collate function,
 transforms, prefetching, priority updates, and device movement are separate
 pieces. That makes it possible to use the same interface for simple in-memory
 replay, memmap-backed storage, prioritized replay, CUDA-aware sampling, offline
-datasets, HER, or custom storage layouts.
+datasets, or custom storage layouts. `HERReplayBuffer` relabels goals for
+goal-conditioned RL. For compact observations, `NextObservationDelta` and
+`NextStateReconstructor` support reconstruction when sampling from replay.
 
 ```python
 from torchrl.data import LazyMemmapStorage, TensorDictPrioritizedReplayBuffer
@@ -322,13 +394,14 @@ losses and modules declare which keys they use.
 
 TorchRL supports multi-agent environments and algorithms through VMAS,
 PettingZoo, Melting Pot, SMACv2, OpenSpiel, multi-agent trainers, and dedicated
-objectives. The 0.13 line adds MAPPO, IPPO, `MultiAgentGAE`, `ValueNorm`,
+objectives including MAPPO and IPPO, as well as `MultiAgentGAE`, `ValueNorm`,
 `PopArtValueNorm`, `RunningValueNorm`, and cross-agent critic utilities.
 
 The same component style also covers model-based and imitation-learning work:
 Dreamer/DreamerV3 objectives and RSSM modules, Decision Transformer components,
-behavior cloning losses, and ACT-style action chunking all share the same
-TensorDict and key-dispatch conventions as the online RL algorithms.
+`BCLoss` for behavior cloning, and `ACTModel` with `ACTLoss` for action chunking
+all share the same TensorDict and key-dispatch conventions as the online RL
+algorithms.
 
 ### Additional specialized workflows
 
@@ -349,54 +422,11 @@ Performance-sensitive areas include:
 
 - vectorized return and advantage computation;
 - recurrent GRU/LSTM reset handling with scan and Triton backends;
-- compact sequence layouts for recurrent value estimation;
+- compact sequence layouts for recurrent value estimation, shifted value
+  estimation, and chunked value-network forwards;
 - async collectors and policy weight synchronization;
 - prioritized replay and CUDA-aware replay-buffer paths;
 - memmap-backed data movement for large offline or distributed jobs.
-
-## What is new in TorchRL 0.13
-
-TorchRL 0.13 is a broad release. The most impactful changes are in recurrent
-RL performance, MuJoCo-native workflows, multi-agent training, model-based and
-imitation-learning components, replay/collector throughput, and compatibility
-with old or optional dependency stacks.
-
-### Recurrent RL
-
-- Triton and scan recurrent backends for GRU/LSTM reset handling.
-- Recurrent integration tests and a recurrent state lifecycle guide.
-- Compact and shifted value-estimator improvements, chunked forwards, and a
-  dynamic value-estimator registry across loss modules.
-- Recurrent matmul precision controls exposed through public module utilities.
-
-### MuJoCo, robotics, and macro control
-
-- Custom MuJoCo environments with selectable physics backends.
-- New `MujocoEnv` task base plus locomotion tasks, `SatelliteEnv`, and
-  `CubeBowlEnv`.
-- Satellite MuJoCo SAC examples.
-- Macro-control primitives and tutorials for low-frequency semantic actions
-  expanded into multi-step low-level control sequences.
-
-### Multi-agent, imitation, and model-based RL
-
-- MAPPO and IPPO losses.
-- `MultiAgentGAE` and value-normalization utilities.
-- DreamerV3 losses and RSSM V3 modules.
-- `BCLoss`, `ACTLoss`, and `ACTModel` for behavior cloning and action chunking.
-- QMIX/VDN trainer configuration support and improved multi-agent trainer
-  ergonomics.
-
-### Data, transforms, and compatibility
-
-- HER support through `HERReplayBuffer` and `HindsightStrategy`.
-- Action and observation transforms such as `ActionScaling`, `FlattenAction`,
-  `ExpandAs`, `NextObservationDelta`, `NextStateReconstructor`, and
-  `TerminateTransform`.
-- Async prioritized replay-buffer writes, ordered read/write APIs, optional
-  trajectory IDs, compact observations, and safer collector weight syncs.
-- Compatibility fixes across Gym/Atari, PettingZoo, Robohive, optional
-  dependency, setup, documentation, vLLM, and SGLang workflows.
 
 ## Where to start
 
@@ -414,7 +444,9 @@ with old or optional dependency stacks.
 
 ## Installation
 
-TorchRL 0.13 targets Python 3.10+, PyTorch 2.1+, and TensorDict 0.13.x.
+TorchRL targets Python 3.10+, PyTorch 2.11+, and TensorDict 0.15.x (0.15.2 or later) or 0.16.x.
+PyTorch 2.15 requires Python 3.11+, so the Python 3.10 wheels are built against
+PyTorch 2.14.
 
 Install the stable release:
 
@@ -427,10 +459,10 @@ prioritized replay buffers and workloads that do not use prioritized replay.
 Starting with TorchRL 0.13, Linux CUDA wheels are also published for users who
 want the CUDA-based prioritized replay-buffer implementations. Install the
 CUDA wheel from the PyTorch wheel index that matches your PyTorch CUDA runtime
-(replace `cu128` with the CUDA build you use):
+(replace `cu132` with the CUDA build you use):
 
 ```bash
-pip install "torchrl==0.14.0+cu128" --extra-index-url https://download.pytorch.org/whl/cu128
+pip install "torchrl==0.15.0+cu132" --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
 The CUDA wheel is optional: if you do not need CUDA prioritized replay buffers,
@@ -557,11 +589,10 @@ issue to you.
 
 ### Trusted collaborators
 
-TorchRL is maintained by [Vincent Moens (`vmoens`)](https://github.com/vmoens).
+TorchRL is maintained by [Vincent Moens (`vmoens`)](https://github.com/vmoens), [Achintya Paningapalli (`theap06`)](https://github.com/theap06), and [Ben Sprenger (`bsprenger`)](https://github.com/bsprenger).
 The following trusted collaborators are also available for review guidance and
 contributor advice:
 
-- [`theap06`](https://github.com/theap06)
 - [`coder-jayp`](https://github.com/coder-jayp)
 
 If you would like to be added to this list, reach out to

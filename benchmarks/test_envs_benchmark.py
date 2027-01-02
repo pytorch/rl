@@ -17,9 +17,11 @@ from torchrl.data import Bounded, Composite
 from torchrl.envs import (
     AsyncEnvPool,
     ClosedLoopMultiAction,
+    FixedBatchedInference,
     LastAction,
     MultiAction,
     ParallelEnv,
+    RandomCropTensorDict,
     SerialEnv,
     step_mdp,
     StepCounter,
@@ -428,6 +430,51 @@ def test_async_env_pool_per_env_dispatch(benchmark, exchange):
             pool._maybe_shutdown()
 
 
+@pytest.mark.parametrize("exchange", ["queue", "shm"])
+def test_async_env_pool_rollout(benchmark, exchange):
+    """Full-batch step cost of AsyncEnvPool through env.rollout with free envs."""
+    with set_capture_non_tensor_stack(False):
+        pool = AsyncEnvPool(
+            [ContinuousActionVecMockEnv] * ASYNC_POOL_DISPATCH_ENVS,
+            backend="multiprocessing",
+            exchange=exchange,
+        )
+        try:
+            benchmark.extra_info["num_envs"] = ASYNC_POOL_DISPATCH_ENVS
+            rollout = benchmark.pedantic(
+                pool.rollout,
+                args=(100,),
+                kwargs={"break_when_any_done": False},
+                rounds=5,
+                warmup_rounds=1,
+                iterations=1,
+            )
+            benchmark.extra_info["transitions"] = rollout.numel()
+        finally:
+            pool._maybe_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("backend", "exchange"),
+    [("threading", "queue"), ("multiprocessing", "queue"), ("multiprocessing", "shm")],
+)
+def test_async_env_pool_batched_child_rollout(benchmark, backend, exchange):
+    """Full-batch rollouts when each child runs eight simulators."""
+    with set_capture_non_tensor_stack(False):
+        pool = AsyncEnvPool(
+            [partial(CountingEnv, batch_size=(8,), max_steps=10_000)] * 4,
+            backend=backend,
+            exchange=exchange,
+        )
+        try:
+            rollout = benchmark.pedantic(
+                pool.rollout, args=(32,), rounds=5, warmup_rounds=1
+            )
+            benchmark.extra_info["transitions"] = rollout.numel()
+        finally:
+            pool.close()
+
+
 # Note: the queue exchange is deliberately not parametrized here. At 32
 # workers the queue path hangs during setup/reset with the spawn start method
 # (macOS-confirmed; tracked for a fix in the AsyncEnvPool v2 sequence). The
@@ -573,6 +620,29 @@ def test_last_action_step(benchmark):
         return env.step(td.clone())
 
     benchmark(_step)
+
+
+@pytest.mark.parametrize("length", [128, 4096])
+def test_random_crop_masked(benchmark, length):
+    steps = torch.arange(length).expand(256, length)
+    lengths = torch.linspace(32, length, 256).long().unsqueeze(-1)
+    batch = TensorDict({"step": steps, "mask": steps < lengths}, [256, length])
+    crop = RandomCropTensorDict(32, mask_key="mask")
+    benchmark(crop, batch)
+
+
+def test_fixed_batched_inference_overhead(benchmark):
+    """Per-call overhead of the fixed-shape inference helper (CPU path).
+
+    A trivial policy over small observations, so the round time is dominated
+    by staging (key selection, padded copy, mask) rather than compute.
+    """
+    policy = TensorDictModule(
+        torch.nn.Linear(4, 2), in_keys=["obs"], out_keys=["action"]
+    )
+    helper = FixedBatchedInference(policy, "cpu", bucket_sizes=[64])
+    batch = TensorDict({"obs": torch.randn(48, 4)}, batch_size=[48])
+    benchmark(helper, batch)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from tensordict import (
     unravel_key,
     unravel_key_list,
 )
-from tensordict.utils import _zip_strict, NestedKey
+from tensordict.utils import NestedKey
 
 from torchrl.data.tensor_specs import Composite, TensorSpec
 from torchrl.envs.transforms.utils import _set_missing_tolerance
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 else:
     Self = Any
 
-from torchrl.envs.transforms._base import Transform
+from torchrl.envs.transforms._base import _key_is_under, Transform
 
 __all__ = [
     "ExcludeTransform",
@@ -47,6 +47,11 @@ class ExcludeTransform(Transform):
             not present, it is simply ignored.
         inverse (bool, optional): if ``True``, the exclusion will occur during the ``inv`` call.
             Defaults to ``False``.
+
+    .. note:: With ``inverse=True`` the excluded entries are hidden from the ``_step`` of
+        every transform of the chain, so a stateful transform (e.g.
+        :class:`~torchrl.envs.RewardSum`) cannot keep its state under an excluded key,
+        wherever it is placed: building such a chain emits a ``FutureWarning`` and will raise a ``ValueError`` in v0.17.
 
     Examples:
         >>> import gymnasium
@@ -95,6 +100,11 @@ class ExcludeTransform(Transform):
         if self.inverse:
             return tensordict.exclude(*self.excluded_keys)
         return tensordict
+
+    def _inv_drops_key(self, key: NestedKey) -> bool:
+        return self.inverse and any(
+            _key_is_under(key, excluded) for excluded in self.excluded_keys
+        )
 
     forward = _call
 
@@ -261,6 +271,12 @@ class RenameTransform(Transform):
             with a different name rather than being renamed. This allows for
             renaming immutable entries such as ``"reward"`` and ``"done"``.
 
+    .. note:: With ``create_copy=False``, the inverse pass renames the ``out_keys_inv``
+        entries back to ``in_keys_inv``, so they are hidden from the ``_step`` of
+        every transform of the chain. A stateful transform (e.g.
+        :class:`~torchrl.envs.RewardSum`) cannot keep its state under such a key:
+        building such a chain emits a ``FutureWarning`` and will raise a ``ValueError`` in v0.17.
+
     Examples:
         >>> from torchrl.envs.libs.gym import GymEnv
         >>> env = TransformedEnv(
@@ -327,7 +343,7 @@ class RenameTransform(Transform):
             out = next_tensordict.select(
                 *self.in_keys, strict=not self._missing_tolerance
             )
-            for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+            for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
                 try:
                     out.rename_key_(in_key, out_key)
                 except KeyError:
@@ -335,7 +351,7 @@ class RenameTransform(Transform):
                         raise
             next_tensordict = next_tensordict.update(out)
         else:
-            for in_key, out_key in _zip_strict(self.in_keys, self.out_keys):
+            for in_key, out_key in zip(self.in_keys, self.out_keys, strict=True):
                 try:
                     next_tensordict.rename_key_(in_key, out_key)
                 except KeyError:
@@ -351,13 +367,20 @@ class RenameTransform(Transform):
         with _set_missing_tolerance(self, True):
             return self._call(tensordict_reset)
 
+    def _inv_drops_key(self, key: NestedKey) -> bool:
+        return not self.create_copy and any(
+            _key_is_under(key, out_key) for out_key in self.out_keys_inv
+        )
+
     def _inv_call(self, tensordict: TensorDictBase) -> TensorDictBase:
         # no in-place modif
         if self.create_copy:
             out = tensordict.select(
                 *self.out_keys_inv, strict=not self._missing_tolerance
             )
-            for in_key, out_key in _zip_strict(self.in_keys_inv, self.out_keys_inv):
+            for in_key, out_key in zip(
+                self.in_keys_inv, self.out_keys_inv, strict=True
+            ):
                 try:
                     out.rename_key_(out_key, in_key)
                 except KeyError:
@@ -366,7 +389,9 @@ class RenameTransform(Transform):
 
             tensordict = tensordict.update(out)
         else:
-            for in_key, out_key in _zip_strict(self.in_keys_inv, self.out_keys_inv):
+            for in_key, out_key in zip(
+                self.in_keys_inv, self.out_keys_inv, strict=True
+            ):
                 try:
                     tensordict.rename_key_(out_key, in_key)
                 except KeyError:

@@ -25,14 +25,13 @@ from warnings import warn
 
 import torch
 from tensordict import (
+    is_leaf_nontensor,
     is_tensor_collection,
     LazyStackedTensorDict,
     TensorDict,
     TensorDictBase,
     unravel_key,
 )
-from tensordict.base import _is_leaf_nontensor
-from tensordict.utils import _zip_strict
 from torch import multiprocessing as mp
 
 from torchrl._utils import (
@@ -1098,7 +1097,9 @@ class BatchedEnvBase(EnvBase):
                 raise RuntimeError(
                     f"len(kwargs) and num_workers mismatch, got {len(kwargs)} and {self.num_workers}."
                 )
-            for _kwargs, _new_kwargs in _zip_strict(self.create_env_kwargs, kwargs):
+            for _kwargs, _new_kwargs in zip(
+                self.create_env_kwargs, kwargs, strict=True
+            ):
                 _kwargs.update(_new_kwargs)
 
     def _get_in_keys_to_exclude(self, tensordict):
@@ -1612,6 +1613,11 @@ class SerialEnv(BatchedEnvBase):
         for idx, env in enumerate(self._envs):
             env.load_state_dict(state_dict[f"worker{idx}"], **kwargs)
 
+    @_check_start
+    def _dump_transform(self, **kwargs: Any) -> None:
+        for env in self._envs:
+            env._dump_transform(**kwargs)
+
     def _shutdown_workers(self) -> None:
         if not self.is_closed:
             for env in self._envs:
@@ -1857,7 +1863,7 @@ class SerialEnv(BatchedEnvBase):
                 filter_empty=True,
                 device=result.device,
                 batch_size=result.batch_size,
-                is_leaf=_is_leaf_nontensor,
+                is_leaf=is_leaf_nontensor,
                 default=None,
             )
 
@@ -2417,7 +2423,7 @@ class ParallelEnv(BatchedEnvBase, metaclass=_PEnvMeta):
                 filter_empty=True,
                 device=result.device,
                 batch_size=result.batch_size,
-                is_leaf=_is_leaf_nontensor,
+                is_leaf=is_leaf_nontensor,
                 default=None,
             )
 
@@ -2821,7 +2827,7 @@ class ParallelEnv(BatchedEnvBase, metaclass=_PEnvMeta):
                 filter_empty=True,
                 device=result.device,
                 batch_size=result.batch_size,
-                is_leaf=_is_leaf_nontensor,
+                is_leaf=is_leaf_nontensor,
                 default=None,
             )
 
@@ -2986,7 +2992,7 @@ class ParallelEnv(BatchedEnvBase, metaclass=_PEnvMeta):
                 filter_empty=True,
                 device=result.device,
                 batch_size=result.batch_size,
-                is_leaf=_is_leaf_nontensor,
+                is_leaf=is_leaf_nontensor,
                 default=None,
             )
 
@@ -3209,11 +3215,16 @@ class ParallelEnv(BatchedEnvBase, metaclass=_PEnvMeta):
         return out
 
     @_check_start
+    def _dump_transform(self, **kwargs: Any) -> None:
+        # Only the workers know whether they have a transform to dump.
+        _dispatch_caller_parallel("_dump_transform", self)(**kwargs)
+
+    @_check_start
     def _shutdown_workers(self) -> None:
         try:
             if self.is_closed:
                 raise RuntimeError(
-                    "calling {self.__class__.__name__}._shutdown_workers only allowed when env.is_closed = False"
+                    f"calling {self.__class__.__name__}._shutdown_workers only allowed when env.is_closed = False"
                 )
             if self._metadata_from_workers:
                 # Expensive native environments may retain renderer resources

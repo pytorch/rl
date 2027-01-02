@@ -5,6 +5,7 @@
 
 from torchrl.objectives.a2c import A2CLoss
 from torchrl.objectives.act import ACTLoss
+from torchrl.objectives.amp import AMPLoss
 from torchrl.objectives.bc import BCLoss
 from torchrl.objectives.common import add_random_module, AUTO_LOSS_MASK_KEYS, LossModule
 from torchrl.objectives.cql import CQLLoss, DiscreteCQLLoss
@@ -31,6 +32,7 @@ from torchrl.objectives.dreamer_v3 import (
     two_hot_decode,
     two_hot_encode,
 )
+from torchrl.objectives.fql import FQLLoss
 from torchrl.objectives.gail import GAILLoss
 from torchrl.objectives.iql import DiscreteIQLLoss, IQLLoss
 from torchrl.objectives.multiagent import IPPOLoss, MAPPOLoss, QMixerLoss
@@ -42,7 +44,9 @@ from torchrl.objectives.rnd import RNDLoss
 from torchrl.objectives.sac import DiscreteSACLoss, SACLoss
 from torchrl.objectives.td3 import TD3Loss
 from torchrl.objectives.td3_bc import TD3BCLoss
+from torchrl.objectives.tdmpc2 import TdMpc2Loss
 from torchrl.objectives.tqc import TQCLoss
+from torchrl.objectives.transitive_q import TransitiveQLoss
 from torchrl.objectives.utils import (
     default_value_kwargs,
     distance_loss,
@@ -61,8 +65,10 @@ from torchrl.objectives.world_model_loss import WorldModelLoss
 __all__ = [
     "A2CLoss",
     "ACTLoss",
+    "AMPLoss",
     "BCLoss",
     "CQLLoss",
+    "FQLLoss",
     "DiffusionBCLoss",
     "ClipPPOLoss",
     "CrossQLoss",
@@ -98,7 +104,9 @@ __all__ = [
     "SACLoss",
     "SoftUpdate",
     "TD3BCLoss",
+    "TransitiveQLoss",
     "TD3Loss",
+    "TdMpc2Loss",
     "TargetNetUpdater",
     "TQCLoss",
     "ValueEstimators",

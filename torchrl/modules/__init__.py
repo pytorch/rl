@@ -67,9 +67,11 @@ from .models import (
     RSSMRollout,
     RSSMRolloutV3,
     RSSMStateEstimatorV3,
+    SimplicialNormalization,
     Squeeze2dLayer,
     SqueezeLayer,
     SymExpTwoHot,
+    TdMpc2QEnsemble,
     VDNMixer,
 )
 from .tensordict_module import (
@@ -95,6 +97,7 @@ from .tensordict_module import (
     GRU,
     GRUCell,
     GRUModule,
+    InterventionModule,
     LMHeadActorValueOperator,
     LowLevelController,
     LSTM,
@@ -130,7 +133,11 @@ from .tensordict_module.exploration import (
     RandomPolicy,
     set_exploration_modules_spec_from_env,
 )
-from .utils import get_env_transforms_from_module, get_primers_from_module
+from .utils import (
+    export_onnx_policy,
+    get_env_transforms_from_module,
+    get_primers_from_module,
+)
 from .value_norm import (
     PercentileValueNorm,
     PopArtValueNorm,
@@ -144,7 +151,12 @@ from .value_transforms import (
     SymLogValueTransform,
     ValueTransform,
 )
-from .planners import CEMPlanner, MPCPlannerBase, MPPIPlanner  # usort:skip
+from .planners import (
+    CEMPlanner,
+    MPCPlannerBase,
+    MPPIPlanner,
+    TdMpc2Planner,
+)  # usort:skip
 from .mcts import (  # usort:skip
     EXP3Score,
     MCTSScore,
@@ -196,6 +208,7 @@ __all__ = [
     "DreamerV3MLP",
     "DuelingCnnDQNet",
     "EGreedyModule",
+    "InterventionModule",
     "GPWorldModel",
     "FlowMatchingPolicy",
     "FlowMatchingModel",
@@ -224,7 +237,6 @@ __all__ = [
     "MaskedOneHotCategorical",
     "MultiAgentConvNet",
     "MultiAgentMLP",
-    "LLMMaskedCategorical",
     "MultiAgentNetBase",
     "MultiStepActorWrapper",
     "NoisyLazyLinear",
@@ -267,7 +279,10 @@ __all__ = [
     "Squeeze2dLayer",
     "SqueezeLayer",
     "SignedHyperbolicValueTransform",
+    "SimplicialNormalization",
     "SymExpTwoHot",
+    "TdMpc2QEnsemble",
+    "TdMpc2Planner",
     "SymLogValueTransform",
     "TanhDelta",
     "TanhModule",
@@ -287,6 +302,7 @@ __all__ = [
     "WorldModelWrapper",
     "distributions_maps",
     "functional",
+    "export_onnx_policy",
     "get_env_transforms_from_module",
     "get_primers_from_module",
     "get_recurrent_matmul_precision",

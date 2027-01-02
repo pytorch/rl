@@ -2,7 +2,7 @@
 
 pip install --upgrade setuptools packaging
 ${CONDA_RUN} pip install "pybind11[global]"
-${CONDA_RUN} pip install cloudpickle importlib_metadata numpy orjson "pyvers>=0.2.3,<0.3.0"
+${CONDA_RUN} pip install cloudpickle importlib_metadata numpy 'orjson; python_version < "3.13"' "pyvers>=0.2.3,<0.3.0"
 
 # Determine tensordict installation source based on branch/tag
 # - release/* branches or release tags: use PyPI stable release
@@ -29,3 +29,13 @@ install_tensordict() {
 }
 
 install_tensordict
+
+# TODO: Remove this PyPI fallback once test-infra drops the Python 3.15
+# smoke-test index restriction from https://github.com/pytorch/test-infra/pull/8357
+if [[ ${PYTHON_VERSION:-} == 3.15* && -n ${BUILD_ENV_FILE:-} ]]; then
+    cat >> "${BUILD_ENV_FILE}" <<'EOF'
+if [[ -n ${SMOKE_TEST_SCRIPT:-} ]]; then
+    export PIP_EXTRA_INDEX_URL="${PIP_EXTRA_INDEX_URL:+${PIP_EXTRA_INDEX_URL} }https://pypi.org/simple"
+fi
+EOF
+fi

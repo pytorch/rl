@@ -27,6 +27,7 @@ import torch
 import torchrl.collectors._multi_base
 import torchrl.collectors._runner
 import torchrl.collectors.distributed.generic as distributed_generic
+import torchrl.weight_update._shared
 from packaging import version
 from pyvers import implement_for
 from tensordict import (
@@ -43,7 +44,7 @@ from tensordict.nn import (
     TensorDictModuleBase,
     TensorDictSequential,
 )
-from torch import nn
+from torch import multiprocessing as mp, nn
 from torchrl import service_backend
 from torchrl._utils import (
     _make_ordinal_device,
@@ -93,6 +94,7 @@ from torchrl.envs import (
     EnvCreator,
     InitTracker,
     ParallelEnv,
+    PendulumEnv,
     SerialEnv,
     StepCounter,
     Transform,
@@ -115,6 +117,7 @@ from torchrl.modules import (
     SafeModule,
     TanhNormal,
 )
+from torchrl.objectives.value import GAE
 from torchrl.testing import (
     CARTPOLE_VERSIONED,
     check_rollout_consistency_multikey_env,
@@ -1834,7 +1837,8 @@ class TestCollectorGeneric:
                     b3 = data
                 else:
                     break
-            assert_allclose_td(b1, b2)
+            traj_ids = ("collector", "traj_ids")
+            assert_allclose_td(b1.exclude(traj_ids), b2.exclude(traj_ids))
             with pytest.raises(AssertionError):
                 assert_allclose_td(b1, b3)
         finally:
@@ -1860,6 +1864,25 @@ class TestCollectorGeneric:
         with pytest.raises(RuntimeError):
             for _ in collector:
                 break
+
+    def test_async_env_that_errors_with_healthy_worker(self):
+        """A dead worker stops MultiAsyncCollector even while another worker keeps producing."""
+        frames_per_batch = 20
+        total_frames = 100_000
+        collector = MultiAsyncCollector(
+            [ContinuousActionVecMockEnv, EnvThatErrorsAfter10Iters],
+            policy=RandomPolicy(EnvThatErrorsAfter10Iters().action_spec),
+            frames_per_batch=frames_per_batch,
+            total_frames=total_frames,
+        )
+        n_batches = 0
+        try:
+            with pytest.raises(RuntimeError, match="worker 1"):
+                for _ in collector:
+                    n_batches += 1
+        finally:
+            collector.shutdown()
+        assert n_batches < total_frames // frames_per_batch
 
     @retry(AssertionError, tries=10, delay=0)
     @pytest.mark.parametrize("to", [3, 10])
@@ -2662,7 +2685,15 @@ if __name__ == "__main__":
     )
     @pytest.mark.parametrize(
         "weight_sync_scheme",
-        [None, MultiProcessWeightSyncScheme, SharedMemWeightSyncScheme],
+        [
+            None,
+            MultiProcessWeightSyncScheme,
+            SharedMemWeightSyncScheme,
+            pytest.param(
+                functools.partial(SharedMemWeightSyncScheme, atomic=True),
+                id="SharedMemWeightSyncScheme-atomic",
+            ),
+        ],
     )
     # @pytest.mark.skipif(not torch.cuda.is_available() and not torch.mps.is_available(), reason="no cuda/mps device found")
     def test_update_weights(self, use_async, cudagraph, weight_sync_scheme):
@@ -2677,8 +2708,10 @@ if __name__ == "__main__":
 
         collector_class = MultiSyncCollector if not use_async else MultiAsyncCollector
         kwargs = {}
+        scheme = None
         if weight_sync_scheme is not None:
-            kwargs["weight_sync_schemes"] = {"policy": weight_sync_scheme()}
+            scheme = weight_sync_scheme()
+            kwargs["weight_sync_schemes"] = {"policy": scheme}
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
         collector = collector_class(
             [create_env] * 3,
@@ -2712,12 +2745,17 @@ if __name__ == "__main__":
             state_dict = collector.state_dict()
             policy_state_dict = policy.state_dict()
             # check they don't match
+            workers_see_unsent_weights = (
+                not torch.cuda.is_available()
+                and not isinstance(scheme, MultiProcessWeightSyncScheme)
+                and not (scheme is not None and scheme.atomic)
+            )
             for worker in range(3):
                 for k in state_dict[f"worker{worker}"]["policy_state_dict"]:
                     with (
-                        pytest.raises(AssertionError)
-                        if torch.cuda.is_available()
-                        else nullcontext()
+                        nullcontext()
+                        if workers_see_unsent_weights
+                        else pytest.raises(AssertionError)
                     ):
                         torch.testing.assert_close(
                             state_dict[f"worker{worker}"]["policy_state_dict"][k].cpu(),
@@ -2739,6 +2777,33 @@ if __name__ == "__main__":
         finally:
             collector.shutdown()
             del collector
+
+    @pytest.mark.parametrize("update_at_each_batch", [False, True])
+    def test_async_update_at_each_batch(self, update_at_each_batch):
+        """MultiAsyncCollector pushes the policy weights between batches only when update_at_each_batch is set.
+
+        The bias is replaced rather than edited in place: on CPU the workers read the
+        policy weights from shared memory, so an in-place edit reaches them without
+        any weight update.
+        """
+        policy = TensorDictModule(
+            BiasModule(0.0), in_keys=["observation"], out_keys=["action"]
+        )
+        collector = MultiAsyncCollector(
+            [ContinuousActionVecMockEnv, ContinuousActionVecMockEnv],
+            policy=policy,
+            frames_per_batch=20,
+            total_frames=200,
+            update_at_each_batch=update_at_each_batch,
+        )
+        biases = []
+        try:
+            for i, batch in enumerate(collector):
+                biases.append(batch["action"] - batch["observation"])
+                policy.module.bias = nn.Parameter(torch.tensor(float(i + 1)))
+        finally:
+            collector.shutdown()
+        assert (torch.cat(biases).abs() > 0.5).any() == update_at_each_batch
 
     def test_shared_mem_transport_logs_weight_sync(self):
         transport = SharedMemTransport()
@@ -4134,10 +4199,10 @@ class TestEnvTransformAutoWrap:
             collector.shutdown()
 
     def test_default_emits_future_warning_about_v0_15_flip(self):
-        """Default (None) preserves pre-v0.15 behavior and emits a FutureWarning.
+        """Default (None) preserves pre-v0.16 behavior and emits a FutureWarning.
 
         The collector currently does *not* auto-wrap; the warning informs the
-        user that the default flips to True in v0.15. Construction itself
+        user that the default flips to True in v0.16. Construction itself
         fails downstream (the policy expects ``is_init`` on a bare env), but
         the warning is what we're asserting here.
         """
@@ -4202,6 +4267,15 @@ class TestEnvTransformAutoWrap:
 def weight_reset(m):
     if isinstance(m, nn.Conv2d) or isinstance(m, nn.Linear):
         m.reset_parameters()
+
+
+def _report_received_weights(scheme, requests, replies):
+    model = nn.Linear(2, 2)
+    scheme.init_on_receiver(model_id="policy", model=model, worker_idx=0)
+    scheme.connect(worker_idx=0)
+    while requests.get() == "report":
+        replies.put(TensorDict.from_module(model).data.clone())
+    scheme.shutdown()
 
 
 def _stop_interruptor(interruptor):
@@ -4712,6 +4786,234 @@ class TestUpdateParams:
                 td.shape
             )
             return td
+
+    class SlowTwoReadModule(nn.Module):
+        """Reads two parameters with a pause in between.
+
+        The pause keeps the worker inside a policy call for most of the time it
+        runs, so a weight update that is not atomic with respect to policy calls
+        shows up as a call that read ``first`` and ``second`` from two versions.
+        """
+
+        def __init__(self):
+            super().__init__()
+            self.first = nn.Parameter(torch.zeros(()))
+            self.second = nn.Parameter(torch.zeros(()))
+
+        def forward(self, state):
+            first = self.first.detach().clone()
+            time.sleep(0.01)
+            second = self.second.detach().clone()
+            return torch.zeros_like(state), first, second
+
+    @pytest.mark.parametrize(
+        "make_scheme",
+        [
+            pytest.param(
+                functools.partial(SharedMemWeightSyncScheme, atomic=True),
+                id="SharedMemWeightSyncScheme-atomic",
+            ),
+            pytest.param(
+                MultiProcessWeightSyncScheme, id="MultiProcessWeightSyncScheme"
+            ),
+        ],
+    )
+    def test_update_never_tears_running_policy(self, make_scheme):
+        policy = TensorDictModule(
+            TestUpdateParams.SlowTwoReadModule(),
+            in_keys=["state"],
+            out_keys=["action", "first", "second"],
+        )
+        env = EnvCreator(lambda: TestUpdateParams.DummyEnv(device="cpu"))
+        col = MultiAsyncCollector(
+            [env, env],
+            policy,
+            frames_per_batch=4,
+            total_frames=-1,
+            weight_sync_schemes={"policy": make_scheme()},
+        )
+        num_updates = 15
+        torn_calls = 0
+        try:
+            for sent, data in enumerate(col):
+                torn_calls += int((data["first"] != data["second"]).sum())
+                if sent == num_updates:
+                    break
+                with torch.no_grad():
+                    policy.module.first.fill_(sent + 1)
+                    policy.module.second.fill_(sent + 1)
+                col.update_policy_weights_()
+        finally:
+            col.shutdown()
+        assert torn_calls == 0
+        assert (data["first"] > 0).all()
+
+    @pytest.mark.parametrize(
+        "make_scheme",
+        [
+            pytest.param(
+                functools.partial(SharedMemWeightSyncScheme, atomic=True),
+                id="SharedMemWeightSyncScheme-atomic",
+            ),
+            pytest.param(
+                MultiProcessWeightSyncScheme, id="MultiProcessWeightSyncScheme"
+            ),
+        ],
+    )
+    def test_update_syncs_postproc_module(self, make_scheme):
+        """A module of the workers' postproc synced by its own scheme gets the trainer's weights."""
+        env = ContinuousActionVecMockEnv()
+        obs_dim = env.observation_spec["observation"].shape[-1]
+        action_dim = env.action_spec.shape[-1]
+        policy = TensorDictModule(
+            nn.Linear(obs_dim, action_dim), in_keys=["observation"], out_keys=["action"]
+        )
+        value_net = TensorDictModule(
+            nn.Linear(obs_dim, 1), in_keys=["observation"], out_keys=["state_value"]
+        )
+        col = MultiSyncCollector(
+            [ContinuousActionVecMockEnv] * 2,
+            policy,
+            frames_per_batch=20,
+            total_frames=-1,
+            postproc=GAE(gamma=0.9, lmbda=0.9, value_network=value_net),
+            replay_buffer=ReplayBuffer(storage=LazyTensorStorage(100), shared=True),
+            weight_sync_schemes={
+                "policy": make_scheme(),
+                "postproc.value_network": make_scheme(),
+            },
+        )
+        try:
+            next(iter(col))
+            with torch.no_grad():
+                policy.module.weight.fill_(0.25)
+                value_net.module.weight.fill_(0.5)
+                value_net.module.bias.fill_(-2.0)
+            start = time.monotonic()
+            col.update_policy_weights_(
+                weights_dict={"policy": None, "postproc.value_network": None}
+            )
+            assert time.monotonic() - start < 30
+            policy_weights = col.get_distant_attr("policy.module.weight")
+            value_weights = col.get_distant_attr("postproc.value_network.module.weight")
+            value_biases = col.get_distant_attr("postproc.value_network.module.bias")
+        finally:
+            col.shutdown()
+        for policy_weight, value_weight, value_bias in zip(
+            policy_weights, value_weights, value_biases
+        ):
+            torch.testing.assert_close(
+                policy_weight.detach(), torch.full((action_dim, obs_dim), 0.25)
+            )
+            torch.testing.assert_close(
+                value_weight.detach(), torch.full((1, obs_dim), 0.5)
+            )
+            torch.testing.assert_close(value_bias.detach(), torch.full((1,), -2.0))
+
+    def test_multiprocess_update_raises_when_worker_cannot_apply(self):
+        """A worker that fails to apply an update makes send() raise instead of hang."""
+        env = ContinuousActionVecMockEnv()
+        obs_dim = env.observation_spec["observation"].shape[-1]
+        action_dim = env.action_spec.shape[-1]
+        policy = TensorDictModule(
+            nn.Linear(obs_dim, action_dim), in_keys=["observation"], out_keys=["action"]
+        )
+        col = MultiSyncCollector(
+            [ContinuousActionVecMockEnv] * 2,
+            policy,
+            frames_per_batch=20,
+            total_frames=-1,
+            weight_sync_schemes={"policy": MultiProcessWeightSyncScheme()},
+        )
+        try:
+            wrong_shape = TensorDict.from_module(policy).apply(
+                lambda t: torch.zeros(*t.shape, 2)
+            )
+            with pytest.raises(RuntimeError, match="failed on the receiver side"):
+                col.update_policy_weights_(wrong_shape)
+            with torch.no_grad():
+                policy.module.weight.fill_(0.25)
+            col.update_policy_weights_()
+            policy_weights = col.get_distant_attr("policy.module.weight")
+        finally:
+            col.shutdown()
+        for policy_weight in policy_weights:
+            torch.testing.assert_close(
+                policy_weight.detach(), torch.full((action_dim, obs_dim), 0.25)
+            )
+
+    @pytest.mark.parametrize("atomic", [None, False, True])
+    def test_shared_mem_atomic_default_warns(self, atomic):
+        scheme = SharedMemWeightSyncScheme(atomic=atomic)
+        try:
+            with warnings.catch_warnings(record=True) as record:
+                warnings.simplefilter("always")
+                scheme.init_on_sender(
+                    model=nn.Linear(2, 2),
+                    devices=[torch.device("cpu")],
+                )
+        finally:
+            scheme.shutdown()
+        warned = [
+            w
+            for w in record
+            if issubclass(w.category, FutureWarning) and "v0.16" in str(w.message)
+        ]
+        assert len(warned) == (atomic is None)
+
+    def test_shared_mem_atomic_standalone_send_reads_the_model(self):
+        """send() without weights pushes the model given to init_on_sender."""
+        train = nn.Linear(2, 2)
+        scheme = SharedMemWeightSyncScheme(atomic=True)
+        scheme.init_on_sender(model=train, devices=[torch.device("cpu")])
+        ctx = mp.get_context("spawn")
+        requests, replies = ctx.Queue(), ctx.Queue()
+        proc = ctx.Process(
+            target=_report_received_weights, args=(scheme, requests, replies)
+        )
+        proc.start()
+        try:
+            scheme.connect()
+            with torch.no_grad():
+                train.weight.fill_(3.0)
+                train.bias.fill_(-1.0)
+            scheme.send()
+            requests.put("report")
+            received = replies.get(timeout=60)
+        finally:
+            requests.put("stop")
+            proc.join(30)
+            scheme.shutdown()
+        torch.testing.assert_close(received["weight"], torch.full((2, 2), 3.0))
+        torch.testing.assert_close(received["bias"], torch.full((2,), -1.0))
+
+    @pytest.mark.parametrize("sync", [False, True])
+    def test_shared_mem_atomic_send_survives_dead_worker(self, sync, monkeypatch):
+        monkeypatch.setattr(torchrl.weight_update._shared, "WEIGHT_SYNC_TIMEOUT", 1.0)
+        policy = TensorDictModule(
+            TestUpdateParams.SlowTwoReadModule(),
+            in_keys=["state"],
+            out_keys=["action", "first", "second"],
+        )
+        env = EnvCreator(lambda: TestUpdateParams.DummyEnv(device="cpu"))
+        col = MultiAsyncCollector(
+            [env, env],
+            policy,
+            frames_per_batch=4,
+            total_frames=-1,
+            weight_sync_schemes={
+                "policy": SharedMemWeightSyncScheme(atomic=True, sync=sync)
+            },
+        )
+        try:
+            col.procs[0].kill()
+            col.procs[0].join()
+            start = time.monotonic()
+            col.update_policy_weights_()
+            col.update_policy_weights_()
+            assert time.monotonic() - start < 30
+        finally:
+            col.shutdown()
 
     @pytest.mark.parametrize(
         "collector",
@@ -5680,6 +5982,130 @@ class TestUniqueTraj:
         finally:
             c.shutdown()
             del c
+
+    def test_reset_at_each_iter_starts_new_trajectories(self):
+        env = CountingEnv(max_steps=100)
+        collector = Collector(
+            env,
+            CountingEnvCountPolicy(env.action_spec),
+            frames_per_batch=4,
+            total_frames=12,
+            reset_at_each_iter=True,
+        )
+        seen = set()
+        try:
+            for batch in collector:
+                assert batch["observation"].squeeze(-1).tolist() == [0, 1, 2, 3]
+                traj_ids = set(batch["collector", "traj_ids"].tolist())
+                assert len(traj_ids) == 1
+                assert not traj_ids & seen
+                seen |= traj_ids
+        finally:
+            collector.shutdown()
+
+    def test_reset_at_each_iter_trajs_per_batch(self):
+        env = CountingEnv(max_steps=2)
+        collector = Collector(
+            env,
+            CountingEnvCountPolicy(env.action_spec),
+            frames_per_batch=4,
+            total_frames=16,
+            reset_at_each_iter=True,
+            trajs_per_batch=1,
+            traj_format="cat",
+        )
+        try:
+            for batch in collector:
+                obs = batch["observation"].squeeze(-1)
+                torch.testing.assert_close(
+                    obs, torch.arange(obs.numel(), dtype=obs.dtype)
+                )
+                assert collector.stats()["trajectory_pending_frames"] == 0
+        finally:
+            collector.shutdown()
+
+    def test_reset_starts_new_trajectories(self):
+        env = CountingEnv(max_steps=100, batch_size=[2])
+        collector = Collector(
+            env,
+            CountingEnvCountPolicy(env.action_spec),
+            frames_per_batch=4,
+            total_frames=-1,
+        )
+
+        def collect():
+            batch = next(batches)
+            return (
+                batch["observation"].squeeze(-1).tolist(),
+                batch["collector", "traj_ids"][:, 0].tolist(),
+            )
+
+        try:
+            batches = iter(collector)
+            _, ids = collect()
+            collector.reset(index=torch.zeros(2, 1, dtype=torch.bool))
+            assert collect() == ([[2, 3], [2, 3]], ids)
+            collector.reset(index=torch.tensor([[True], [False]]))
+            obs, partial_ids = collect()
+            assert obs == [[0, 1], [4, 5]]
+            assert partial_ids[0] not in ids
+            assert partial_ids[1] == ids[1]
+            collector.reset()
+            obs, full_ids = collect()
+            assert obs == [[0, 1], [0, 1]]
+            assert not set(full_ids) & set(ids + partial_ids)
+        finally:
+            collector.shutdown()
+
+    def test_partial_reset_trajs_per_batch(self):
+        env = SerialEnv(
+            3,
+            [
+                functools.partial(CountingEnv, max_steps=1),
+                functools.partial(CountingEnv, max_steps=6),
+                functools.partial(CountingEnv, max_steps=6),
+            ],
+        )
+        collector = Collector(
+            env,
+            CountingEnvCountPolicy(env.action_spec),
+            frames_per_batch=6,
+            total_frames=-1,
+            trajs_per_batch=1,
+            traj_format="cat",
+        )
+        try:
+            batches = iter(collector)
+            trajectories = [next(batches)]
+            collector.reset(index=torch.tensor([[False], [False], [True]]))
+            assert collector.stats()["trajectory_pending_frames"] == 2
+            trajectories += [next(batches) for _ in range(5)]
+            assert sum(traj.numel() == 7 for traj in trajectories) == 2
+            traj_ids = [
+                traj["collector", "traj_ids"][0].item() for traj in trajectories
+            ]
+            assert len(set(traj_ids)) == len(traj_ids)
+            for traj in trajectories:
+                obs = traj["observation"].squeeze(-1)
+                torch.testing.assert_close(
+                    obs, torch.arange(obs.numel(), dtype=obs.dtype)
+                )
+        finally:
+            collector.shutdown()
+
+    def test_partial_reset_state_carrying_env(self):
+        torch.manual_seed(0)
+        env = SerialEnv(2, PendulumEnv)
+        collector = Collector(env, None, frames_per_batch=4, total_frames=-1)
+        try:
+            batches = iter(collector)
+            last_th = next(batches)["next", "th"][:, -1].tolist()
+            collector.reset(index=torch.tensor([True, False]))
+            first_th = next(batches)["th"][:, 0].tolist()
+            assert first_th[0] != last_th[0]
+            assert first_th[1] == last_th[1]
+        finally:
+            collector.shutdown()
 
 
 class TestDynamicEnvs:
@@ -6710,6 +7136,33 @@ class TestCollectorRB:
                     (step_countdiff == 1) | (step_countdiff < 0)
                 ).all(), steps_counts
                 assert (idsdiff >= 0).all()
+
+    def test_multi_collector_rb_batched_env_writes_time_rows(self):
+        """A batched env writes rows of frames_per_batch // num_envs steps into a 1-D storage."""
+        make_env = functools.partial(CountingEnv, max_steps=100, batch_size=[2])
+        probe = make_env()
+        try:
+            policy = CountingEnvCountPolicy(probe.action_spec)
+        finally:
+            probe.close(raise_if_closed=False)
+        rb = ReplayBuffer(storage=LazyTensorStorage(16), shared=True)
+        collector = MultiSyncCollector(
+            [make_env],
+            policy,
+            replay_buffer=rb,
+            frames_per_batch=8,
+            total_frames=16,
+        )
+        try:
+            for data in collector:
+                assert data is None
+        finally:
+            collector.shutdown()
+        observations = rb[: len(rb)]["observation"].squeeze(-1)
+        expected = torch.tensor(
+            [[0, 1, 2, 3], [0, 1, 2, 3], [4, 5, 6, 7], [4, 5, 6, 7]]
+        )
+        torch.testing.assert_close(observations, expected.to(observations.dtype))
 
     def test_multi_async_replay_buffer_device_metadata(self):
         probe = CountingEnv()

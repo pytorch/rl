@@ -9,11 +9,12 @@ import dataclasses
 import gc
 import importlib.util
 import math
+import socket
 import sys
 import threading
 import time
 import types
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
 from itertools import islice
 from typing import Any, TYPE_CHECKING
@@ -23,7 +24,6 @@ import torch
 
 import torchrl.modules.llm as llm_mod
 from tensordict import assert_close, lazy_stack, set_list_to_stack, TensorDict
-from tensordict.utils import _zip_strict
 from torch.nn.utils.rnn import pad_sequence
 from torchrl import logger as torchrl_logger
 from torchrl.data import ListStorage, ReplayBuffer
@@ -101,20 +101,19 @@ def vllm_instance() -> tuple[LLM, AutoTokenizer]:  # noqa # type: ignore
 
     envs.VLLM_HOST_IP = "0.0.0.0" or "127.0.0.1"
 
-    try:
-        model = LLM(
-            "Qwen/Qwen2.5-0.5B",
-            max_num_batched_tokens=32768,  # Match max_model_len
-            max_model_len=32768,
-            gpu_memory_utilization=0.3,  # Limit to 30% GPU memory to avoid OOM with multiple engines
-        )
-        from transformers import AutoTokenizer
+    model = LLM(
+        "Qwen/Qwen2.5-0.5B",
+        # Exercise the same worker that TorchRL launches through Ray.
+        worker_cls="torchrl.modules.llm.backends.vllm.vllm_sync._vLLMWorker",
+        max_num_batched_tokens=32768,  # Match max_model_len
+        max_model_len=32768,
+        gpu_memory_utilization=0.3,  # Limit to 30% GPU memory to avoid OOM with multiple engines
+    )
+    from transformers import AutoTokenizer
 
-        tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
-        tokenizer.pad_token = tokenizer.eos_token
-        return model, tokenizer
-    except Exception as e:
-        pytest.skip(f"Failed to load vLLM model: {e}")
+    tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
+    tokenizer.pad_token = tokenizer.eos_token
+    return model, tokenizer
 
 
 @pytest.fixture(scope="module")
@@ -131,23 +130,20 @@ def async_vllm_instance() -> (
 
     envs.VLLM_HOST_IP = "0.0.0.0" or "127.0.0.1"
 
-    try:
-        # Create async vLLM engine with same parameters as sync version
-        async_engine = AsyncVLLM.from_pretrained(
-            model_name="Qwen/Qwen2.5-0.5B",
-            num_devices=1,
-            num_replicas=1,
-            max_model_len=32768,
-            max_num_batched_tokens=32768,
-            gpu_memory_utilization=0.3,  # Limit to 30% GPU memory to avoid OOM with multiple engines
-        )
-        from transformers import AutoTokenizer
+    # Create async vLLM engine with same parameters as sync version.
+    async_engine = AsyncVLLM.from_pretrained(
+        model_name="Qwen/Qwen2.5-0.5B",
+        num_devices=1,
+        num_replicas=1,
+        max_model_len=32768,
+        max_num_batched_tokens=32768,
+        gpu_memory_utilization=0.3,  # Limit to 30% GPU memory to avoid OOM with multiple engines
+    )
+    from transformers import AutoTokenizer
 
-        tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
-        tokenizer.pad_token = tokenizer.eos_token
-        return async_engine, tokenizer
-    except Exception as e:
-        pytest.skip(f"Failed to load async vLLM engine: {e}")
+    tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
+    tokenizer.pad_token = tokenizer.eos_token
+    return async_engine, tokenizer
 
 
 @pytest.fixture(scope="module")
@@ -223,7 +219,9 @@ def test_async_vllm_prefix_caching_defaults_to_false(monkeypatch):
             self.__dict__.update(kwargs)
 
     fake_vllm = types.SimpleNamespace(
-        AsyncEngineArgs=FakeAsyncEngineArgs, __version__="0.10.0"
+        AsyncEngineArgs=FakeAsyncEngineArgs,
+        # Version dispatch caches its first resolution; preserve the real backend.
+        __version__=getattr(vllm_async.vllm, "__version__", "0.32.0"),
     )
     captured = {}
 
@@ -245,6 +243,23 @@ def test_async_vllm_prefix_caching_defaults_to_false(monkeypatch):
         verbose=False,
     )
     assert captured["engine_args"].enable_prefix_caching is True
+
+
+@pytest.mark.skipif(not _has_vllm, reason="vllm not available")
+@pytest.mark.parametrize("compile", [False, True])
+def test_async_vllm_compilation_config(monkeypatch, compile):
+    """Validate compilation options with the installed backend without a GPU."""
+    monkeypatch.setattr(
+        AsyncVLLM,
+        "launch",
+        staticmethod(lambda engine_args, num_replicas: engine_args),
+    )
+    engine_args = AsyncVLLM.from_pretrained(
+        "Qwen/Qwen2.5-0.5B", compile=compile, verbose=False
+    )
+    config = engine_args.compilation_config
+    mode = getattr(config, "mode", getattr(config, "level", None))
+    assert mode == (3 if compile else 0)
 
 
 def test_async_vllm_constructor_respects_engine_args_prefix_caching(monkeypatch):
@@ -329,6 +344,13 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
             self.__dict__.update(kwargs)
 
     @dataclasses.dataclass
+    class FakeInitInfo:
+        master_address: str
+        master_port: int
+        rank_offset: int
+        world_size: int
+
+    @dataclasses.dataclass
     class FakeUpdateInfo:
         names: list
         dtype_names: list
@@ -341,9 +363,12 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
         packed: bool
 
     fake_transfer_base = types.SimpleNamespace(
-        WeightTransferUpdateRequest=lambda **kwargs: kwargs
+        ParamMeta=types.SimpleNamespace,
+        WeightTransferInitRequest=types.SimpleNamespace,
+        WeightTransferUpdateRequest=lambda **kwargs: kwargs,
     )
     fake_transfer_nccl = types.SimpleNamespace(
+        NCCLWeightTransferInitInfo=FakeInitInfo,
         NCCLTrainerSendWeightsArgs=FakeSendArgs,
         NCCLWeightTransferEngine=types.SimpleNamespace(
             trainer_send_weights=lambda **kwargs: None
@@ -372,6 +397,122 @@ def _make_offline_async_vllm(monkeypatch, *, enable_prefix_caching, events):
     service._trainer_nccl_group = object()
     service.actors = [_FakeVLLMActor(events)]
     return service
+
+
+def test_async_vllm_master_port_per_service(monkeypatch):
+    first = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    second = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    with socket.socket() as listener:
+        port = first.get_master_port()
+        listener.bind((first.get_master_address(), port))
+        assert first.get_master_port() == port
+        assert second.get_master_port() != port
+
+
+def test_async_vllm_trainer_error_before_worker_timeout(monkeypatch):
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=False, events=[]
+    )
+    service.engine_args.tensor_parallel_size = 1
+    monkeypatch.setattr(vllm_async, "_weight_source_type", lambda: None)
+    pending = Future()
+    ref = types.SimpleNamespace(future=lambda: pending)
+    service.actors[0].init_weight_transfer_engine = _FakeActorMethod("init", [], ref)
+    ray = types.SimpleNamespace(get=lambda refs: refs[0].future().result(timeout=0.1))
+    monkeypatch.setattr(vllm_async, "_get_ray", lambda: ray)
+
+    def fail_trainer():
+        raise RuntimeError("trainer initialization failed")
+
+    monkeypatch.setattr(service, "_setup_nccl_master_group", fail_trainer)
+    with pytest.raises(RuntimeError, match="trainer initialization failed"):
+        service.init_weight_update_group()
+    assert not pending.done()
+
+
+@pytest.mark.parametrize(
+    "source_type",
+    [vllm_async._TrainerWeights, vllm_async._FullWeights],
+    ids=["vllm-0.28", "vllm-0.33"],
+)
+def test_async_vllm_nccl_trainer_updates(monkeypatch, source_type):
+    events, ranks, updates = [], [], []
+    full_weights = source_type is vllm_async._FullWeights
+    service = _make_offline_async_vllm(
+        monkeypatch, enable_prefix_caching=True, events=events
+    )
+    service.num_replicas = 2
+    service.engine_args.tensor_parallel_size = 2
+    service.actors.append(_FakeVLLMActor(events))
+
+    def rpc(method, timeout, args, kwargs):
+        events.append(method)
+        if method == "update_weights":
+            updates.append(kwargs["update_info"])
+
+    for actor in service.actors:
+        actor.init_weight_transfer_engine = types.SimpleNamespace(
+            remote=lambda request: ranks.append(request.init_info["rank_offset"])
+        )
+        actor.collective_rpc_v1 = types.SimpleNamespace(remote=rpc)
+
+    class Trainer(types.SimpleNamespace):
+        @classmethod
+        def trainer_init(cls, info, *, client, source):
+            assert (info.rank, info.world_size) == (0, 5)
+            if full_weights:
+                assert source.implements_iter_full()
+                assert source.metadata == []
+            client.init_weight_transfer_engine({"rank_offset": 1})
+            return cls(client=client, source=source)
+
+        def send_weights(self):
+            if full_weights:
+                meta, pairs = self.source.metadata, self.source.iter_full()
+            else:
+                meta, pairs = self.source.metadata(), iter(self.source)
+            self.client.start_weight_update()
+            self.client.update_weights({"names": [m.name for m in meta]})
+            for item, (key, value) in zip(meta, pairs, strict=True):
+                assert (item.name, item.shape, item.dtype) == (
+                    key,
+                    value.shape,
+                    value.dtype,
+                )
+                torch.testing.assert_close(value, expected[key])
+            self.client.finish_weight_update()
+
+    monkeypatch.setattr(vllm_async, "_weight_source_type", lambda: source_type)
+    vllm = types.SimpleNamespace(envs=types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.distributed.weight_transfer.nccl_engine",
+        types.SimpleNamespace(
+            NCCLTrainerInitInfo=types.SimpleNamespace,
+            NCCLTrainerWeightTransferEngine=Trainer,
+        ),
+    )
+    service.init_weight_update_group()
+    assert ranks == [1, 3]
+    expected = {"weight": torch.ones(2), "bias": torch.zeros(1)}
+    for name, tensor in expected.items():
+        monkeypatch.setattr(tensor, "to", lambda device, non_blocking, t=tensor: t)
+        service.update_weights(iter([(name, tensor)]))
+    assert updates == [{"names": ["weight"]}] * 2 + [{"names": ["bias"]}] * 2
+    steps = [
+        "sleep",
+        "start_weight_update",
+        "update_weights",
+        "finish_weight_update",
+        "reset_prefix_cache",
+        "wake_up",
+    ]
+    assert events == [step for step in steps for _ in range(2)] * 2
 
 
 def test_async_vllm_update_weights_resets_prefix_cache(monkeypatch):
@@ -2405,7 +2546,7 @@ class TestLogProbsComparison:
             generated_texts = vllm_gen_result["text"].response
             new_chats = []
             assert history is not None  # Type assertion for linter
-            for chat, gen_text in _zip_strict(history.unbind(0), generated_texts):
+            for chat, gen_text in zip(history.unbind(0), generated_texts, strict=True):
                 new_chat = chat.copy().append(
                     History(role="assistant", content=gen_text)
                 )

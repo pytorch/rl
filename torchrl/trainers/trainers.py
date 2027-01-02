@@ -19,16 +19,25 @@ import weakref
 from collections import defaultdict, OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
+from functools import partial
 from textwrap import indent
 from typing import Any, Literal
 
 import numpy as np
 import torch
 from packaging import version
-from tensordict import NestedKey, NonTensorData, pad, TensorDict, TensorDictBase
+from tensordict import (
+    default_is_leaf,
+    LazyStackedTensorDict,
+    NestedKey,
+    NonTensorData,
+    pad,
+    TensorDict,
+    TensorDictBase,
+    UnbatchedTensor,
+)
 from tensordict._tensorcollection import TensorCollection
-from tensordict.nn import TensorDictModule
-from tensordict.utils import expand_right
+from tensordict.nn import CudaGraphModule, TensorDictModule
 from torch import nn, optim
 from torchrl._utils import (
     _CKPT_BACKEND,
@@ -179,7 +188,8 @@ def _state_dict_to_td(sd: dict) -> TensorDict:
 
     Tensor values are stored directly; everything else is wrapped in
     :class:`~tensordict.NonTensorData` so that :meth:`~tensordict.TensorDict.dumps`
-    can persist the whole state without pickle dependencies.
+    can persist the whole state. Values that are not JSON-serializable are
+    pickled by tensordict.
     """
     return TensorDict(
         {
@@ -275,18 +285,123 @@ class OptimizationStepper(TrainerHookBase):
         self._trainer = trainer
 
 
+def _check_batch_writeback(
+    run_step: Callable[[TensorDictBase], TensorDictBase],
+) -> Callable[[TensorDictBase], TensorDictBase]:
+    """Reject writes to private graph inputs that would lose replay priorities."""
+
+    def input_versions(batch):
+        return [(key, id(t), t._version) for key, t in batch.items(True, True)]
+
+    def checked_step(batch):
+        before = input_versions(batch)
+        metrics = run_step(batch)
+        if input_versions(batch) != before:
+            raise RuntimeError("Captured losses must not modify the input batch.")
+        return metrics
+
+    return checked_step
+
+
+def _prepare_optimization_step(
+    forward_backward: Callable[[TensorDictBase], TensorDictBase],
+    sample: TensorDictBase,
+    *,
+    loss_module: nn.Module,
+    optimizer: optim.Optimizer,
+    compile_kwargs: dict[str, Any] | None,
+    graph_device: torch.device | None,
+    warmup_steps: int,
+    check_input: bool = False,
+) -> Callable[[TensorDictBase], TensorDictBase]:
+    """Prepare forward/backward execution without taking an optimizer step."""
+    if compile_kwargs is not None:
+        forward_backward = torch.compile(forward_backward, **compile_kwargs)
+    if graph_device is not None:
+        if check_input:
+            forward_backward = _check_batch_writeback(forward_backward)
+        forward_backward = CudaGraphModule(
+            forward_backward, warmup=warmup_steps, device=graph_device
+        )
+    if not warmup_steps:
+        return forward_backward
+
+    rng = GlobalRNGState()
+    rng_state = rng.state_dict()
+    buffers = []
+    for buf in loss_module.buffers():
+        # Expanded axes alias one element. Save and restore it only once.
+        if 0 in buf.stride():
+            buf = buf[tuple(slice(1) if s == 0 else slice(None) for s in buf.stride())]
+        buffers.append((buf, buf.detach().clone()))
+    try:
+        for _ in range(warmup_steps):
+            try:
+                forward_backward(sample)
+            finally:
+                # Captured backward kernels accumulate into these exact grad buffers.
+                optimizer.zero_grad(set_to_none=False)
+    finally:
+        try:
+            with torch.no_grad():
+                for buffer, saved in buffers:
+                    buffer.copy_(saved)
+        finally:
+            rng.load_state_dict(rng_state)
+    return forward_backward
+
+
 class DefaultOptimizationStepper(OptimizationStepper):
-    """Default optimization step implementation.
+    """Run one optimizer step per minibatch.
 
-    This stepper computes losses via ``trainer.loss_module(sub_batch)`` and applies a
-    single optimizer update with ``trainer.optimizer`` (including gradient clipping
-    when configured).
+    Use :meth:`make_forward_backward` to call ``optimizer.step()`` yourself.
 
-    Optionally, a subset of loss entries can be selected via ``loss_components``.
-    In that case, only the selected keys contribute to the backward pass.
+    Args:
+        loss_components (sequence of str, optional): Keys to sum for backward.
+            Defaults to all keys starting with ``loss``.
+
+    Keyword Args:
+        compile (bool or dict, optional): Set to ``True`` or pass options to
+            :func:`torch.compile` for forward and backward. Defaults to ``False``.
+        cudagraph (bool, optional): Capture forward, backward and clipping
+            on the first minibatch. Defaults to ``False``.
+        warmup_steps (int, optional): Warmup passes before CUDA graph capture.
+            Defaults to ``5``.
+
+    CUDA graphs require detached, fixed-shape batches on one GPU and a
+    graph-safe loss that leaves its inputs unchanged. Avoid concurrent CUDA
+    work during capture. During replay, keep training modes and clipping
+    settings fixed and update parameters, buffers and gradients in place.
+
+    ``grad_norm`` is the total gradient norm before clipping. The stepper
+    converts the norm for logging only after clipping. This prevents
+    overflow during conversion from changing the gradients.
+
+    See also :class:`~torchrl.trainers.algorithms.configs.DefaultOptimizationStepperConfig`.
+
+    Examples:
+        >>> import torch
+        >>> from tensordict import TensorDict
+        >>> from tensordict.nn import TensorDictModule
+        >>> from torchrl.trainers import DefaultOptimizationStepper
+        >>> layer = torch.nn.Linear(1, 1, bias=False)
+        >>> loss = TensorDictModule(layer, ["x"], ["loss"], inplace=False)
+        >>> optimizer = torch.optim.SGD(loss.parameters(), lr=0.1)
+        >>> update = DefaultOptimizationStepper().make_forward_backward(loss, optimizer)
+        >>> metrics = update(TensorDict({"x": torch.ones(1, 1)}, [1]))
+        >>> optimizer.step()
+        >>> metrics["grad_norm"]
+        tensor(1.)
     """
 
-    def __init__(self, loss_components: Sequence[str] | None = None) -> None:
+    def __init__(
+        self,
+        loss_components: Sequence[str] | None = None,
+        *,
+        compile: bool | dict[str, Any] = False,
+        cudagraph: bool = False,
+        warmup_steps: int = 5,
+    ) -> None:
         if loss_components is not None and not loss_components:
             raise ValueError(
                 "loss_components list cannot be empty. "
@@ -296,27 +411,106 @@ class DefaultOptimizationStepper(OptimizationStepper):
             set(loss_components) if loss_components is not None else None
         )
 
+        if type(warmup_steps) is not int or warmup_steps < 1:
+            raise ValueError("warmup_steps must be positive.")
+        if isinstance(compile, Mapping):
+            self.compile_kwargs = dict(compile)
+        elif isinstance(compile, bool):
+            self.compile_kwargs = {} if compile else None
+        else:
+            raise TypeError("compile must be a boolean or a dictionary of options.")
+        if (
+            cudagraph
+            and self.compile_kwargs
+            and (
+                self.compile_kwargs.get("mode") in ("reduce-overhead", "max-autotune")
+                or self.compile_kwargs.get("backend") == "cudagraphs"
+                or (self.compile_kwargs.get("options") or {}).get("triton.cudagraphs")
+            )
+        ):
+            raise ValueError("Disable compiler CUDA graphs when using cudagraph=True.")
+        self.cudagraph = cudagraph
+        self.warmup_steps = warmup_steps
+        self._reset_execution()
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        # Compiled callables and captured pointers are local to a running learner.
+        self._reset_execution()
+
+    def _reset_execution(self) -> None:
+        self._train_step = None
+        self._graph_signature = None
+        self._owner = None
+        self._grad_buffers = None
+        self._module_storage = None
+
+    @staticmethod
+    def _batch_signature(batch: TensorDictBase) -> tuple:
+        leaves = []
+        device = None
+        for key, value in batch.items(True, True):
+            if (
+                not isinstance(value, torch.Tensor)
+                or not value.is_cuda
+                or value.requires_grad
+            ):
+                raise ValueError("CUDA graph inputs must be detached CUDA tensors.")
+            if device is not None and device != value.device:
+                raise ValueError("CUDA graph inputs must share a single device.")
+            device = value.device
+            leaves.append((key, value.shape, value.dtype))
+        if device is None:
+            raise ValueError("CUDA graph inputs cannot be empty.")
+        return device, batch.batch_size, leaves
+
+    @staticmethod
+    def _grad_norm(grads: list[torch.Tensor]) -> torch.Tensor:
+        if not grads or any(
+            g.device != grads[0].device or not g.is_floating_point() for g in grads
+        ):
+            return nn.utils.get_total_norm(grads)
+
+        device = grads[0].device.type
+        dtypes = {g.dtype for g in grads}
+        if (
+            device == "cpu"
+            and dtypes == {torch.float32}
+            and not torch.compiler.is_compiling()
+        ):
+            # CPU promotion allocates a double copy. Retry only at range limits.
+            norm = nn.utils.get_total_norm(grads)
+            if 0 < norm.item() < math.inf:
+                return norm
+
+        # The sum of squares may overflow even when the final norm is finite.
+        # CUDA can widen the reduction without copying entire gradients.
+        wide = device in ("cpu", "cuda") and dtypes != {torch.float16}
+        dtype = torch.float64 if wide or torch.float64 in dtypes else torch.float32
+        norms = torch._foreach_norm(grads, dtype=dtype)
+        return torch.linalg.vector_norm(torch.stack(norms))
+
     @staticmethod
     def _compute_and_clip_grad_norm(
-        optimizer: optim.Optimizer,
+        params: list[nn.Parameter],
         clip_grad_norm: bool,
         clip_norm: float | None,
-    ) -> float:
-        params = []
-        for param_group in optimizer.param_groups:
-            params += param_group["params"]
-
-        if clip_grad_norm and clip_norm is not None:
-            gn = nn.utils.clip_grad_norm_(params, clip_norm)
-        else:
-            gn = sum([p.grad.pow(2).sum() for p in params if p.grad is not None]).sqrt()
-            if clip_norm is not None:
+    ) -> torch.Tensor:
+        grads = [p.grad for p in params if p.grad is not None]
+        total_norm = DefaultOptimizationStepper._grad_norm(grads)
+        if clip_norm is not None:
+            if clip_grad_norm:
+                nn.utils.clip_grads_with_norm_(params, clip_norm, total_norm)
+            else:
                 nn.utils.clip_grad_value_(params, clip_norm)
-        return float(gn)
+        # Casting a large norm to float32 before clipping could turn it into
+        # infinity and scale every gradient to zero.
+        if total_norm.dtype == torch.float64 and not any(
+            g.dtype in (torch.float64, torch.complex128) for g in grads
+        ):
+            total_norm = total_norm.float()
+        return total_norm.detach()
 
     def step(self, trainer: Trainer, sub_batch: TensorDictBase) -> TensorDictBase:
-        losses_td = trainer.compute_loss(sub_batch)
-
         if trainer.optimizer is None:
             raise RuntimeError(
                 "DefaultOptimizationStepper requires an optimizer. "
@@ -324,6 +518,173 @@ class DefaultOptimizationStepper(OptimizationStepper):
                 "OptimizationStepper that owns its optimizer(s)."
             )
 
+        if self.cudagraph and getattr(trainer, "process_group", None) is not None:
+            raise NotImplementedError("CUDA graph updates require a local learner.")
+        metrics = self._compute_gradients(
+            trainer.loss_module,
+            trainer.optimizer,
+            trainer.clip_grad_norm,
+            trainer.clip_norm,
+            sub_batch,
+            trainer=trainer,
+        )
+        if not self.cudagraph and self.compile_kwargs is None:
+            # Existing logging callbacks expect PyTorch's default device and dtype.
+            metrics["grad_norm"] = metrics["grad_norm"].to(
+                device=torch.get_default_device(), dtype=torch.get_default_dtype()
+            )
+        trainer.optimizer.step()
+        if self.cudagraph:
+            trainer.optimizer.zero_grad(set_to_none=False)
+        else:
+            trainer.optimizer.zero_grad()
+        return metrics
+
+    def make_forward_backward(
+        self,
+        loss_module: nn.Module,
+        optimizer: optim.Optimizer,
+        *,
+        clip_grad_norm: bool = True,
+        clip_norm: float | None = None,
+    ) -> Callable[[TensorDictBase], TensorDictBase]:
+        """Build a callable that clears and computes gradients for one minibatch.
+
+        Use one stepper per learner. Call ``optimizer.step()`` to apply the gradients.
+
+        Args:
+            loss_module (torch.nn.Module): Returns a TensorDict of losses and metrics.
+            optimizer (torch.optim.Optimizer): Owns the parameters to update.
+
+        Keyword Args:
+            clip_grad_norm (bool, optional): Clip by norm (``True``, default)
+                or by value (``False``).
+            clip_norm (float, optional): Clipping threshold. Defaults to
+                ``None`` (no clipping).
+
+        Returns:
+            A callable taking a TensorDict minibatch and returning detached metrics.
+        """
+
+        def forward_backward(sub_batch: TensorDictBase) -> TensorDictBase:
+            optimizer.zero_grad(set_to_none=not self.cudagraph)
+            return self._compute_gradients(
+                loss_module,
+                optimizer,
+                clip_grad_norm,
+                clip_norm,
+                sub_batch,
+            )
+
+        return forward_backward
+
+    @staticmethod
+    def _gradient_storage(params: list[nn.Parameter]) -> tuple:
+        return tuple(
+            (id(g), g.data_ptr(), g.shape, g.stride(), g.dtype)
+            if (g := p.grad) is not None
+            else None
+            for p in params
+        )
+
+    @staticmethod
+    def _storage_signature(module: nn.Module) -> tuple:
+        # A graph keeps the original addresses even if a registered tensor
+        # is replaced or its storage is reassigned after capture.
+        return tuple(
+            (id(t), t.data_ptr(), t.shape, t.stride(), t.dtype, t.requires_grad)
+            for t in itertools.chain(module.parameters(), module.buffers())
+        )
+
+    def _compute_gradients(
+        self,
+        loss_module: nn.Module,
+        optimizer: optim.Optimizer,
+        clip_grad_norm: bool,
+        clip_norm: float | None,
+        sub_batch: TensorDictBase,
+        *,
+        trainer: Trainer | None = None,
+    ) -> TensorDictBase:
+        compute_loss = trainer.compute_loss if trainer is not None else loss_module
+        # Keep optimizer groups out of Dynamo. Tracing them can change the
+        # optimizer's capturable setting.
+        params = [p for group in optimizer.param_groups for p in group["params"]]
+        if not self.cudagraph and self.compile_kwargs is None:
+            return self._forward_backward(
+                compute_loss, params, clip_grad_norm, clip_norm, sub_batch
+            )
+        signature = (clip_grad_norm, clip_norm)
+        if self.cudagraph:
+            if not isinstance(loss_module, nn.Module):
+                raise TypeError("CUDA graph warmup requires an nn.Module loss.")
+            modes = tuple(module.training for module in loss_module.modules())
+            signature = (*self._batch_signature(sub_batch), *signature, modes)
+        elif signature != self._graph_signature:
+            # Rebind the compiled callable when its clipping options change.
+            self._reset_execution()
+        if self._train_step is None:
+            if self.cudagraph and any(p.device != signature[0] for p in params):
+                raise ValueError(
+                    "Optimizer parameters must be on the input CUDA device."
+                )
+            self._train_step = _prepare_optimization_step(
+                partial(
+                    self._forward_backward,
+                    compute_loss,
+                    params,
+                    clip_grad_norm,
+                    clip_norm,
+                ),
+                sub_batch,
+                loss_module=loss_module,
+                optimizer=optimizer,
+                compile_kwargs=self.compile_kwargs,
+                graph_device=signature[0] if self.cudagraph else None,
+                warmup_steps=self.warmup_steps if self.cudagraph else 0,
+                check_input=self.cudagraph,
+            )
+            self._graph_signature = signature
+            self._owner = (trainer, loss_module, optimizer, params)
+            if self.cudagraph:
+                self._grad_buffers = self._gradient_storage(params)
+                self._module_storage = self._storage_signature(loss_module)
+        else:
+            original_owner, module, opt, original_params = self._owner
+            if (
+                trainer is not original_owner
+                or loss_module is not module
+                or opt is not optimizer
+                or len(original_params) != len(params)
+                or any(p is not q for p, q in zip(params, original_params))
+            ):
+                raise RuntimeError(
+                    "Use a new stepper when changing trainers, losses or optimizers."
+                )
+            if signature != self._graph_signature:
+                raise ValueError(
+                    "CUDA graph input keys, shapes, dtypes, device, clipping settings and module training modes must stay fixed."
+                )
+            if self.cudagraph:
+                if self._storage_signature(loss_module) != self._module_storage:
+                    raise RuntimeError(
+                        "Captured parameters or buffers changed. Update them in place or rebuild the graph."
+                    )
+                if self._gradient_storage(params) != self._grad_buffers:
+                    raise RuntimeError(
+                        "CUDA graph gradient buffers changed. Avoid setting gradients to None during replay."
+                    )
+        return self._train_step(sub_batch)
+
+    def _forward_backward(
+        self,
+        compute_loss: Callable[[TensorDictBase], TensorDictBase],
+        params: list[nn.Parameter],
+        clip_grad_norm: bool,
+        clip_norm: float | None,
+        sub_batch: TensorDictBase,
+    ) -> TensorDictBase:
+        losses_td = compute_loss(sub_batch)
         if self.loss_components is not None:
             items = [
                 item for key, item in losses_td.items() if key in self.loss_components
@@ -334,16 +695,13 @@ class DefaultOptimizationStepper(OptimizationStepper):
         loss.backward()
 
         gn = self._compute_and_clip_grad_norm(
-            trainer.optimizer,
-            trainer.clip_grad_norm,
-            trainer.clip_norm,
+            params,
+            clip_grad_norm,
+            clip_norm,
         )
-        losses_td["grad_norm"] = torch.tensor(gn)
+        losses_td["grad_norm"] = gn
 
-        trainer.optimizer.step()
-        trainer.optimizer.zero_grad()
-
-        return losses_td
+        return losses_td.detach()
 
 
 class MixedPrecisionOptimizationStepper(OptimizationStepper):
@@ -1080,16 +1438,34 @@ class Trainer:
         model_state_dict = state_dict["loss_module"]
         collector_state_dict = state_dict["collector"]
 
-        self.loss_module.load_state_dict(model_state_dict)
-        self.collector.load_state_dict(collector_state_dict)
         optimizer = self._checkpoint_optimizer()
         optimizer_state_dict = state_dict.get("optimizer")
+        if (
+            not optimizer_state_dict
+            and isinstance(optimizer, optim.Optimizer)
+            and optimizer.state
+        ):
+            warnings.warn(
+                "The trainer will keep the existing optimizer state because "
+                "the checkpoint has none.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        self.loss_module.load_state_dict(model_state_dict)
+        self.collector.load_state_dict(collector_state_dict)
         if optimizer is not None and optimizer_state_dict:
             optimizer.load_state_dict(optimizer_state_dict)
         for key, item in self._modules.items():
             if key == "optimizer":
                 continue
-            item.load_state_dict(state_dict[key])
+            if (
+                key == "optimization_stepper"
+                and type(item) is DefaultOptimizationStepper
+            ):
+                item.load_state_dict(state_dict.get(key, {}))
+            else:
+                item.load_state_dict(state_dict[key])
 
         self.collected_frames = state_dict["state"]["collected_frames"]
         self._last_log = state_dict["state"]["_last_log"]
@@ -1134,7 +1510,7 @@ class Trainer:
             if self.checkpoint_rotation is not None:
                 self.checkpoint_rotation.save(
                     checkpoint,
-                    step=self.collected_frames,
+                    step=self.checkpoint_step,
                     metadata=self._checkpoint_manifest_metadata(),
                 )
             else:
@@ -1142,7 +1518,7 @@ class Trainer:
             return
         warnings.warn(
             "The default Trainer checkpoint format will change from the legacy "
-            "CKPT_BACKEND format to torchrl.checkpoint in v0.15. Pass "
+            "CKPT_BACKEND format to torchrl.checkpoint in v0.16. Pass "
             "checkpoint=Checkpoint(...) to opt in now.",
             FutureWarning,
             stacklevel=2,
@@ -1180,8 +1556,8 @@ class Trainer:
             path.mkdir(parents=True, exist_ok=True)
             # Persist all module state dicts using TensorDict memmap.
             # Non-tensor values (scalars, bools, nested dicts) are wrapped in
-            # NonTensorData automatically by _state_dict_to_td, so no pickle
-            # dependency is needed.
+            # NonTensorData automatically by _state_dict_to_td. Values that are
+            # not JSON-serializable (e.g. a dict holding tensors) are pickled.
             for key in dict.fromkeys(
                 ("loss_module", "collector", "optimizer", *self._modules)
             ):
@@ -1216,8 +1592,13 @@ class Trainer:
         )
         return metadata
 
+    @property
+    def checkpoint_step(self) -> int:
+        """Progress used for checkpoint intervals and rotation filenames."""
+        return self.collected_frames
+
     def _save_interval_elapsed(self) -> bool:
-        return (self.collected_frames - self._last_save) > self.save_trainer_interval
+        return (self.checkpoint_step - self._last_save) > self.save_trainer_interval
 
     def _save_due(self, force_save: bool = False) -> bool:
         """Whether a destination is configured and a save is due now."""
@@ -1229,7 +1610,7 @@ class Trainer:
         if not self._has_checkpoint_destination():
             return
         if self._save_interval_elapsed():
-            self._last_save = self.collected_frames
+            self._last_save = self.checkpoint_step
         elif not force_save:
             return
         self._save_trainer()
@@ -1325,10 +1706,16 @@ class Trainer:
                 "tensor_load_kwargs": kwargs,
                 "strict": strict,
             }
-            registered = set(checkpoint.components)
-            load_rng = (
-                "rng" in registered and "rng" in Checkpoint.manifest(file)["components"]
-            )
+            components = checkpoint.components
+            registered = set(components)
+            saved = Checkpoint.manifest(file)["components"]
+            stepper_key = "trainer_module.optimization_stepper"
+            stepper = components.get(stepper_key)
+            if type(stepper) is DefaultOptimizationStepper and stepper_key not in saved:
+                # Older trainers saved only the optimizer. Reset any cached graph.
+                stepper.load_state_dict({})
+                registered.remove(stepper_key)
+            load_rng = "rng" in registered and "rng" in saved
             registered.discard("rng")
             if self.learner_backend == "ray":
                 # Service owners must be restored before learner actors create
@@ -1389,7 +1776,7 @@ class Trainer:
                 key_path = path / key
                 if key_path.exists():
                     state[key] = _td_to_state_dict(
-                        TensorDict.load_memmap(str(key_path))
+                        TensorDict.load_memmap(str(key_path), allow_pickle=True)
                     )
                 else:
                     state[key] = {}
@@ -2036,7 +2423,13 @@ class Trainer:
             optim_steps_per_batch = self.optim_steps_per_batch
         if num_epochs is _OPTIM_STEPS_UNSET:
             num_epochs = self.num_epochs
-        j = -1
+        loop_started = False
+        # Optimization steps in this call, across all epochs, that reported each
+        # leaf key. A key can be missing from some steps, e.g. a stepper with
+        # gradient accumulation only reports ``grad_norm`` on the steps that
+        # step the optimizer. Leaves are counted one by one, so nested metrics
+        # whose sub-keys differ between steps are averaged too.
+        key_counts = {}
 
         for _ in range(num_epochs):
             # LOGGING POINT 3: Pre-epoch logging (e.g., epoch-specific metrics)
@@ -2049,17 +2442,27 @@ class Trainer:
             else:
                 prog = range(optim_steps_per_batch)
 
-            for j in prog:
-                self._optim_count += 1
+            for _ in prog:
+                loop_started = True
                 try:
                     sub_batch = self._process_optim_batch_hook(batch_processed)
                 except StopIteration:
                     break
                 if sub_batch is None:
                     break
+                # Count the step only once we know it will run: an exhausted
+                # sampler ends the epoch without an optimization step.
+                self._optim_count += 1
 
                 if self.optimization_stepper is not None:
                     losses_detached = self.optimization_stepper.step(self, sub_batch)
+                    # The stepper computed the loss, so run the batch-level
+                    # post_loss ops (e.g. priority updates) now, unless the
+                    # stepper already updated the replay priorities itself.
+                    if not getattr(
+                        self.optimization_stepper, "updates_replay_priority", False
+                    ):
+                        self._post_loss_hook(sub_batch)
                     self._post_optim_hook()
                 else:
                     losses_td = self.loss_module(sub_batch)
@@ -2076,10 +2479,18 @@ class Trainer:
 
                 if average_losses is None:
                     average_losses: TensorDictBase = losses_detached
+                    key_counts = dict.fromkeys(losses_detached.keys(True, True), 1)
                 else:
-                    for key, item in losses_detached.items():
-                        val = average_losses.get(key)
-                        average_losses.set(key, val * j / (j + 1) + item / (j + 1))
+                    for key, item in losses_detached.items(True, True):
+                        n = key_counts.get(key, 0) + 1
+                        key_counts[key] = n
+                        val = average_losses.get(key, None)
+                        if val is None:
+                            average_losses.set(key, item)
+                        else:
+                            # Scale by the Python weight first: val * (n - 1)
+                            # would overflow low-precision (e.g. float16) losses.
+                            average_losses.set(key, val * ((n - 1) / n) + item / n)
                 del sub_batch, losses_detached
 
             # LOGGING POINT 5: Post-epoch logging (e.g., epoch completion metrics)
@@ -2087,7 +2498,7 @@ class Trainer:
             # Regular post-epoch operations (e.g., epoch cleanup)
             self._post_epoch_hook()
 
-        if j >= 0:
+        if loop_started:
             # LOGGING POINT 6: After all optimization for this batch (e.g., logging average_losses)
             self._post_optim_complete_log_hook(self._optim_count, average_losses)
 
@@ -2870,7 +3281,7 @@ class BatchSubSampler(TrainerHookBase):
             _traj_len = traj_len[traj_idx]
             seq_idx = (
                 torch.rand_like(_traj_len, dtype=torch.float)
-                * (_traj_len - sub_traj_len)
+                * (_traj_len - sub_traj_len + 1)
             ).int()
             seq_idx = seq_idx.unsqueeze(-1).expand(-1, sub_traj_len)
         elif sub_traj_len == batch.shape[1]:
@@ -2884,14 +3295,37 @@ class BatchSubSampler(TrainerHookBase):
             )
 
         seq_idx = seq_idx + torch.arange(sub_traj_len, device=seq_idx.device)
-        td = batch[traj_idx].clone()
-        td = td.apply(
-            lambda t: t.gather(
-                dim=1,
-                index=expand_right(seq_idx, (batch_size, sub_traj_len, *t.shape[2:])),
-            ),
-            batch_size=(batch_size, sub_traj_len),
-        )
+        rows = traj_idx.unsqueeze(-1)
+
+        def select_steps(value, rows):
+            if isinstance(value, NonTensorData):
+                return value.empty(batch_size=seq_idx.shape).clone()
+            if isinstance(value, UnbatchedTensor):
+                return value.clone()
+            return value[rows, seq_idx]
+
+        def select_window(value):
+            if not isinstance(value, LazyStackedTensorDict):
+                return select_steps(value, rows)
+            # Excluded trajectories can hide keys or have incompatible shapes.
+            # Select lazy rows first, then index time within those rows.
+            local_rows = torch.arange(batch_size, device=traj_idx.device)[:, None]
+            return value[traj_idx].apply(
+                lambda t: select_steps(t, local_rows),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
+
+        if isinstance(batch, LazyStackedTensorDict):
+            td = select_window(batch)
+        else:
+            td = batch.apply(
+                select_window,
+                is_leaf=lambda cls: default_is_leaf(cls)
+                or issubclass(cls, (NonTensorData, LazyStackedTensorDict)),
+                batch_size=seq_idx.shape,
+                call_on_unbatched=True,
+            )
         if ("collector", "mask") in batch.keys(True) and not td.get(
             ("collector", "mask")
         ).all():
@@ -2918,8 +3352,12 @@ class LogValidationReward(TrainerHookBase):
     Args:
         record_interval (int): total number of optimization steps
             between two calls to the recorder for testing.
-        record_frames (int): number of frames to be recorded during
-            testing.
+        record_frames (int, optional): number of frames per environment to record
+            during testing. With ``record_episodes``, caps the number of steps
+            per episode; capped partial episodes are included in reward statistics.
+        record_episodes (int, optional): number of complete episodes per environment
+            to record during testing, unless capped by ``record_frames``. Without
+            a frame cap, environments must eventually terminate or truncate.
         frame_skip (int): frame_skip used in the environment. It is
             important to let the trainer know the number of frames skipped at
             each iteration, otherwise the frame count can be underestimated.
@@ -2961,7 +3399,8 @@ class LogValidationReward(TrainerHookBase):
         self,
         *,
         record_interval: int,
-        record_frames: int,
+        record_frames: int | None = None,
+        record_episodes: int | None = None,
         frame_skip: int = 1,
         policy_exploration: TensorDictModule,
         environment: EnvBase = None,
@@ -2979,7 +3418,14 @@ class LogValidationReward(TrainerHookBase):
             raise ValueError("environment and recorder conflict.")
         self.policy_exploration = policy_exploration
         self.environment = environment
+        if record_frames is None and record_episodes is None:
+            raise ValueError("Specify record_frames or record_episodes.")
+        if record_frames is not None and record_frames <= 0:
+            raise ValueError("record_frames must be positive.")
+        if record_episodes is not None and record_episodes <= 0:
+            raise ValueError("record_episodes must be positive.")
         self.record_frames = record_frames
+        self.record_episodes = record_episodes
         self.frame_skip = frame_skip
         self._count = 0
         self.record_interval = record_interval
@@ -3002,18 +3448,40 @@ class LogValidationReward(TrainerHookBase):
                 if isinstance(self.policy_exploration, torch.nn.Module):
                     self.policy_exploration.eval()
                 self.environment.eval()
-                td_record = self.environment.rollout(
-                    policy=self.policy_exploration,
-                    max_steps=self.record_frames,
-                    auto_reset=True,
-                    auto_cast_to_device=True,
-                    break_when_any_done=False,
-                ).clone()
+                rollouts = []
+                for episode in range(self.record_episodes or 1):
+                    td_record = self.environment.rollout(
+                        policy=self.policy_exploration,
+                        max_steps=(
+                            self.record_frames
+                            if self.record_frames is not None
+                            else sys.maxsize
+                        ),
+                        auto_reset=True,
+                        auto_cast_to_device=True,
+                        break_when_any_done=False,
+                        break_when_all_done=self.record_episodes is not None,
+                    ).clone()
+                    if self.record_episodes is not None:
+                        # Batched rollouts repeat terminal steps while other envs finish.
+                        done = td_record.get(("next", "done")).squeeze(-1).long()
+                        # Keep reset boundaries even when a capped episode is not done.
+                        traj_ids = torch.arange(
+                            done[..., 0].numel(), device=done.device
+                        ).reshape(done.shape[:-1])
+                        traj_ids = traj_ids + episode * traj_ids.numel()
+                        td_record.set(
+                            "traj_ids", traj_ids.unsqueeze(-1).expand_as(done)
+                        )
+                        td_record = td_record[done.cumsum(-1) - done == 0]
+                    rollouts.append(td_record)
+                if self.record_episodes is not None:
+                    td_record = torch.cat(rollouts, dim=0)
                 td_record = split_trajectories(td_record)
                 if isinstance(self.policy_exploration, torch.nn.Module):
                     self.policy_exploration.train()
                 self.environment.train()
-                self.environment.transform.dump(suffix=self.suffix)
+                self.environment._dump_transform(suffix=self.suffix)
 
                 out = {}
                 for key in self.log_keys:
@@ -3027,8 +3495,8 @@ class LogValidationReward(TrainerHookBase):
                         continue
                     out[self.out_keys[key]] = value
                 out["log_pbar"] = self.log_pbar
+            self.environment.close()
         self._count += 1
-        self.environment.close()
         return out
 
     def state_dict(self) -> dict:
@@ -3566,8 +4034,17 @@ class TargetNetUpdaterHook(TrainerHookBase):
         self.target_params_updater.step()
         return tensordict
 
-    def register(self, trainer: Trainer, name: str):
-        trainer.register_op("post_steps", self)
+    def register(self, trainer: Trainer, name: str = "target_net_updater"):
+        # TODO: remove this warning in v0.17.
+        warnings.warn(
+            "From v0.15.1, TargetNetUpdaterHook.register() registers the hook at "
+            "'post_optim', so the target network is updated after every optimizer "
+            "step. It was previously registered at 'post_steps' and updated once "
+            "per batch. To keep the previous behavior, use "
+            "trainer.register_op('post_steps', hook) instead.",
+            stacklevel=2,
+        )
+        trainer.register_op("post_optim", self)
 
 
 class ValueEstimatorHook(TrainerHookBase):

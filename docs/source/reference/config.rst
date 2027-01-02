@@ -349,6 +349,11 @@ Model and Network Configurations
     ModelConfig
     NetworkConfig
     MLPConfig
+    TdMpc2MLPConfig
+    TdMpc2PolicyPriorConfig
+    TdMpc2QEnsembleConfig
+    TdMpc2PlannerConfig
+    TdMpc2WorldModelConfig
     DreamerV3MLPConfig
     DreamerV3DiscreteActorConfig
     DreamerV3SeededPolicyConfig
@@ -473,6 +478,7 @@ Replay Buffer and Storage Configurations
     SliceSamplerConfig
     SliceSamplerWithoutReplacementConfig
     StreamingSliceSamplerConfig
+    SubgoalTripletConfig
     ListStorageConfig
     TensorStorageConfig
     LazyTensorStorageConfig
@@ -501,8 +507,10 @@ Training and Optimization Configurations
     DQNTrainerConfig
     DDPGTrainerConfig
     IQLTrainerConfig
+    FQLTrainerConfig
     CQLTrainerConfig
     TD3TrainerConfig
+    TdMpc2TrainerConfig
 
 Trainer Hook Configurations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -520,6 +528,7 @@ Trainer Hook Configurations
     EarlyStoppingConfig
     LogScalarConfig
     LogTimingConfig
+    TdMpc2OptimizationStepperConfig
     RewardNormalizerConfig
     SelectKeysConfig
 
@@ -537,8 +546,11 @@ Trainer Hook Configurations
     DQNLossConfig
     DDPGLossConfig
     IQLLossConfig
+    FQLLossConfig
     CQLLossConfig
     TD3LossConfig
+    TdMpc2LossConfig
+    TransitiveQLossConfig
     GAEConfig
     TargetNetUpdaterConfig
     SoftUpdateConfig
@@ -674,6 +686,7 @@ TorchRL currently provides configuration-driven trainers for the following algor
 - **DQN** (off-policy, discrete): ``DQNTrainerConfig``, ``DQNLossConfig``
 - **DDPG** (off-policy, continuous): ``DDPGTrainerConfig``, ``DDPGLossConfig``
 - **IQL** (offline): ``IQLTrainerConfig``, ``IQLLossConfig``
+- **FQL** (offline and offline-to-online): ``FQLTrainerConfig``, ``FQLLossConfig``
 - **CQL** (offline): ``CQLTrainerConfig``, ``CQLLossConfig``
 - **TD3** (off-policy, continuous): ``TD3TrainerConfig``, ``TD3LossConfig``
 

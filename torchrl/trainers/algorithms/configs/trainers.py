@@ -9,25 +9,30 @@ from dataclasses import dataclass
 from typing import Any, Literal, TYPE_CHECKING
 
 import torch
+
 from tensordict.nn import TensorDictModuleBase
 from torchrl.collectors import BaseCollector
 from torchrl.data import Categorical, Composite, OneHot
+from torchrl.modules import TdMpc2Planner
+from torchrl.objectives import TdMpc2Loss
 from torchrl.objectives.common import LossModule
 from torchrl.objectives.utils import TargetNetUpdater
 from torchrl.objectives.value.advantages import GAE
-from torchrl.trainers import TrainerHookBase
+from torchrl.trainers import OptimizationStepper, TrainerHookBase
 from torchrl.trainers.algorithms.a2c import A2CTrainer
 from torchrl.trainers.algorithms.configs.common import _normalize_hydra_key, ConfigBase
 from torchrl.trainers.algorithms.cql import CQLTrainer
 from torchrl.trainers.algorithms.ddpg import DDPGTrainer
 from torchrl.trainers.algorithms.dqn import DQNTrainer
+from torchrl.trainers.algorithms.fql import FQLTrainer
 from torchrl.trainers.algorithms.grpo import GRPOTrainer
 from torchrl.trainers.algorithms.iql import IQLTrainer
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
 from torchrl.trainers.algorithms.ppo import PPOTrainer
 from torchrl.trainers.algorithms.reinforce import ReinforceTrainer
-from torchrl.trainers.algorithms.sac import SACTrainer
+from torchrl.trainers.algorithms.sac import SACOptimizationStepper, SACTrainer
 from torchrl.trainers.algorithms.td3 import TD3Trainer
+from torchrl.trainers.algorithms.tdmpc2 import TdMpc2OptimizationStepper, TdMpc2Trainer
 
 if TYPE_CHECKING:
     _LearnerBackend = Literal["local", "ray"]
@@ -46,6 +51,59 @@ class TrainerConfig(ConfigBase):
         """Post-initialization hook for trainer configurations."""
 
 
+@dataclass
+class FQLTrainerConfig(TrainerConfig):
+    """Hydra configuration for :class:`~torchrl.trainers.algorithms.FQLTrainer`.
+
+    Optimizer and target updater configurations should be partials: they receive
+    the instantiated loss parameters and loss module, respectively.
+    """
+
+    loss_module: Any
+    optimizer: Any
+    replay_buffer: Any
+    target_net_updater: Any
+    offline_steps: int
+    collector: Any = None
+    total_frames: int = 0
+    device: str | None = None
+    batch_size: int | None = None
+    compile_loss: bool = False
+    logger: Any = None
+    clip_grad_norm: bool = True
+    clip_norm: float | None = None
+    progress_bar: bool = False
+    seed: int | None = None
+    save_trainer_interval: int = 10000
+    log_interval: int = 10000
+    save_trainer_file: Any = None
+    checkpoint: Any = None
+    checkpoint_rotation: Any = None
+    checkpoint_metadata: Any = None
+    log_timings: bool = False
+    auto_log_optim_steps: bool = True
+    hooks: list[Any] | None = None
+    _target_: str = "torchrl.trainers.algorithms.configs.trainers.make_fql_trainer"
+
+
+def make_fql_trainer(
+    *, loss_module, optimizer, target_net_updater, hooks=None, **kwargs
+) -> FQLTrainer:
+    """Connect FQL optimizer and target updater partials to their shared loss."""
+    if not isinstance(optimizer, torch.optim.Optimizer):
+        optimizer = optimizer(params=loss_module.parameters())
+    if not isinstance(target_net_updater, TargetNetUpdater):
+        target_net_updater = target_net_updater(loss_module)
+    trainer = FQLTrainer(
+        loss_module=loss_module,
+        optimizer=optimizer,
+        target_net_updater=target_net_updater,
+        **kwargs,
+    )
+    _register_trainer_hooks(trainer, hooks)
+    return trainer
+
+
 def _register_trainer_hooks(trainer: Any, hooks: list[Any] | None) -> None:
     if hooks is None:
         return
@@ -62,7 +120,17 @@ def _register_trainer_hooks(trainer: Any, hooks: list[Any] | None) -> None:
 class SACTrainerConfig(TrainerConfig):
     """Hydra configuration for :class:`~torchrl.trainers.algorithms.SACTrainer`.
 
-    Every kwarg accepted by ``SACTrainer.__init__`` is exposed as a field here.
+    Exposes the trainer's constructor arguments. Setting ``actor_update_interval``
+    or ``optimizer_critic``, ``optimizer_actor`` or ``optimizer_alpha`` builds a
+    :class:`~torchrl.trainers.algorithms.SACOptimizationStepper`. Each optimizer
+    factory receives parameters from the instantiated loss; ``optimizer`` is the
+    fallback factory. Critics include SAC v1's value network, and a temperature
+    optimizer is built only for trainable ``log_alpha``. Alternatively, supply
+    ``optimization_stepper`` without any optimizer fields or interval.
+
+    ``collector_policy`` accepts a module sharing the loss's actor parameters or
+    a factory called with that actor, such as a Hydra ``_partial_`` that wraps it
+    in an exploration policy.
     """
 
     collector: Any
@@ -105,12 +173,116 @@ class SACTrainerConfig(TrainerConfig):
     checkpoint: Any = None
     checkpoint_rotation: Any = None
     checkpoint_metadata: Any = None
+    optimization_stepper: Any = None
+    collector_policy: Any = None
+    optimizer_critic: Any = None
+    optimizer_actor: Any = None
+    optimizer_alpha: Any = None
+    actor_update_interval: int | None = None
 
     _target_: str = "torchrl.trainers.algorithms.configs.trainers._make_sac_trainer"
 
     def __post_init__(self) -> None:
         """Post-initialization hook for SAC trainer configuration."""
         super().__post_init__()
+
+
+def _sac_optimizer(
+    factory: Any, params: list[torch.nn.Parameter], name: str
+) -> torch.optim.Optimizer:
+    if factory is None or isinstance(factory, torch.optim.Optimizer):
+        raise TypeError(
+            f"{name} must be an optimizer partial taking params to build the SAC "
+            f"stepper from the loss module, got {type(factory)}."
+        )
+    return factory(params=params)
+
+
+def _make_sac_optimization(
+    loss_module: LossModule,
+    *,
+    optimizer: Any,
+    optimizer_critic: Any,
+    optimizer_actor: Any,
+    optimizer_alpha: Any,
+    actor_update_interval: int | None,
+    optimization_stepper: OptimizationStepper | None,
+) -> tuple[torch.optim.Optimizer | None, OptimizationStepper | None]:
+    """Return the SAC optimizer or stepper, with every optimizer bound to ``loss_module``."""
+    stepper_fields = (
+        optimizer_critic,
+        optimizer_actor,
+        optimizer_alpha,
+        actor_update_interval,
+    )
+    if optimization_stepper is not None:
+        if optimizer is not None or any(f is not None for f in stepper_fields):
+            raise ValueError(
+                "Provide optimization_stepper or optimizer, optimizer_critic, "
+                "optimizer_actor, optimizer_alpha and actor_update_interval, not both."
+            )
+        if isinstance(optimization_stepper, SACOptimizationStepper):
+            loss_params = {id(p) for p in loss_module.parameters()}
+            optimizers = (
+                optimization_stepper.critic_optimizer,
+                optimization_stepper.actor_optimizer,
+                optimization_stepper.alpha_optimizer,
+            )
+            if any(
+                id(p) not in loss_params
+                for opt in optimizers
+                if opt is not None
+                for group in opt.param_groups
+                for p in group["params"]
+            ):
+                raise ValueError(
+                    "optimization_stepper has optimizers over parameters that are "
+                    "not in the trainer's loss_module. Set actor_update_interval "
+                    "to build the stepper from the loss module instead."
+                )
+        return None, optimization_stepper
+    if all(f is None for f in stepper_fields):
+        if optimizer is not None and not isinstance(optimizer, torch.optim.Optimizer):
+            optimizer = optimizer(params=loss_module.parameters())
+        return optimizer, None
+    critic_params = list(loss_module.qvalue_network_params.flatten_keys().values())
+    value_params = getattr(loss_module, "value_network_params", None)
+    if value_params is not None:
+        critic_params += list(value_params.flatten_keys().values())
+    critic_optimizer = _sac_optimizer(
+        optimizer if optimizer_critic is None else optimizer_critic,
+        critic_params,
+        "optimizer_critic",
+    )
+    actor_optimizer = _sac_optimizer(
+        optimizer if optimizer_actor is None else optimizer_actor,
+        list(loss_module.actor_network_params.flatten_keys().values()),
+        "optimizer_actor",
+    )
+    alpha_optimizer = None
+    if loss_module.log_alpha.requires_grad:
+        alpha_optimizer = _sac_optimizer(
+            optimizer if optimizer_alpha is None else optimizer_alpha,
+            [loss_module.log_alpha],
+            "optimizer_alpha",
+        )
+    if actor_update_interval is None:
+        actor_update_interval = 1
+    return None, SACOptimizationStepper(
+        critic_optimizer,
+        actor_optimizer,
+        alpha_optimizer,
+        actor_update_interval=actor_update_interval,
+    )
+
+
+def _make_collector_policy(
+    collector_policy: Any, loss_module: LossModule
+) -> torch.nn.Module | None:
+    """Return the collector policy, calling a factory with the loss module's actor."""
+    if collector_policy is None or isinstance(collector_policy, torch.nn.Module):
+        return collector_policy
+    return collector_policy(loss_module.actor_network)
 
 
 def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
@@ -160,6 +332,12 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
+    optimizer_critic = kwargs.pop("optimizer_critic", None)
+    optimizer_actor = kwargs.pop("optimizer_actor", None)
+    optimizer_alpha = kwargs.pop("optimizer_alpha", None)
+    actor_update_interval = kwargs.pop("actor_update_interval", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -191,16 +369,25 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
     if not isinstance(target_net_updater, TargetNetUpdater):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
-        # then it's a partial config
-        optimizer = optimizer(params=loss_module.parameters())
+    optimizer, optimization_stepper = _make_sac_optimization(
+        loss_module,
+        optimizer=optimizer,
+        optimizer_critic=optimizer_critic,
+        optimizer_actor=optimizer_actor,
+        optimizer_alpha=optimizer_alpha,
+        actor_update_interval=actor_update_interval,
+        optimization_stepper=optimization_stepper,
+    )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
     if not isinstance(collector, BaseCollector):
         raise ValueError(f"collector must be a BaseCollector, got {type(collector)}")
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -214,6 +401,8 @@ def _make_sac_trainer(*args, **kwargs) -> SACTrainer:
         optim_steps_per_batch=optim_steps_per_batch,
         loss_module=loss_module,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,
@@ -259,10 +448,13 @@ class OfflineToOnlineTrainerConfig(SACTrainerConfig):
     """
 
     anneal_frames: int | None = None
+    offline_steps: int = 0
+    device: str | None = None
+    compile_loss: bool = False
+    offline_copy_key: Any = None
 
     _target_: str = (
-        "torchrl.trainers.algorithms.configs.trainers."
-        "_make_offline_to_online_trainer"
+        "torchrl.trainers.algorithms.configs.trainers._make_offline_to_online_trainer"
     )
 
     def __post_init__(self) -> None:
@@ -304,6 +496,12 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     auto_log_optim_steps = kwargs.pop("auto_log_optim_steps", True)
     batch_size = kwargs.pop("batch_size", None)
     anneal_frames = kwargs.pop("anneal_frames", None)
+    offline_steps = kwargs.pop("offline_steps", 0)
+    device = kwargs.pop("device", None)
+    compile_loss = kwargs.pop("compile_loss", False)
+    offline_copy_key = kwargs.pop("offline_copy_key", None)
+    if offline_copy_key is not None:
+        offline_copy_key = _normalize_hydra_key(offline_copy_key)
     enable_logging = kwargs.pop("enable_logging", True)
     log_rewards = kwargs.pop("log_rewards", True)
     log_actions = kwargs.pop("log_actions", True)
@@ -317,6 +515,12 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     action_key = _normalize_hydra_key(kwargs.pop("action_key", "action"))
     observation_key = _normalize_hydra_key(kwargs.pop("observation_key", "observation"))
     hooks = kwargs.pop("hooks", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    collector_policy = kwargs.pop("collector_policy", None)
+    optimizer_critic = kwargs.pop("optimizer_critic", None)
+    optimizer_actor = kwargs.pop("optimizer_actor", None)
+    optimizer_alpha = kwargs.pop("optimizer_alpha", None)
+    actor_update_interval = kwargs.pop("actor_update_interval", None)
 
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
@@ -324,7 +528,11 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     if critic_network is not None and not isinstance(critic_network, torch.nn.Module):
         critic_network = critic_network()
 
-    if not isinstance(collector, BaseCollector):
+    if (
+        collector is not None
+        and not isinstance(collector, BaseCollector)
+        and not offline_steps
+    ):
         collector = collector()
 
     if not isinstance(loss_module, LossModule):
@@ -337,16 +545,31 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
     ):
         # target_net_updater must be a partial taking the loss as input
         target_net_updater = target_net_updater(loss_module)
-    if not isinstance(optimizer, torch.optim.Optimizer):
-        # then it's a partial config
-        optimizer = optimizer(params=loss_module.parameters())
+    optimizer, optimization_stepper = _make_sac_optimization(
+        loss_module,
+        optimizer=optimizer,
+        optimizer_critic=optimizer_critic,
+        optimizer_actor=optimizer_actor,
+        optimizer_alpha=optimizer_alpha,
+        actor_update_interval=actor_update_interval,
+        optimization_stepper=optimization_stepper,
+    )
+    collector_policy = _make_collector_policy(collector_policy, loss_module)
 
     # Quick instance checks
-    if not isinstance(collector, BaseCollector):
-        raise ValueError(f"collector must be a BaseCollector, got {type(collector)}")
+    if (
+        collector is not None
+        and not isinstance(collector, BaseCollector)
+        and not callable(collector)
+    ):
+        raise ValueError(
+            f"collector must be a BaseCollector or factory, got {type(collector)}"
+        )
     if not isinstance(loss_module, LossModule):
         raise ValueError(f"loss_module must be a LossModule, got {type(loss_module)}")
-    if not isinstance(optimizer, torch.optim.Optimizer):
+    if optimization_stepper is None and not isinstance(
+        optimizer, torch.optim.Optimizer
+    ):
         raise ValueError(
             f"optimizer must be a torch.optim.Optimizer, got {type(optimizer)}"
         )
@@ -361,8 +584,14 @@ def _make_offline_to_online_trainer(*args, **kwargs) -> OfflineToOnlineTrainer:
         loss_module=loss_module,
         replay_buffer=replay_buffer,
         anneal_frames=anneal_frames,
+        offline_steps=offline_steps,
+        device=device,
+        compile_loss=compile_loss,
         batch_size=batch_size,
+        offline_copy_key=offline_copy_key,
         optimizer=optimizer,
+        optimization_stepper=optimization_stepper,
+        collector_policy=collector_policy,
         logger=logger,
         clip_grad_norm=clip_grad_norm,
         clip_norm=clip_norm,
@@ -409,6 +638,7 @@ class OnPolicyTrainerConfig(TrainerConfig):
         optim_steps_per_batch: Number of optimization steps per batch.
         loss_module: The loss module for computing policy and value losses.
         optimizer: The optimizer for training.
+        optimization_stepper: Optional per-minibatch optimization stepper.
         logger: Logger for tracking training metrics.
         save_trainer_file: File path for saving trainer state.
         replay_buffer: Replay buffer for storing data.
@@ -509,6 +739,7 @@ class OnPolicyTrainerConfig(TrainerConfig):
     checkpoint: Any = None
     checkpoint_rotation: Any = None
     checkpoint_metadata: Any = None
+    optimization_stepper: Any = None
 
     def __post_init__(self) -> None:
         """Post-initialization hook for on-policy trainer configurations."""
@@ -612,15 +843,17 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
     # Instantiate networks first
     if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
         actor_network = actor_network()
-    if critic_network is not None and not isinstance(critic_network, torch.nn.Module):
+    if isinstance(loss_module, LossModule):
+        # The loss is already built, so its critic is the one being trained.
+        critic_network = getattr(loss_module, "critic_network", None)
+    elif critic_network is not None and not isinstance(critic_network, torch.nn.Module):
         critic_network = critic_network()
-    else:
-        critic_network = loss_module.critic_network
 
     # Ensure GAE in replay buffer uses the same value network instance as loss module
     # This fixes the issue where Hydra instantiates separate instances of value_model
     if (
-        replay_buffer is not None
+        critic_network is not None
+        and replay_buffer is not None
         and hasattr(replay_buffer, "_transform")
         and len(replay_buffer._transform) > 1
         and hasattr(replay_buffer._transform[1], "module")
@@ -679,6 +912,7 @@ def _make_onpolicy_trainer(trainer_cls, *args, **kwargs):
         optim_steps_per_batch=optim_steps_per_batch,
         loss_module=loss_module,
         optimizer=optimizer,
+        optimization_stepper=kwargs.pop("optimization_stepper", None),
         lr_scheduler=lr_scheduler,
         target_net_updater=target_net_updater,
         logger=logger,
@@ -1215,11 +1449,11 @@ def _make_iql_trainer(*args, **kwargs) -> IQLTrainer:
     log_observations = kwargs.pop("log_observations", False)
     hooks = kwargs.pop("hooks", None)
 
-    if actor_network is not None:
+    if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
         actor_network = actor_network()
-    if qvalue_network is not None:
+    if qvalue_network is not None and not isinstance(qvalue_network, torch.nn.Module):
         qvalue_network = qvalue_network()
-    if value_network is not None:
+    if value_network is not None and not isinstance(value_network, torch.nn.Module):
         value_network = value_network()
 
     if not isinstance(collector, BaseCollector):
@@ -1362,9 +1596,9 @@ def _make_cql_trainer(*args, **kwargs) -> CQLTrainer:
     log_observations = kwargs.pop("log_observations", False)
     hooks = kwargs.pop("hooks", None)
 
-    if actor_network is not None:
+    if actor_network is not None and not isinstance(actor_network, torch.nn.Module):
         actor_network = actor_network()
-    if qvalue_network is not None:
+    if qvalue_network is not None and not isinstance(qvalue_network, torch.nn.Module):
         qvalue_network = qvalue_network()
 
     if not isinstance(collector, BaseCollector):
@@ -1663,6 +1897,171 @@ def _make_td3_trainer(*args, **kwargs) -> TD3Trainer:
         auto_log_optim_steps=auto_log_optim_steps,
         target_net_updater=target_net_updater,
         exploration_module=exploration_module,
+    )
+    _register_trainer_hooks(trainer, hooks)
+    return trainer
+
+
+@dataclass
+class TdMpc2TrainerConfig(TrainerConfig):
+    """Hydra configuration for :class:`~torchrl.trainers.algorithms.TdMpc2Trainer`.
+
+    .. seealso:: :class:`~torchrl.trainers.algorithms.TdMpc2Trainer`
+    """
+
+    collector: Any
+    total_frames: int | None
+    loss_module: Any = None
+    world_model: Any = None
+    policy_prior: Any = None
+    q_ensemble: Any = None
+    planner: Any = None
+    optimizer_model: Any | None = None
+    optimizer_actor: Any | None = None
+    optimization_stepper: Any | None = None
+    replay_buffer: Any = None
+    batch_size: int | None = None
+    logger: Any = None
+    save_trainer_file: Any = None
+    optim_steps_per_batch: int = 1
+    frame_skip: int = 1
+    seed_pretrain_steps: int = 0
+    clip_grad_norm: bool = True
+    clip_norm: float | None = 20.0
+    progress_bar: bool = True
+    seed: int | None = None
+    save_trainer_interval: int = 10000
+    log_interval: int = 10000
+    num_epochs: int = 1
+    async_collection: bool = False
+    log_timings: bool = False
+    auto_log_optim_steps: bool = True
+    learner_backend: _LearnerBackend = "local"
+    learner_backend_options: dict[str, Any] | None = None
+    learner_poll_interval: float = 0.05
+    lr: float = 3e-4
+    encoder_lr_scale: float = 0.3
+    actor_eps: float = 1e-5
+    weight_decay: float = 0.0
+    capturable: bool | None = None
+    target_tau: float = 0.01
+    zero_grad_set_to_none: bool = True
+    hooks: list[Any] | None = None
+    checkpoint: Any = None
+    checkpoint_rotation: Any = None
+    checkpoint_metadata: Any = None
+
+    _target_: str = "torchrl.trainers.algorithms.configs.trainers._make_tdmpc2_trainer"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+
+def _make_tdmpc2_trainer(*args, **kwargs) -> TdMpc2Trainer:
+    collector = kwargs.pop("collector")
+    total_frames = kwargs.pop("total_frames")
+    loss_module = kwargs.pop("loss_module")
+    world_model = kwargs.pop("world_model")
+    policy_prior = kwargs.pop("policy_prior")
+    q_ensemble = kwargs.pop("q_ensemble")
+    planner = kwargs.pop("planner", None)
+
+    if not isinstance(loss_module, TdMpc2Loss):
+        loss_module = loss_module(
+            world_model=world_model,
+            policy_prior=policy_prior,
+            q_ensemble=q_ensemble,
+        )
+
+    if planner is None:
+        planner = TdMpc2Planner
+    if not isinstance(planner, TdMpc2Planner):
+        planner = planner(
+            world_model=loss_module.world_model,
+            policy_prior=loss_module.policy_prior,
+            q_ensemble=loss_module.q_ensemble,
+            horizon=loss_module.horizon,
+            discount=loss_module.discount.item(),
+        )
+
+    if not isinstance(collector, BaseCollector) and callable(collector):
+        collector = collector(
+            policy=planner,
+            auto_register_policy_transforms=True,
+        )
+
+    optimizer_model = kwargs.pop("optimizer_model", None)
+    optimizer_actor = kwargs.pop("optimizer_actor", None)
+    optimization_stepper = kwargs.pop("optimization_stepper", None)
+    lr = kwargs.pop("lr", 3e-4)
+    encoder_lr_scale = kwargs.pop("encoder_lr_scale", 0.3)
+    actor_eps = kwargs.pop("actor_eps", 1e-5)
+    weight_decay = kwargs.pop("weight_decay", 0.0)
+    capturable = kwargs.pop("capturable", None)
+    target_tau = kwargs.pop("target_tau", 0.01)
+    zero_grad_set_to_none = kwargs.pop("zero_grad_set_to_none", True)
+    hooks = kwargs.pop("hooks", None)
+
+    if optimization_stepper is not None and (
+        optimizer_model is not None or optimizer_actor is not None
+    ):
+        raise ValueError(
+            "Pass optimizers directly or provide optimization_stepper, not both."
+        )
+
+    if optimization_stepper is None:
+        capturable_kwargs = {} if capturable is None else {"capturable": capturable}
+        model_params = [
+            *loss_module.world_model.encoder.parameters(),
+            *loss_module.world_model.dynamics.parameters(),
+            *loss_module.world_model.reward_head.parameters(),
+            *loss_module.q_ensemble.q_params.parameters(),
+        ]
+        if optimizer_model is None:
+            encoder_params = list(loss_module.world_model.encoder.parameters())
+            other_params = [
+                *loss_module.world_model.dynamics.parameters(),
+                *loss_module.world_model.reward_head.parameters(),
+                *loss_module.q_ensemble.q_params.parameters(),
+            ]
+            optimizer_model = torch.optim.Adam(
+                [
+                    {"params": encoder_params, "lr": lr * encoder_lr_scale},
+                    {"params": other_params, "lr": lr},
+                ],
+                lr=lr,
+                weight_decay=weight_decay,
+                **capturable_kwargs,
+            )
+        elif not isinstance(optimizer_model, torch.optim.Optimizer):
+            optimizer_model = optimizer_model(params=model_params)
+
+        if optimizer_actor is None:
+            optimizer_actor = torch.optim.Adam(
+                loss_module.policy_prior.parameters(),
+                lr=lr,
+                eps=actor_eps,
+                weight_decay=weight_decay,
+                **capturable_kwargs,
+            )
+        elif not isinstance(optimizer_actor, torch.optim.Optimizer):
+            optimizer_actor = optimizer_actor(
+                params=list(loss_module.policy_prior.parameters())
+            )
+        optimization_stepper = TdMpc2OptimizationStepper(
+            loss_module,
+            optimizer_model,
+            optimizer_actor,
+            target_tau=target_tau,
+            zero_grad_set_to_none=zero_grad_set_to_none,
+        )
+    trainer = TdMpc2Trainer(
+        collector=collector,
+        total_frames=total_frames,
+        loss_module=loss_module,
+        planner=planner,
+        optimization_stepper=optimization_stepper,
+        **kwargs,
     )
     _register_trainer_hooks(trainer, hooks)
     return trainer

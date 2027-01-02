@@ -278,6 +278,46 @@ class TestMultiAgent:
             submodule = model._empty_net.get_submodule(".".join(key[:-1]))
             assert getattr(submodule, key[-1]) is value
 
+    @pytest.mark.parametrize("centralized", [True, False])
+    @pytest.mark.parametrize(
+        ("model_type", "model_kwargs", "input_shape"),
+        [
+            (
+                MultiAgentMLP,
+                {"n_agent_inputs": 6, "n_agent_outputs": 2, "depth": 2},
+                (4, 3, 6),
+            ),
+            (
+                MultiAgentConvNet,
+                {"in_features": 3, "kernel_sizes": 3},
+                (4, 3, 3, 15, 15),
+            ),
+        ],
+    )
+    def test_multiagent_export_shared_params(
+        self, centralized, model_type, model_kwargs, input_shape
+    ):
+        """Non-strict export of a shared-parameter network must leave the eager network intact."""
+        torch.manual_seed(0)
+        model = model_type(
+            n_agents=3,
+            centralized=centralized,
+            share_params=True,
+            **model_kwargs,
+        )
+        trace_input = torch.randn(input_shape)
+        inputs = torch.randn(input_shape)
+        state = {key: value.clone() for key, value in model.state_dict().items()}
+        with torch.no_grad():
+            expected = model(inputs)
+
+        exported = torch.export.export(model, (trace_input,), strict=False)
+
+        with torch.no_grad():
+            torch.testing.assert_close(exported.module()(inputs), expected)
+            torch.testing.assert_close(model(inputs), expected)
+        torch.testing.assert_close(model.state_dict(), state)
+
     def test_multiagent_export_reentrant(self, monkeypatch):
         torch.manual_seed(0)
         model = MultiAgentMLP(
@@ -377,18 +417,22 @@ class TestMultiAgent:
             centralized=centralized,
             share_params=share_params,
         )
+
+        def unchanged(td_a, td_b):
+            # One flag per tensor, and per agent when params are not shared.
+            # Compare whole tensors: a single redrawn entry is isclose to its
+            # old value about once in 2e5 draws.
+            return td_a.apply(
+                lambda a, b: torch.isclose(a, b).flatten(td_a.batch_dims).all(-1),
+                td_b,
+            )
+
         params_before = actor_net.params.clone()
         actor_net.reset_parameters()
         params_after = actor_net.params
-        assert not params_before.apply(
-            lambda x, y: torch.isclose(x, y), params_after, batch_size=[]
-        ).any()
+        assert not unchanged(params_before, params_after).any()
         if params_after.numel() > 1:
-            assert (
-                not params_after[0]
-                .apply(lambda x, y: torch.isclose(x, y), params_after[1], batch_size=[])
-                .any()
-            )
+            assert not unchanged(params_after[0], params_after[1]).any()
 
     @pytest.mark.parametrize("share_params", [True, False])
     @pytest.mark.parametrize("agent_dim", [1, -3])

@@ -10,8 +10,17 @@ from typing import Any, Literal, TYPE_CHECKING
 
 from omegaconf import MISSING
 
-from torchrl.data.replay_buffers import WriterEnsemble
-from torchrl.trainers.algorithms.configs.common import ConfigBase
+from torchrl.data.replay_buffers import (
+    SamplerEnsemble,
+    SliceSampler,
+    StorageEnsemble,
+    WriterEnsemble,
+)
+from torchrl.trainers.algorithms.configs.common import (
+    _normalize_hydra_key,
+    _normalize_hydra_keys,
+    ConfigBase,
+)
 
 if TYPE_CHECKING:
     _ReplayServiceBackend = Literal["direct", "ray"]
@@ -56,6 +65,16 @@ class SamplerConfig(ConfigBase):
 
     def __post_init__(self) -> None:
         """Post-initialization hook for sampler configurations."""
+
+
+def _make_slice_sampler(*args, **kwargs) -> SliceSampler:
+    """Instantiate a slice sampler after normalizing Hydra nested keys."""
+    for key in ("end_key", "traj_key", "step_key", "truncated_key", "init_key"):
+        if key in kwargs:
+            kwargs[key] = _normalize_hydra_key(kwargs[key])
+    if "end_keys" in kwargs:
+        kwargs["end_keys"] = _normalize_hydra_keys(kwargs["end_keys"])
+    return SliceSampler(*args, **kwargs)
 
 
 @dataclass
@@ -121,13 +140,33 @@ class ImmutableDatasetWriterConfig(WriterConfig):
     _target_: str = "torchrl.data.replay_buffers.ImmutableDatasetWriter"
 
 
+def _make_sampler_ensemble(
+    samplers: list[Any],
+    p: Any = None,
+    sample_from_all: bool = False,
+    num_buffer_sampled: int | None = None,
+    fractions: Any = None,
+) -> SamplerEnsemble:
+    """Pass Hydra's sampler list as positional arguments to SamplerEnsemble."""
+    return SamplerEnsemble(
+        *samplers,
+        p=p,
+        sample_from_all=sample_from_all,
+        num_buffer_sampled=num_buffer_sampled,
+        fractions=list(fractions) if fractions is not None else None,
+    )
+
+
 @dataclass
 class SamplerEnsembleConfig(SamplerConfig):
-    """Configuration for ensemble sampler that combines multiple samplers."""
+    """Hydra configuration for :class:`~torchrl.data.replay_buffers.SamplerEnsemble`."""
 
-    _target_: str = "torchrl.data.replay_buffers.SamplerEnsemble"
+    _target_: str = "torchrl.trainers.algorithms.configs.data._make_sampler_ensemble"
     samplers: list[Any] = field(default_factory=list)
     p: Any = None
+    sample_from_all: bool = False
+    num_buffer_sampled: int | None = None
+    fractions: Any = None
 
 
 @dataclass
@@ -184,7 +223,7 @@ class SliceSamplerWithoutReplacementConfig(SamplerConfig):
 class SliceSamplerConfig(SamplerConfig):
     """Hydra configuration for :class:`~torchrl.data.SliceSampler`."""
 
-    _target_: str = "torchrl.data.replay_buffers.SliceSampler"
+    _target_: str = "torchrl.trainers.algorithms.configs.data._make_slice_sampler"
     num_slices: int | None = None
     slice_len: int | None = None
     end_key: Any = None
@@ -289,6 +328,20 @@ class SequenceConfig(SampleUnitConfig):
 
 
 @dataclass
+class SubgoalTripletConfig(SampleUnitConfig):
+    """Hydra configuration for :class:`~torchrl.data.replay_buffers.SubgoalTriplet`.
+
+    Every kwarg accepted by ``SubgoalTriplet.__init__`` is exposed as a field
+    here with the same default.
+    """
+
+    _target_: str = "torchrl.data.replay_buffers.SubgoalTriplet"
+    goal_discount: float | None = 0.99
+    policy_goal_discount: float | None = None
+    done_key: Any = ("next", "done")
+
+
+@dataclass
 class StorageConfig(ConfigBase):
     """Base configuration class for replay buffer storage."""
 
@@ -357,13 +410,20 @@ class LazyStackStorageConfig(StorageConfig):
     stack_dim: int = 0
 
 
+def _make_storage_ensemble(
+    storages: list[Any], transforms: list[Any] | None = None
+) -> StorageEnsemble:
+    """Pass Hydra's storage list as positional arguments to StorageEnsemble."""
+    return StorageEnsemble(*storages, transforms=transforms)
+
+
 @dataclass
 class StorageEnsembleConfig(StorageConfig):
-    """Configuration for storage ensemble."""
+    """Hydra configuration for :class:`~torchrl.data.replay_buffers.StorageEnsemble`."""
 
-    _target_: str = "torchrl.data.replay_buffers.StorageEnsemble"
+    _target_: str = "torchrl.trainers.algorithms.configs.data._make_storage_ensemble"
     storages: list[Any] = MISSING
-    transforms: list[Any] = MISSING
+    transforms: list[Any] | None = None
 
 
 @dataclass

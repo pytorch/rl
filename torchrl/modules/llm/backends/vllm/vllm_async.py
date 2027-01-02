@@ -19,7 +19,9 @@ import random
 import time
 import uuid
 from collections.abc import Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from dataclasses import asdict
+from functools import cached_property
 from typing import Any, Literal, TYPE_CHECKING
 
 import torch
@@ -29,11 +31,13 @@ from torchrl._utils import implement_for, logger as torchrl_logger
 # Import RLvLLMEngine and shared utilities
 from .base import RLvLLMEngine
 from .vllm_plugin import FP32_OVERRIDES_ENV_VAR
+from .vllm_utils import get_open_port
 
 
 _has_vllm = True
 
 if TYPE_CHECKING:
+    from vllm.distributed.weight_transfer.base import ParamMeta
     from vllm.engine.async_llm_engine import AsyncEngineArgs
     from vllm.engine.request import RequestOutput
     from vllm.engine.sampling_params import SamplingParams
@@ -453,7 +457,8 @@ class _AsyncLLMEngine:
         finish_weight_update = getattr(self.engine, "finish_weight_update", None)
         if start_weight_update is None:
             return await self.engine.update_weights(update_request)
-        await start_weight_update(is_checkpoint_format=True)
+        # Checkpoint format was the default before vLLM removed the keyword.
+        await start_weight_update()
         try:
             return await self.engine.update_weights(update_request)
         finally:
@@ -507,6 +512,81 @@ def _gpus_per_replica(engine_args: AsyncEngineArgs) -> int:
             engine_args, "pipeline_parallel_size", 1
         )  # Default to 1 if not present
     )
+
+
+class _RayWeightSyncClient:
+    """Route vLLM trainer requests to the workers of every replica."""
+
+    def __init__(self, service: AsyncVLLM):
+        self.service = service
+
+    def init_weight_transfer_engine(self, init_info: dict) -> None:
+        _get_ray().get(self.service._init_weight_transfer_workers(init_info))
+
+    def start_weight_update(self) -> None:
+        _get_ray().get(self.service.collective_rpc("start_weight_update"))
+
+    def update_weights(self, update_info: dict) -> None:
+        _get_ray().get(
+            self.service.collective_rpc(
+                "update_weights", kwargs={"update_info": update_info}
+            )
+        )
+
+    def finish_weight_update(self, weight_version: str | None = None) -> None:
+        _get_ray().get(self.service.collective_rpc("finish_weight_update"))
+
+
+def _cuda_weights(
+    weights: Sequence[tuple[str, torch.Tensor]], device: str
+) -> Iterator[tuple[str, torch.Tensor]]:
+    # Staging the whole checkpoint at once can exhaust the trainer's GPU memory.
+    for name, tensor in weights:
+        # A caller may provide CPU weights for the CUDA transfer.
+        yield name, tensor if tensor.is_cuda else tensor.to(device, non_blocking=True)
+
+
+class _TrainerWeights:
+    """Expose a single update as a re-iterable vLLM weight source."""
+
+    def __init__(self, weights: Sequence[tuple[str, torch.Tensor]] = ()):
+        self.weights = weights
+
+    def metadata(self) -> list[ParamMeta]:
+        from vllm.distributed.weight_transfer.base import ParamMeta
+
+        return [
+            ParamMeta(name=name, dtype=tensor.dtype, shape=tuple(tensor.shape))
+            for name, tensor in self.weights
+        ]
+
+    def __iter__(self) -> Iterator[tuple[str, torch.Tensor]]:
+        return _cuda_weights(self.weights, "cuda")
+
+
+class _FullWeights(_TrainerWeights):
+    """vLLM 0.33+ reads cached metadata and requests full tensors explicitly."""
+
+    metadata = cached_property(_TrainerWeights.metadata)
+    iter_full = _TrainerWeights.__iter__
+
+    def implements_iter_full(self) -> bool:
+        return True
+
+
+@implement_for("vllm", None, "0.28")
+def _weight_source_type():
+    return None
+
+
+@implement_for("vllm", "0.28", "0.33")
+def _weight_source_type():  # noqa: F811
+    return _TrainerWeights
+
+
+@implement_for("vllm", "0.33")
+def _weight_source_type():  # noqa: F811
+    return _FullWeights
 
 
 # Ray actor wrapper is created lazily in __init__ to avoid global Ray import.
@@ -638,6 +718,8 @@ class AsyncVLLM(RLvLLMEngine):
         else:
             self.actor_class = actor_class
         self.actors: list = []
+        self._weight_trainer = None
+        self._trainer_nccl_group = None
         self._launched = False
         self._service_id = uuid.uuid4().hex[
             :8
@@ -1116,6 +1198,10 @@ class AsyncVLLM(RLvLLMEngine):
             except Exception as e:
                 torchrl_logger.warning(f"Error shutting down async actor {i + 1}: {e}")
 
+        if self._weight_trainer is not None:
+            self._weight_trainer.shutdown()
+            self._weight_trainer = None
+        self._trainer_nccl_group = None
         self.actors.clear()
         self._launched = False
         torchrl_logger.info("AsyncVLLMEngineService shutdown complete")
@@ -1144,18 +1230,22 @@ class AsyncVLLM(RLvLLMEngine):
 
     def get_master_port(self) -> int:
         """Get the master port for weight synchronization."""
-        # Cache the port like V1 does to ensure consistency
+        # All replicas in this service must rendezvous on the same port.
         if not hasattr(self, "_cached_master_port"):
-            if _has_vllm:
-                try:
-                    from vllm.utils import get_open_port
-
-                    self._cached_master_port = get_open_port()
-                except ImportError:
-                    self._cached_master_port = 29500  # Default port if import fails
-            else:
-                self._cached_master_port = 29500  # Default port
+            self._cached_master_port = get_open_port()
         return self._cached_master_port
+
+    def _init_weight_transfer_workers(self, init_info: dict) -> list[Any]:
+        from vllm.distributed.weight_transfer.base import WeightTransferInitRequest
+
+        gpus_per_replica = _gpus_per_replica(self.engine_args)
+        refs = []
+        for i, actor in enumerate(self.actors):
+            info = init_info.copy()
+            info["rank_offset"] += i * gpus_per_replica
+            request = WeightTransferInitRequest(init_info=info)
+            refs.append(actor.init_weight_transfer_engine.remote(request))
+        return refs
 
     def init_weight_update_group(self) -> None:
         """Initialize the weight update communication group using vLLM's native WeightTransferConfig API.
@@ -1168,13 +1258,6 @@ class AsyncVLLM(RLvLLMEngine):
                 "AsyncVLLM service must be launched before initializing weight update group"
             )
 
-        from dataclasses import asdict
-
-        from vllm.distributed.weight_transfer.base import WeightTransferInitRequest
-        from vllm.distributed.weight_transfer.nccl_engine import (
-            NCCLWeightTransferInitInfo,
-        )
-
         gpus_per_replica = _gpus_per_replica(self.engine_args)
         weight_sync_world_size = self.num_replicas * gpus_per_replica + 1
         master_address = self.get_master_address()
@@ -1185,44 +1268,50 @@ class AsyncVLLM(RLvLLMEngine):
             f"with {gpus_per_replica} GPUs each (world_size={weight_sync_world_size})"
         )
 
-        import threading
+        source_type = _weight_source_type()
+        if source_type is not None:
+            from vllm.distributed.weight_transfer.nccl_engine import (
+                NCCLTrainerInitInfo,
+                NCCLTrainerWeightTransferEngine,
+            )
 
-        # Step 1: Start trainer NCCL group in a background thread — it blocks
-        # waiting for workers to connect via TCPStore, so it must run concurrently
-        # with the worker dispatch below.
-        trainer_error = [None]
-
-        def _init_trainer():
-            try:
-                self._setup_nccl_master_group()
-            except Exception as e:
-                trainer_error[0] = e
-
-        trainer_thread = threading.Thread(target=_init_trainer)
-        trainer_thread.start()
-
-        # Step 2: Dispatch init_weight_transfer_engine to all vLLM actors
-        refs = []
-        for i, actor in enumerate(self.actors):
-            rank_offset = 1 + i * gpus_per_replica
-            init_info = NCCLWeightTransferInitInfo(
+            # The trainer owns both sides of the rendezvous starting in vLLM 0.28.
+            info = NCCLTrainerInitInfo(
+                rank=0,
                 master_address=master_address,
                 master_port=int(master_port),
-                rank_offset=rank_offset,
                 world_size=weight_sync_world_size,
             )
-            init_request = WeightTransferInitRequest(init_info=asdict(init_info))
-            refs.append(actor.init_weight_transfer_engine.remote(init_request))
-            torchrl_logger.info(
-                f"Requested init for actor {i} with rank_offset {rank_offset}"
+            self._weight_trainer = NCCLTrainerWeightTransferEngine.trainer_init(
+                info, client=_RayWeightSyncClient(self), source=source_type()
             )
+            return
 
-        # Step 3: Wait for both sides to complete
-        ray = _get_ray()
-        ray.get(refs)
-        trainer_thread.join()
-        if trainer_error[0] is not None:
-            raise trainer_error[0]
+        from vllm.distributed.weight_transfer.nccl_engine import (
+            NCCLWeightTransferInitInfo,
+        )
+
+        init_info = NCCLWeightTransferInitInfo(
+            master_address=master_address,
+            master_port=int(master_port),
+            rank_offset=1,
+            world_size=weight_sync_world_size,
+        )
+
+        # Ray dispatch is asynchronous, so workers can rendezvous with the trainer.
+        refs = self._init_weight_transfer_workers(asdict(init_info))
+        workers = [ref.future() for ref in refs]
+
+        # Either side can fail while the other is still waiting for TCPStore.
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            trainer = executor.submit(self._setup_nccl_master_group)
+            done, _ = wait([trainer, *workers], return_when=FIRST_EXCEPTION)
+            for future in done:
+                future.result()
+        finally:
+            # Joining a blocked trainer here would hide a worker failure.
+            executor.shutdown(wait=False)
         torchrl_logger.info("Weight update group initialized successfully")
 
     def update_weights(self, weights: Iterator[tuple[str, torch.Tensor]]) -> None:
@@ -1236,15 +1325,6 @@ class AsyncVLLM(RLvLLMEngine):
                 "AsyncVLLM service must be launched before updating weights"
             )
 
-        from dataclasses import asdict
-
-        from vllm.distributed.weight_transfer.base import WeightTransferUpdateRequest
-        from vllm.distributed.weight_transfer.nccl_engine import (
-            NCCLTrainerSendWeightsArgs,
-            NCCLWeightTransferEngine,
-            NCCLWeightTransferUpdateInfo,
-        )
-
         # Convert iterator to list for metadata extraction and reuse
         weights_list = list(weights)
 
@@ -1256,7 +1336,8 @@ class AsyncVLLM(RLvLLMEngine):
             f"Updating {len(weights_list)} parameters across {len(self.actors)} replicas"
         )
 
-        if not hasattr(self, "_trainer_nccl_group") or self._trainer_nccl_group is None:
+        trainer = self._weight_trainer
+        if trainer is None and self._trainer_nccl_group is None:
             raise RuntimeError(
                 "Trainer NCCL group not initialized. Call init_weight_update_group first."
             )
@@ -1270,52 +1351,16 @@ class AsyncVLLM(RLvLLMEngine):
         sleep_refs = [actor.sleep.remote(level=0) for actor in self.actors]
         ray.get(sleep_refs)
 
-        # Build weight metadata from the weights
-        weight_names = []
-        dtype_names = []
-        shapes = []
-        for name, tensor in weights_list:
-            weight_names.append(name)
-            dtype_names.append(
-                str(tensor.dtype).split(".")[-1]
-            )  # "torch.bfloat16" -> "bfloat16"
-            shapes.append(list(tensor.shape))
-
-        # Build update request with metadata
-        update_info = NCCLWeightTransferUpdateInfo(
-            names=weight_names,
-            dtype_names=dtype_names,
-            shapes=shapes,
-            packed=True,
-        )
-        update_request = WeightTransferUpdateRequest(update_info=asdict(update_info))
-
-        # Step 1: Tell all actors to start receiving weights
-        refs = []
-        for actor in self.actors:
-            refs.append(actor.update_weights_native.remote(update_request))
-
-        # Step 2: Send weights from trainer side
-        # Move weights to GPU and create iterator
-        gpu_weights_iter = (
-            (
-                name,
-                tensor.to("cuda:0", non_blocking=True)
-                if not tensor.is_cuda
-                else tensor,
-            )
-            for name, tensor in weights_list
-        )
-
-        NCCLWeightTransferEngine.trainer_send_weights(
-            iterator=gpu_weights_iter,
-            trainer_args=NCCLTrainerSendWeightsArgs(
-                group=self._trainer_nccl_group, packed=True
-            ),
-        )
-
-        # Step 3: Wait for all actors to finish receiving
-        ray.get(refs)
+        if trainer is None:
+            self._send_weights_legacy(weights_list)
+        else:
+            # vLLM 0.33+ caches metadata per source, but each update can differ.
+            empty_source = trainer.source
+            trainer.source = type(empty_source)(weights_list)
+            try:
+                trainer.send_weights()
+            finally:
+                trainer.source = empty_source
 
         # Invalidate prefix caches before resuming scheduling: cached prefixes
         # are keyed by prompt content and are stale now that weights changed.
@@ -1331,6 +1376,44 @@ class AsyncVLLM(RLvLLMEngine):
         torchrl_logger.info(
             f"Successfully updated {len(weights_list)} weights in {t1 - t0:.3f}s"
         )
+
+    def _send_weights_legacy(
+        self, weights_list: list[tuple[str, torch.Tensor]]
+    ) -> None:
+        from vllm.distributed.weight_transfer.base import WeightTransferUpdateRequest
+        from vllm.distributed.weight_transfer.nccl_engine import (
+            NCCLTrainerSendWeightsArgs,
+            NCCLWeightTransferEngine,
+            NCCLWeightTransferUpdateInfo,
+        )
+
+        # Build weight metadata from the weights
+        update_info = NCCLWeightTransferUpdateInfo(
+            names=[name for name, _ in weights_list],
+            dtype_names=[
+                str(t.dtype).split(".")[-1] for _, t in weights_list
+            ],  # "torch.bfloat16" -> "bfloat16"
+            shapes=[list(t.shape) for _, t in weights_list],
+            packed=True,
+        )
+
+        # Build update request with metadata
+        request = WeightTransferUpdateRequest(update_info=asdict(update_info))
+
+        # Step 1: Tell all actors to start receiving weights
+        refs = [actor.update_weights_native.remote(request) for actor in self.actors]
+
+        # Step 2: Send weights from trainer side
+        # Move weights to GPU and create iterator
+        NCCLWeightTransferEngine.trainer_send_weights(
+            iterator=_cuda_weights(weights_list, "cuda:0"),
+            trainer_args=NCCLTrainerSendWeightsArgs(
+                group=self._trainer_nccl_group, packed=True
+            ),
+        )
+
+        # Step 3: Wait for all actors to finish receiving
+        _get_ray().get(refs)
 
     def _setup_nccl_master_group(self) -> None:
         """Set up NCCL communication group for the trainer (rank 0) using native API."""

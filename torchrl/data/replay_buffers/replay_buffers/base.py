@@ -41,6 +41,7 @@ from tensordict import (
 )
 from tensordict.nn.utils import _set_dispatch_td_nn_modules
 from torch import Tensor
+from torch.utils.data import Dataset, Subset
 
 try:
     from torch.utils._pytree import tree_leaves, tree_map
@@ -54,6 +55,11 @@ except ImportError:
 
 from torchrl._comm.replay_service import _DistributedReplayService, _extend_reply
 from torchrl._utils import _RayServiceMetaClass, rl_warnings
+from torchrl.data.replay_buffers.dataloader import (
+    ReplayBufferDataset,
+    StorageDataset,
+    tensordict_collate,
+)
 from torchrl.data.replay_buffers.query import _query_source, Trajectory
 from torchrl.data.replay_buffers.sample_units import SampleUnit
 from torchrl.data.replay_buffers.samplers import (
@@ -62,10 +68,12 @@ from torchrl.data.replay_buffers.samplers import (
     RandomSampler,
     Sampler,
 )
+from torchrl.data.replay_buffers.samplers._trajectory import _FragmentedTrajectoryIndex
 from torchrl.data.replay_buffers.storages import (
     _get_default_collate,
     ListStorage,
     Storage,
+    StorageEnsemble,
     TensorStorage,
 )
 from torchrl.data.replay_buffers.utils import (
@@ -80,6 +88,8 @@ from torchrl.envs.transforms.transforms import _InvertTransform, Compose, Transf
 T = TypeVar("T")
 if TYPE_CHECKING:
     from typing import Self
+
+    from torchrl.data.datasets.adapters import ReplayDatasetExporter
 else:
     Self = T
 
@@ -839,7 +849,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         self, writer: Writer | Callable[[], Writer] | None
     ) -> Writer:
         if writer is None:
-            return RoundRobinWriter()
+            return RoundRobinWriter(compilable=bool(self._init_compilable))
         elif isinstance(writer, Writer):
             return writer
         elif callable(writer):
@@ -909,7 +919,9 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         sampled_items = self._counter_value(self._sampled_item_count_value)
         self.shared = shared
         if self.shared:
-            self._write_lock = multiprocessing.Lock()
+            # Ensembles hold this lock across a member write and its metadata
+            # snapshot, while the member write also acquires it.
+            self._write_lock = multiprocessing.RLock()
             self._readiness_condition = multiprocessing.Condition()
             self._sample_call_count_value = multiprocessing.Value("q", sample_calls)
             self._sampled_item_count_value = multiprocessing.Value("q", sampled_items)
@@ -2040,6 +2052,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         with self._capture_prefetch_state() as prefetch_state:
             return {
                 "_storage": self._storage.state_dict(),
+                "last_cursor_index": self._storage._last_cursor_index,
                 "_sampler": self._sampler.state_dict(),
                 "_writer": self._writer.state_dict(),
                 "_transforms": self._transform.state_dict(),
@@ -2053,6 +2066,24 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 "_prefetch_state": prefetch_state,
             }
 
+    def _restore_storage_cursor(self, metadata: dict[str, Any]) -> None:
+        storage = self._storage
+        if "last_cursor_index" in metadata:
+            # With shared storage the most recent write may be another writer's.
+            cursor = metadata["last_cursor_index"]
+            # Streaming storage has no cursor. Still clear a stale destination
+            # cursor when the checkpoint has none.
+            if cursor is not None or storage._last_cursor_index is not None:
+                storage._set_last_cursor(cursor)
+        elif isinstance(self._writer, RoundRobinWriter) and isinstance(
+            storage, TensorStorage
+        ):
+            # Older checkpoints only saved the next write position.
+            cursor = self._writer._cursor
+            if cursor == 0 and len(storage) and storage._is_full:
+                cursor = storage._len_along_dim0
+            storage._set_last_cursor(cursor - 1 if cursor else None)
+
     @_maybe_delay_init
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         prefetch_state = state_dict.get("_prefetch_state")
@@ -2064,6 +2095,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 self._storage.load_state_dict(state_dict["_storage"])
                 self._sampler.load_state_dict(state_dict["_sampler"])
                 self._writer.load_state_dict(state_dict["_writer"])
+                self._restore_storage_cursor(state_dict)
                 self._transform.load_state_dict(state_dict["_transforms"])
                 self._batch_size = state_dict["_batch_size"]
                 self._consume_after_n_samples = state_dict.get(
@@ -2146,6 +2178,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                 json.dump(
                     {
                         "batch_size": self._batch_size,
+                        "last_cursor_index": self._storage._last_cursor_index,
                         "consume_after_n_samples": self._consume_after_n_samples,
                         "sample_calls": self._counter_value(
                             self._sample_call_count_value
@@ -2190,6 +2223,7 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                     self._transform.load_state_dict(torch.load(path / "transform.t"))
                 with open(path / "buffer_metadata.json") as file:
                     metadata = json.load(file)
+                self._restore_storage_cursor(metadata)
                 self._batch_size = metadata["batch_size"]
                 self._consume_after_n_samples = metadata.get("consume_after_n_samples")
                 self._set_counter(
@@ -2562,7 +2596,13 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
                     self._prefetch_queue.append(fut)
 
         index = result[1]["index"]
-        if isinstance(index, tuple):
+        buffer_ids = None
+        if is_tensor_collection(index):
+            buffer_ids = index.get("buffer_ids", None)
+            index = index.get("index")
+        if buffer_ids is not None:
+            sampled_items = buffer_ids.numel()
+        elif isinstance(index, tuple):
             sampled_items = torch.as_tensor(index[0]).numel()
         else:
             index = torch.as_tensor(index)
@@ -2791,16 +2831,248 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         ):
             yield self.sample()
 
+    def as_dataset(self, *, num_batches: int | None = None) -> ReplayBufferDataset:
+        """Returns a :class:`torch.utils.data.IterableDataset` streaming batches from this buffer.
+
+        See :class:`~torchrl.data.ReplayBufferDataset` for the DataLoader
+        worker semantics.
+
+        Keyword Args:
+            num_batches (int or None, optional): number of batches yielded by
+                one iterator, shared between DataLoader workers. ``None``
+                streams batches until the sampler runs out. Defaults to
+                ``None``.
+
+        Examples:
+            >>> import torch
+            >>> from torch.utils.data import DataLoader
+            >>> from torchrl.data import LazyTensorStorage, ReplayBuffer, tensordict_collate
+            >>> rb = ReplayBuffer(storage=LazyTensorStorage(100), batch_size=8)
+            >>> _ = rb.extend(torch.arange(100))
+            >>> loader = DataLoader(
+            ...     rb.as_dataset(num_batches=4),
+            ...     batch_size=None,
+            ...     num_workers=2,
+            ...     collate_fn=tensordict_collate,
+            ... )
+            >>> [batch.shape for batch in loader]
+            [torch.Size([8]), torch.Size([8]), torch.Size([8]), torch.Size([8])]
+        """
+        if self._batch_size is None:
+            raise RuntimeError(
+                "as_dataset requires the batch_size to be specified during "
+                "construction of the replay buffer."
+            )
+        return ReplayBufferDataset(self, num_batches=num_batches)
+
+    @_maybe_delay_init
+    def export(
+        self,
+        exporter: ReplayDatasetExporter[T],
+        /,
+        *,
+        trajectory_key: NestedKey | None = None,
+        step_key: NestedKey | None = None,
+    ) -> T:
+        """Convert stored replay data to an external dataset.
+
+        The exporter receives a finite, map-style dataset with one item per
+        storage entry. Entries are read in physical storage order by default.
+        Storage dimensions are flattened, while each item's remaining batch
+        and feature dimensions are preserved. The values are the stored values,
+        before sampling transforms are applied.
+
+        Pass both ``trajectory_key`` and ``step_key`` to group entries by
+        trajectory identifier and order each group by step number. Groups are
+        ordered by increasing trajectory identifier. All stored entries are
+        retained, including partially stored trajectories. Each key must hold
+        one integer per entry, step numbers must be non-negative, and each
+        trajectory/step pair must be unique. Use identifiers that distinguish
+        episodes across all producers contributing to the buffer.
+
+        Export waits for pending buffer work and runs synchronously. Storage
+        reads and writes through the buffer that begin during conversion wait
+        for the exporter to finish.
+
+        Buffers configured with ``shared=True`` require CPU-backed data for
+        export. Accelerator-backed data can be exported from unshared buffers.
+
+        Args:
+            exporter (ReplayDatasetExporter): object implementing
+                ``to_external(dataset)``. It converts the dataset to the
+                external library's native representation and must support
+                the storage's item types and shapes. It completes all reads
+                of the input dataset before returning. The returned data must
+                be independent of subsequent replay-buffer writes.
+
+        Keyword Args:
+            trajectory_key (NestedKey or None, optional): stored trajectory
+                identifier used to group entries. Supply together with
+                ``step_key`` for episodic ordering. Defaults to ``None``.
+            step_key (NestedKey or None, optional): stored step number used to
+                order entries within each trajectory. Supply together with
+                ``trajectory_key``. Defaults to ``None``.
+
+        Returns:
+            The native external dataset returned by the exporter. Use the
+            external library's methods to save or publish it.
+
+        Examples:
+            >>> import torch
+            >>> from tensordict import TensorDict
+            >>> from torchrl.data import LazyTensorStorage, ReplayBuffer
+            >>> class ColumnExporter:
+            ...     def to_external(self, dataset):
+            ...         return torch.stack([dataset[i]["observation"] for i in range(len(dataset))])
+            >>> rb = ReplayBuffer(storage=LazyTensorStorage(4))
+            >>> _ = rb.extend(TensorDict({
+            ...     "observation": torch.tensor([11, 1, 10, 0]),
+            ...     ("collector", "traj_ids"): torch.tensor([1, 0, 1, 0]),
+            ...     "step_count": torch.tensor([1, 1, 0, 0]),
+            ... }, batch_size=[4]))
+            >>> rb.export(ColumnExporter()).tolist()
+            [11, 1, 10, 0]
+            >>> rb.export(
+            ...     ColumnExporter(),
+            ...     trajectory_key=("collector", "traj_ids"),
+            ...     step_key="step_count",
+            ... ).tolist()
+            [0, 1, 10, 11]
+        """
+        if (trajectory_key is None) != (step_key is None):
+            raise ValueError("Supply trajectory_key and step_key together.")
+        if self.service_backend != "direct":
+            raise NotImplementedError(
+                "Export replay data from the owning direct replay buffer."
+            )
+        with self._futures_lock:
+            # Pending operations can acquire replay/write locks, so settle
+            # them before taking the locks that protect storage reads.
+            self._synchronize_futures_locked()
+            with self._replay_lock, self._write_lock:
+                devices = (
+                    self._storage._content_devices() if len(self._storage) else set()
+                )
+                if self.shared and any(device.type != "cpu" for device in devices):
+                    raise NotImplementedError(
+                        "Export from a shared replay buffer requires CPU-backed "
+                        "data. Export cannot ensure completion of accelerator "
+                        "writes submitted by other processes."
+                    )
+                # Device kernels may still use the source tensors after a
+                # writer or exporter returns to Python.
+                self._synchronize_export_devices(devices)
+                try:
+                    dataset = self._export_dataset(trajectory_key, step_key)
+                    return exporter.to_external(dataset)
+                finally:
+                    self._synchronize_export_devices(devices)
+
+    @staticmethod
+    def _synchronize_export_devices(devices: set[torch.device]) -> None:
+        for device in devices:
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            elif device.type == "mps":
+                torch.mps.synchronize()
+            elif device.type == "tpu":
+                # torch.tpu.synchronize raises if called from outside of torch.
+                torch.accelerator.synchronize(device)
+
+    def _export_dataset(
+        self, trajectory_key: NestedKey | None, step_key: NestedKey | None
+    ) -> Dataset:
+        if isinstance(self._storage, StorageEnsemble):
+            raise NotImplementedError("Export each ensemble member buffer separately.")
+        if not len(self._storage):
+            return Subset((), [])
+        storage = self._storage.flatten()
+        dataset = StorageDataset(storage, share_memory=False)
+        if trajectory_key is None:
+            return dataset
+        trajectory_key, step_key = unravel_key(trajectory_key), unravel_key(step_key)
+        if isinstance(storage, TensorStorage):
+            metadata = storage[:]
+            if not is_tensor_collection(metadata):
+                raise TypeError(
+                    "Episodic export requires TensorDict items with integer "
+                    "trajectory and step fields."
+                )
+            metadata.select(trajectory_key, step_key, strict=True)
+        else:
+            metadata = []
+            for index in range(len(dataset)):
+                item = dataset[index]
+                if not isinstance(item, TensorDictBase):
+                    raise TypeError(
+                        "Episodic export requires TensorDict items with integer "
+                        "trajectory and step fields."
+                    )
+                # The trajectory index is host-backed. Stage only its fields
+                # so metadata from different item devices can be collated.
+                record = TensorDict({}, [])
+                for key in (trajectory_key, step_key):
+                    value = item[key]
+                    if not isinstance(value, torch.Tensor):
+                        raise TypeError(f"key={key!r} must contain a tensor.")
+                    if value.numel() != 1:
+                        raise RuntimeError(
+                            f"Expected scalar values under key={key!r}, got shape "
+                            f"{tuple(value.shape)}."
+                        )
+                    record.set(key, value.cpu().reshape(()))
+                metadata.append(record)
+            metadata = tensordict_collate(metadata)
+            storage = TensorStorage(metadata)
+        indexer = _FragmentedTrajectoryIndex(trajectory_key, step_key)
+        indexer.refresh(storage)
+        indices, _, _ = indexer.runs()
+        return Subset(dataset, indices.cpu().tolist())
+
+    def _state_without_prefetch(self) -> dict[str, Any]:
+        """The pickled state of the buffer without its prefetched batches.
+
+        A copy of the buffer in another process must not inherit the queue:
+        this process still consumes those batches, and their clones would be
+        temporaries whose shared-memory descriptors are released before a
+        spawned child starts.
+        """
+        with self._futures_lock:
+            prefetch = self._prefetch
+            self._prefetch = False
+            try:
+                state = self.__getstate__()
+            finally:
+                self._prefetch = prefetch
+        state["_prefetch"] = prefetch
+        return state
+
+    @property
+    def _requires_shared_state(self) -> bool:
+        return False
+
+    def _reset_worker_state(self) -> None:
+        self._replay_lock = threading.RLock()
+        self._futures_lock = threading.RLock()
+        if not self.shared:
+            self._readiness_condition = threading.Condition()
+        self._prefetch = False
+        self._prefetch_queue = collections.deque()
+        self._pending_update_futures = collections.deque()
+        self._sample_dependency = None
+        self._update_executor = None
+
     @_maybe_delay_init
     def __getstate__(self) -> dict[str, Any]:
+        if self._prefetch and get_spawning_popen() is not None:
+            return self._state_without_prefetch()
         with self._capture_prefetch_state() as prefetch_state:
             state = self.__dict__.copy()
             if getattr(self, "_rng", None) is not None:
-                rng_state = TensorDict(
-                    rng_state=self._rng.get_state().clone(),
-                    device=self._rng.device,
-                )
-                state["_rng"] = rng_state
+                state["_rng"] = {
+                    "rng_state": self._rng.get_state().numpy().tobytes(),
+                    "device": self._rng.device,
+                }
             _replay_lock = state.pop("_replay_lock", None)
             _futures_lock = state.pop("_futures_lock", None)
             if _replay_lock is not None:
@@ -2834,8 +3106,12 @@ class ReplayBuffer(metaclass=_RayServiceMetaClass):
         if "_rng" in state:
             rngstate = state["_rng"]
             if rngstate is not None:
-                rng = torch.Generator(device=rngstate.device)
-                rng.set_state(rngstate["rng_state"])
+                rng = torch.Generator(device=rngstate["device"])
+                rng.set_state(
+                    torch.frombuffer(
+                        bytearray(rngstate["rng_state"]), dtype=torch.uint8
+                    )
+                )
 
         if "_replay_lock_placeholder" in state:
             state.pop("_replay_lock_placeholder")

@@ -17,9 +17,9 @@ from torch import multiprocessing as mp
 from torchrl._utils import _make_ordinal_device, _STRDTYPE2DTYPE
 
 try:
-    from torch.compiler import disable as compile_disable
+    from torch.compiler import disable as compile_disable, is_compiling
 except ImportError:
-    from torch._dynamo import disable as compile_disable
+    from torch._dynamo import disable as compile_disable, is_compiling
 
 try:
     from torch.utils._pytree import tree_leaves
@@ -51,6 +51,11 @@ _SLOT_GENERATIONS_ATTR = "_slot_generations"
 
 
 from .base import Writer
+
+
+@compile_disable()
+def _set_shared_value(counter, value):
+    counter.value = value
 
 
 class RoundRobinWriter(Writer):
@@ -295,6 +300,16 @@ class RoundRobinWriter(Writer):
         self._mark_update_entities(index)
         return index
 
+    def _set_batch(self, index, data, start, capacity):
+        if (
+            not self._compilable
+            and not self._storage._compilable
+            and start + len(index) <= capacity
+        ):
+            self._storage._set_contiguous(index, data, start)
+        else:
+            self._storage.set(index, data)
+
     def extend(self, data: Sequence) -> torch.Tensor:
         cur_size = self._cursor
         if is_tensor_collection(data) or isinstance(data, torch.Tensor):
@@ -318,7 +333,7 @@ class RoundRobinWriter(Writer):
         self._write_count += batch_size
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)
@@ -414,7 +429,10 @@ class RoundRobinWriter(Writer):
             _cursor_value = getattr(self, "_cursor_value", None)
             if _cursor_value is None:
                 _cursor_value = self._cursor_value = mp.Value("i", 0)
-            _cursor_value.value = value
+            if is_compiling():
+                _set_shared_value(_cursor_value, value)
+            else:
+                _cursor_value.value = value
         else:
             self._cursor_value = value
 
@@ -436,7 +454,10 @@ class RoundRobinWriter(Writer):
             _write_count = getattr(self, "_write_count_value", None)
             if _write_count is None:
                 _write_count = self._write_count_value = mp.Value("q", 0)
-            _write_count.value = value
+            if is_compiling():
+                _set_shared_value(_write_count, value)
+            else:
+                _write_count.value = value
         else:
             self._write_count_value = value
 
@@ -524,7 +545,7 @@ class TensorDictRoundRobinWriter(RoundRobinWriter):
             )
         # Replicate index requires the shape of the storage to be known
         # Other than that, a "flat" (1d) index is ok to write the data
-        self._storage.set(index, data)
+        self._set_batch(index, data, cur_size, max_size_along_dim0)
         self._bump_generation(index, data)
         index = self._replicate_index(index)
         self._mark_update_entities(index)

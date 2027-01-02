@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import itertools
+import math
 import os
 import queue as queue_lib
 import sys
@@ -22,15 +23,15 @@ import torchrl.testing.env_helper
 from tensordict import assert_allclose_td, TensorDict
 from tensordict.nn import TensorDictModule as Mod, TensorDictSequential as Seq
 from torch import multiprocessing as mp
-
 from torchrl._utils import logger as torchrl_logger
 from torchrl.collectors import Collector, Evaluator
 from torchrl.collectors.distributed import RayCollector
-from torchrl.data import LazyMemmapStorage, RayReplayBuffer, ReplayBuffer
+from torchrl.data import LazyMemmapStorage, RayReplayBuffer, ReplayBuffer, Unbounded
 from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.data.replay_buffers.storages import LazyTensorStorage
 from torchrl.envs import InitTracker, RewardSum, StepCounter, TransformedEnv
 from torchrl.envs.libs import gym as gym_lib, isaac_lab as isaac_lab_lib
+from torchrl.envs.libs.gym import default_info_dict_reader
 from torchrl.envs.libs.isaac_lab import IsaacLabWrapper
 from torchrl.envs.utils import check_env_specs
 from torchrl.modules import LSTMModule, MLP
@@ -50,6 +51,10 @@ if _has_isaac:
 
 _has_isaaclab = importlib.util.find_spec("isaaclab") is not None
 _has_ray = importlib.util.find_spec("ray") is not None
+_has_gymnasium = importlib.util.find_spec("gymnasium") is not None
+
+if _has_ray:
+    import ray
 
 # Ray / process backends pickle the factory callables and import them by
 # qualified name in the child / actor process.  Locally-defined helpers in
@@ -193,6 +198,31 @@ def _isaaclab_native_rollout(seed: int, max_steps: int = 4):
     return _isaaclab_rollout(seed, native_autoreset=True, max_steps=max_steps)
 
 
+def _assert_rollouts_match(rollout, other):
+    """Assert that two Isaac Lab rollouts agree up to GPU physics noise.
+
+    Newton physics (Isaac Lab 3.x) is not bitwise reproducible across
+    processes: observations of identically seeded rollouts differ by up to
+    about 1.5e-4, and rewards, computed from the same physics state, by up to
+    about 6.5e-5. Both are compared with a 1e-3 tolerance, far below the error
+    of a wrong reset. Actions and done flags, as well as the positions of the
+    NaN terminal observations, must match exactly.
+    """
+    physics_keys = ["policy", ("next", "policy"), ("next", "reward")]
+    assert_allclose_td(
+        rollout.select(*physics_keys, strict=False),
+        other.select(*physics_keys, strict=False),
+        rtol=1e-3,
+        atol=1e-3,
+    )
+    assert_allclose_td(
+        rollout.exclude(*physics_keys),
+        other.exclude(*physics_keys),
+        rtol=0,
+        atol=0,
+    )
+
+
 def _isaaclab_transition_keys(rollout):
     return _isaaclab_rollout_keys(rollout)
 
@@ -314,6 +344,244 @@ def _install_fake_isaaclab(monkeypatch):
     return ManagerBasedEnv, DirectRLEnv, DirectMARLEnv
 
 
+def _check_isaaclab_camera_config(version, camera_class, order):
+    """Exercise camera configuration in a fresh process for version dispatch."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _install_fake_isaaclab(monkeypatch)
+        sys.modules["isaaclab"].__version__ = version
+        monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+        sim = types.ModuleType("isaaclab.sim")
+        sim.PinholeCameraCfg = types.SimpleNamespace
+        sensors = types.ModuleType("isaaclab.sensors")
+
+        class CameraCfg(types.SimpleNamespace):
+            class OffsetCfg(types.SimpleNamespace):
+                rot = (1, 0, 0, 0) if order == "wxyz" else (0, 0, 0, 1)
+
+        class TiledCameraCfg(CameraCfg):
+            pass
+
+        sensors.CameraCfg = CameraCfg
+        sensors.TiledCameraCfg = TiledCameraCfg
+        monkeypatch.setitem(sys.modules, "isaaclab.sim", sim)
+        monkeypatch.setitem(sys.modules, "isaaclab.sensors", sensors)
+        cfg = types.SimpleNamespace(scene=types.SimpleNamespace())
+
+        IsaacLabWrapper.add_tiled_camera_config(cfg)
+        assert type(cfg.scene.tiled_camera) is getattr(sensors, camera_class)
+        expected = (
+            (0.9945, 0.0, 0.1045, 0.0)
+            if order == "wxyz"
+            else (0.0, 0.1045, 0.0, 0.9945)
+        )
+        assert cfg.scene.tiled_camera.offset.rot == expected
+
+        # An asymmetric rotation detects incorrect component permutations.
+        wxyz = (0.0, 0.6, 0.0, 0.8)
+        xyzw = (0.6, 0.0, 0.8, 0.0)
+        native_rot = wxyz if order == "wxyz" else xyzw
+        IsaacLabWrapper.add_tiled_camera_config(cfg, rot=native_rot)
+        assert cfg.scene.tiled_camera.offset.rot == native_rot
+
+
+@pytest.mark.parametrize(
+    "version,camera_class,order",
+    [
+        pytest.param("0.47.2", "TiledCameraCfg", "wxyz", id="lab-2.3-core"),
+        pytest.param("2.3.0", "TiledCameraCfg", "wxyz", id="lab-2.3-release"),
+        pytest.param("3.0.0", "CameraCfg", "xyzw", id="lab-3.0-wheel"),
+        pytest.param("28.0.0", "CameraCfg", "xyzw", id="lab-3.0-source-core"),
+        pytest.param("0.0.0", "CameraCfg", "xyzw", id="no-metadata-xyzw"),
+        pytest.param("0.0.0", "TiledCameraCfg", "wxyz", id="no-metadata-wxyz"),
+    ],
+)
+def test_isaaclab_camera_config(version, camera_class, order):
+    # Isolate implement_for's cached version dispatch in a fresh process.
+    process = mp.get_context("spawn").Process(
+        target=_check_isaaclab_camera_config, args=(version, camera_class, order)
+    )
+    process.start()
+    try:
+        process.join(timeout=60)
+        assert process.exitcode == 0, f"Camera config check failed for {version}"
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        process.close()
+
+
+@pytest.fixture
+def isaaclab_camera_env_cls(monkeypatch):
+    ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
+    monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+    gym = gym_lib.gym_backend()
+
+    class CameraEnv(ManagerBasedEnv, gym.Env):
+        num_envs = 1
+        observation_space = gym.spaces.Dict(
+            {
+                "policy": gym.spaces.Box(-1, 1, shape=(1, 1)),
+                "camera": gym.spaces.Dict(
+                    {"exposure": gym.spaces.Box(-1, 1, shape=(1, 1))}
+                ),
+            }
+        )
+        action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
+
+        def __init__(self, output):
+            self.scene = types.SimpleNamespace(
+                sensors={
+                    "tiled_camera": types.SimpleNamespace(
+                        cfg=types.SimpleNamespace(height=1, width=1),
+                        data=types.SimpleNamespace(output=output),
+                    )
+                }
+            )
+
+        def reset(self, *, seed=None, options=None):
+            return {
+                "policy": torch.zeros(1, 1),
+                "camera": {"exposure": torch.full((1, 1), 0.25)},
+            }, {}
+
+        def step(self, action):
+            return (
+                self.reset()[0],
+                torch.zeros(1),
+                torch.zeros(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+                {},
+            )
+
+    return CameraEnv
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+@pytest.mark.parametrize(
+    "data_type,proxy_output,pixels_dtype,pixels_channels",
+    [
+        pytest.param("rgba", False, None, None, id="rgba-tensor-infer-both"),
+        pytest.param("rgb", True, None, 3, id="rgb-proxy-infer-dtype"),
+        pytest.param("rgba", True, torch.uint8, None, id="rgba-proxy-keep-alpha"),
+        pytest.param("rgba", True, torch.uint8, 3, id="rgba-proxy-drop-alpha"),
+        pytest.param("rgb", True, torch.uint8, None, id="rgb-spec-before-first-frame"),
+    ],
+)
+def test_isaaclab_camera_pixels(
+    isaaclab_camera_env_cls, data_type, proxy_output, pixels_dtype, pixels_channels
+):
+    values = [0.0, 0.5, 1.0] if data_type == "rgb" else [0.0, 0.5, 1.0, 0.25]
+    pixels = torch.tensor(values).reshape(1, 1, 1, -1)
+    pixels_key = ("camera", "pixels") if pixels_channels is None else "pixels"
+
+    class ProxyArray:
+        # Deliberately not a Torch dtype; metadata must come from the Torch view.
+        dtype = object()
+        torch = pixels
+
+    frame = ProxyArray() if proxy_output else pixels
+    # Known RGB shape and dtype let the wrapper build its spec before any frame is available.
+    output = (
+        {} if data_type == "rgb" and pixels_dtype is not None else {data_type: frame}
+    )
+
+    env = IsaacLabWrapper(
+        isaaclab_camera_env_cls(output),
+        device=torch.device("cpu"),
+        from_tiled_camera=True,
+        tiled_camera_data_type=data_type,
+        pixels_key=pixels_key,
+        pixels_dtype=pixels_dtype,
+        pixels_channels=pixels_channels,
+    )
+    try:
+        output[data_type] = frame
+        expected = pixels
+        if pixels_dtype == torch.uint8:
+            byte_values = [0, 127, 255] if data_type == "rgb" else [0, 127, 255, 63]
+            expected = torch.tensor(byte_values, dtype=torch.uint8).reshape(1, 1, 1, -1)
+        expected = expected[..., :pixels_channels]
+        assert env.observation_spec[pixels_key].is_in(expected)
+        rollout = env.rollout(2)
+        for td in (rollout, rollout["next"]):
+            torch.testing.assert_close(
+                td.get(pixels_key),
+                expected.unsqueeze(1).expand(1, 2, 1, 1, expected.shape[-1]),
+            )
+            torch.testing.assert_close(
+                td["camera", "exposure"], torch.full((1, 2, 1), 0.25)
+            )
+    finally:
+        env.close()
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+def test_isaaclab_rollout_preserves_camera_frames(isaaclab_camera_env_cls):
+    pixels = torch.ones(1, 1, 1, 3, dtype=torch.uint8)
+
+    class ReusingCameraEnv(isaaclab_camera_env_cls):
+        def step(self, action):
+            # Isaac Lab writes each frame into the same sensor buffer.
+            pixels.add_(1)
+            return super().step(action)
+
+    env = IsaacLabWrapper(
+        ReusingCameraEnv({"rgb": types.SimpleNamespace(torch=pixels)}),
+        device=torch.device("cpu"),
+        from_tiled_camera=True,
+    )
+    try:
+        rollout = env.rollout(2)
+        frames = torch.tensor([1, 2, 3], dtype=torch.uint8)
+        frames = frames.reshape(1, 3, 1, 1, 1).expand(1, 3, 1, 1, 3)
+        torch.testing.assert_close(rollout["pixels"], frames[:, :-1])
+        torch.testing.assert_close(rollout["next", "pixels"], frames[:, 1:])
+    finally:
+        env.close()
+
+
+@pytest.mark.skipif(not _has_gymnasium, reason="requires gymnasium")
+def test_isaaclab_info_is_not_aliased(monkeypatch):
+    ManagerBasedEnv, _, _ = _install_fake_isaaclab(monkeypatch)
+    monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab", True)
+    gym = gym_lib.gym_backend()
+
+    class BufferEnv(ManagerBasedEnv, gym.Env):
+        num_envs = 1
+        observation_space = gym.spaces.Dict(
+            {"policy": gym.spaces.Box(-1, 1, shape=(1, 1))}
+        )
+        action_space = gym.spaces.Box(-1, 1, shape=(1, 1))
+
+        def __init__(self):
+            self.buffer = torch.zeros(1, 1)
+
+        def reset(self, *, seed=None, options=None):
+            self.buffer.zero_()
+            return {"policy": torch.zeros(1, 1)}, {"amp_obs": self.buffer}
+
+        def step(self, action):
+            self.buffer += 1
+            return (
+                {"policy": torch.zeros(1, 1)},
+                torch.zeros(1),
+                torch.zeros(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+                {"amp_obs": self.buffer},
+            )
+
+    env = IsaacLabWrapper(BufferEnv(), device=torch.device("cpu"))
+    env.set_info_dict_reader(
+        default_info_dict_reader(["amp_obs"], spec=[Unbounded((1, 1))])
+    )
+    rollout = env.rollout(3)
+    assert rollout["amp_obs"].flatten().tolist() == [0.0, 1.0, 2.0]
+    assert rollout["next", "amp_obs"].flatten().tolist() == [1.0, 2.0, 3.0]
+
+
 def test_isaaclab_direct_env_detection_is_native_autoreset_opt_in(monkeypatch):
     ManagerBasedEnv, DirectRLEnv, DirectMARLEnv = _install_fake_isaaclab(monkeypatch)
     monkeypatch.setattr(gym_lib, "_has_isaaclab", True)
@@ -390,6 +658,84 @@ def test_isaaclab_all_false_reset_to_state_is_no_op():
     assert "_reset" not in out.keys()
     assert out is not td
     assert (out["policy"] == td["policy"]).all()
+
+
+def test_isaaclab_data_to_torch():
+    tensor = torch.ones(3, 4)
+    assert isaac_lab_lib._isaac_data_to_torch(tensor) is tensor
+    assert (
+        isaac_lab_lib._isaac_data_to_torch(types.SimpleNamespace(torch=tensor))
+        is tensor
+    )
+    dlpack_out = isaac_lab_lib._isaac_data_to_torch(tensor.numpy())
+    assert dlpack_out.data_ptr() == tensor.data_ptr()
+    torch.testing.assert_close(
+        isaac_lab_lib._isaac_data_to_torch([[1.0, 2.0]]), torch.tensor([[1.0, 2.0]])
+    )
+
+
+@pytest.mark.skipif(not _has_isaaclab, reason="Isaaclab not found")
+def test_isaaclab_tiled_camera_default_view_pitches_down():
+    """The default camera looks forward and 12 degrees down on any Isaac Lab version.
+
+    Isaac Lab 3.x writes quaternions as ``(x, y, z, w)`` and 2.x as
+    ``(w, x, y, z)``; Isaac Lab's own ``quat_apply`` reads the installed one.
+    """
+    from isaaclab.utils.math import quat_apply
+
+    env_cfg = IsaacLabWrapper.add_tiled_camera_config(
+        types.SimpleNamespace(scene=types.SimpleNamespace())
+    )
+    rot = torch.tensor(env_cfg.scene.tiled_camera.offset.rot)
+    forward = quat_apply(rot, torch.tensor([1.0, 0.0, 0.0]))
+    pitch = math.radians(12.0)
+    torch.testing.assert_close(
+        forward,
+        torch.tensor([math.cos(pitch), 0.0, -math.sin(pitch)]),
+        rtol=0,
+        atol=1e-3,
+    )
+
+
+@pytest.mark.parametrize("warp_env", [False, True], ids=["direct", "direct_warp"])
+def test_isaaclab_direct_partial_reset(monkeypatch, warp_env):
+    _, DirectRLEnv, _ = _install_fake_isaaclab(monkeypatch)
+
+    class DirectRLEnvWarp(DirectRLEnv):
+        pass
+
+    warp_env_mod = types.ModuleType("isaaclab_experimental.envs.direct_rl_env_warp")
+    warp_env_mod.DirectRLEnvWarp = DirectRLEnvWarp
+    for name in ("isaaclab_experimental", "isaaclab_experimental.envs"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, warp_env_mod.__name__, warp_env_mod)
+    fake_warp = types.ModuleType("warp")
+    fake_warp.from_torch = lambda tensor: tensor
+    monkeypatch.setitem(sys.modules, "warp", fake_warp)
+    monkeypatch.setattr(isaac_lab_lib, "_has_isaaclab_experimental", True)
+    monkeypatch.setattr(isaac_lab_lib, "_has_warp", True)
+
+    obs_buf = torch.zeros(4, 2)
+    received = []
+    unwrapped = DirectRLEnvWarp() if warp_env else DirectRLEnv()
+    unwrapped.device = torch.device("cpu")
+    unwrapped.extras = {}
+    unwrapped.scene = types.SimpleNamespace(write_data_to_sim=lambda: None)
+    unwrapped.sim = types.SimpleNamespace(forward=lambda: None)
+    unwrapped._reset_idx = received.append
+    unwrapped._get_observations = lambda: {"policy": obs_buf}
+    env = IsaacLabWrapper.__new__(IsaacLabWrapper)
+    env._env = types.SimpleNamespace(unwrapped=unwrapped)
+
+    reset = torch.tensor([[True], [False], [True], [False]])
+    obs, _ = env._partial_reset(reset=reset)
+    obs_buf.fill_(1.0)
+
+    if warp_env:
+        assert torch.equal(received[0], reset.reshape(-1))
+        assert (obs["policy"] == 0).all()
+    else:
+        assert received[0].tolist() == [0, 2]
 
 
 @pytest.mark.skipif(not _has_isaac, reason="IsaacGym not found")
@@ -516,8 +862,6 @@ class TestIsaacLab:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         # Clean up any existing process group from previous tests
         if dist.is_initialized():
             dist.destroy_process_group()
@@ -699,7 +1043,7 @@ class TestIsaacLab:
         rollout1 = _isaaclab_native_rollout(seed)
 
         assert rollout0["next", "done"].any()
-        assert_allclose_td(rollout0, rollout1, rtol=1e-6, atol=1e-6)
+        _assert_rollouts_match(rollout0, rollout1)
 
     @pytest.mark.parametrize("seed", [0, 1])
     def test_isaaclab_native_autoreset_rollout_matches_default_signals(self, seed):
@@ -712,12 +1056,7 @@ class TestIsaacLab:
         done_native = rollout_native["next", "done"].squeeze(-1)
         assert torch.isnan(rollout["next", "policy"][done]).all()
         assert torch.isnan(rollout_native["next", "policy"][done_native]).all()
-        assert_allclose_td(
-            rollout.select(*keys),
-            rollout_native.select(*keys),
-            rtol=1e-6,
-            atol=1e-6,
-        )
+        _assert_rollouts_match(rollout.select(*keys), rollout_native.select(*keys))
 
     @pytest.mark.parametrize("seed", [0, 1])
     def test_isaaclab_native_autoreset_rollout_reset_obs_continuity(self, seed):
@@ -977,6 +1316,7 @@ class TestIsaacLab:
 
         # Verify rollout works with the LSTM policy
         rollout = test_env.rollout(10, policy=policy, break_when_any_done=False)
+        assert rollout["action"].requires_grad
         assert rollout.shape[0] == env.batch_size[0]
         assert rollout.shape[1] == 10
         # Verify recurrent states are carried through the rollout
@@ -1008,8 +1348,6 @@ class TestIsaacLabEvaluator:
 
     @pytest.fixture(scope="function")
     def clean_ray(self):
-        import ray
-
         if dist.is_initialized():
             dist.destroy_process_group()
         ray.shutdown()
@@ -1122,3 +1460,7 @@ class TestIsaacLabEvaluator:
             assert torch.isfinite(torch.as_tensor(result["eval/reward"]))
         finally:
             evaluator.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, *sys.argv[1:]]))

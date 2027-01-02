@@ -13,6 +13,7 @@ from .checkpointers import (
     StorageEnsembleCheckpointer,
     TensorStorageCheckpointer,
 )
+from .dataloader import ReplayBufferDataset, StorageDataset, tensordict_collate
 from .her import HERReplayBuffer, HindsightStrategy
 from .offline_to_online import OfflineToOnlineReplayBuffer, prefill_replay_buffer
 from .query import (
@@ -33,7 +34,7 @@ from .replay_buffers import (
     TensorDictPrioritizedReplayBuffer,
     TensorDictReplayBuffer,
 )
-from .sample_units import SampleUnit, Sequence, Transition
+from .sample_units import SampleUnit, Sequence, SubgoalTriplet, Transition
 from .samplers import (
     ConsumingSampler,
     PrioritizedSampler,
@@ -103,7 +104,9 @@ __all__ = [
     "ReplayBuffer",
     "SampleUnit",
     "Sequence",
+    "SubgoalTriplet",
     "Transition",
+    "ReplayBufferDataset",
     "ReplayBufferEnsemble",
     "TensorDictPrioritizedReplayBuffer",
     "TensorDictReplayBuffer",
@@ -124,9 +127,11 @@ __all__ = [
     "LazyTensorStorage",
     "ListStorage",
     "Storage",
+    "StorageDataset",
     "StorageEnsemble",
     "StoreStorage",
     "TensorStorage",
+    "tensordict_collate",
     "DEFAULT_DONE_KEYS",
     "find_start_stop_traj",
     "Flat2TED",

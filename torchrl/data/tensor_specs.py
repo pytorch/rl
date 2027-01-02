@@ -955,6 +955,8 @@ class TensorSpec(metaclass=abc.ABCMeta):
     def expand(self, *shape: int) -> T:
         """Returns a new Spec with the expanded shape.
 
+        If the spec has an outcome mask, it is broadcast to the expanded shape.
+
         Args:
             *shape (tuple or iterable of int): the new shape of the Spec.
                 Must be broadcastable with the current shape:
@@ -2136,15 +2138,20 @@ class OneHot(TensorSpec):
 
     def _project(self, val: torch.Tensor) -> torch.Tensor:
         if self.mask is None:
-            out = torch.multinomial(val.to(torch.get_default_dtype()), 1).squeeze(-1)
+            probs = val.to(torch.get_default_dtype())
+            out = torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1)
+            out = out.reshape(probs.shape[:-1])
             out = torch.nn.functional.one_hot(out, self.space.n).to(self.dtype)
             return out
         shape = self.mask.shape
         shape = torch.broadcast_shapes(shape, val.shape)
         mask_expand = self.mask.expand(shape)
+        val = val.expand(shape)
         gathered = mask_expand & val
-        oob = ~gathered.any(-1)
-        new_val = torch.multinomial(mask_expand[oob].float(), 1)
+        oob = ~(gathered.any(-1) & (val.sum(-1) == 1))
+        # Keep the allowed entries of a multi-hot value, or else sample any allowed one.
+        weights = torch.where(gathered.any(-1, keepdim=True), gathered, mask_expand)
+        new_val = torch.multinomial(weights[oob].float(), 1)
         new_val = torch.scatter(torch.zeros_like(val[oob]), -1, new_val, 1)
         val = val.masked_scatter(expand_as_right(oob, val), new_val)
         return val
@@ -2163,7 +2170,7 @@ class OneHot(TensorSpec):
         shape = torch.broadcast_shapes(shape, val.shape)
         mask_expand = self.mask.expand(shape)
         gathered = mask_expand & val
-        return gathered.any(-1).all()
+        return (gathered.any(-1) & (val.sum(-1) == 1)).all()
 
     def __eq__(self, other):
         if not hasattr(other, "mask"):
@@ -2559,10 +2566,8 @@ class Bounded(TensorSpec, metaclass=_BoundedMeta):
                 * (b - a)
                 + a
             )
-            if (out > b).any():
-                out[out > b] = b.expand_as(out)[out > b]
-            if (out < a).any():
-                out[out < a] = a.expand_as(out)[out < a]
+            out = torch.where(out > b, b, out)
+            out = torch.where(out < a, a, out)
             return out
         else:
             if self.space.high.dtype == torch.bool:
@@ -2573,10 +2578,37 @@ class Bounded(TensorSpec, metaclass=_BoundedMeta):
                 mini = self.space.low.int()
             else:
                 mini = self.space.low
-            interval = maxi - mini
-            r = torch.rand(_size([*shape, *self._safe_shape]), device=interval.device)
-            r = interval * r
-            r = self.space.low + r
+            size = _size([*shape, *self._safe_shape])
+            if self.dtype.is_floating_point:
+                interval = maxi - mini
+                r = torch.rand(size, device=interval.device)
+                r = interval * r
+                r = self.space.low + r
+            else:
+                low = mini.to(torch.int64)
+                high = maxi.to(torch.int64)
+                on_mps = low.device.type == "mps"
+                if self.dtype == torch.int64:
+                    float_dtype = torch.float32 if on_mps else torch.float64
+                    span = high - low
+                    span = span.to(float_dtype) + (span < 0).to(float_dtype) * 2.0**64
+                    offset = torch.rand(size, dtype=float_dtype, device=low.device)
+                    offset = torch.minimum((offset * (span + 1)).floor(), span)
+                    from_low = offset <= span / 2
+                    step = torch.where(from_low, offset, span - offset)
+                    step = step.clamp(
+                        max=2.0**63 * (1 - torch.finfo(float_dtype).eps / 2)
+                    ).long()
+                    r = torch.where(from_low, low + step, high - step)
+                else:
+                    float_dtype = (
+                        torch.float64
+                        if self.dtype == torch.int32 and not on_mps
+                        else torch.float32
+                    )
+                    offset = torch.rand(size, dtype=float_dtype, device=low.device)
+                    offset = (offset * ((high - low).to(float_dtype) + 1)).long()
+                    r = torch.minimum(low + offset, high)
             if r.dtype != self.dtype:
                 r = r.to(self.dtype)
             if self.dtype is not None and r.device != self.device:
@@ -3313,6 +3345,7 @@ class MultiOneHot(OneHot):
         dtype (str or torch.dtype, optional): dtype of the tensors.
         mask (torch.Tensor or None): mask some of the possible outcomes when a
             sample is taken. See :meth:`update_mask` for more information.
+            The mask stays boolean when the spec is cast to another dtype.
 
     Examples:
         >>> ts = MultiOneHot((3,2,3))
@@ -3428,7 +3461,7 @@ class MultiOneHot(OneHot):
             shape=self.shape,
             device=dest_device,
             dtype=dest_dtype,
-            mask=self.mask.to(dest) if self.mask is not None else None,
+            mask=self.mask.to(dest_device) if self.mask is not None else None,
         )
 
     def clone(self) -> MultiOneHot:
@@ -4020,10 +4053,11 @@ class Categorical(TensorSpec):
         shape = self.mask.shape
         shape = _size([*torch.broadcast_shapes(shape[:-1], val.shape), shape[-1]])
         mask_expand = self.mask.expand(shape)
+        val.clamp_(min=0, max=self.space.n - 1)
         gathered = mask_expand.gather(-1, val.unsqueeze(-1))
         oob = ~gathered.all(-1)
         new_val = torch.multinomial(mask_expand[oob].float(), 1).squeeze(-1)
-        val = torch.masked_scatter(val, oob, new_val)
+        val = torch.masked_scatter(val, oob, new_val.to(val.dtype))
         return val
 
     def is_in(self, val: torch.Tensor) -> bool:
@@ -4041,6 +4075,8 @@ class Categorical(TensorSpec):
         shape = self.mask.shape
         shape = _size([*torch.broadcast_shapes(shape[:-1], val.shape), shape[-1]])
         mask_expand = self.mask.expand(shape)
+        if self.space.n != -1 and ((val < 0).any() or (val >= self.space.n).any()):
+            return False
         gathered = mask_expand.gather(-1, val.unsqueeze(-1).to(torch.long))
         return gathered.all()
 
@@ -4105,7 +4141,7 @@ class Categorical(TensorSpec):
             safe = _CHECK_SPEC_ENCODE
         if safe:
             self.assert_is_in(val)
-        return torch.nn.functional.one_hot(val, self.space.n).bool()
+        return torch.nn.functional.one_hot(val.to(torch.long), self.space.n).bool()
 
     def to_categorical(
         self, val: torch.Tensor, safe: bool | None = None
@@ -4147,7 +4183,11 @@ class Categorical(TensorSpec):
                 f"shape of the {self.__class__.__name__} spec in expand()."
             )
         return self.__class__(
-            n=self.space.n, shape=shape, device=self.device, dtype=self.dtype
+            n=self.space.n,
+            shape=shape,
+            device=self.device,
+            dtype=self.dtype,
+            mask=self.mask,
         )
 
     def _reshape(self, shape):
@@ -4335,6 +4375,9 @@ class Choice(TensorSpec):
 
     def unsqueeze(self, dim: int):
         return self.__class__([choice.unsqueeze(dim) for choice in self._choices])
+
+    def squeeze(self, dim: int | None = None):
+        return self.__class__([choice.squeeze(dim) for choice in self._choices])
 
     def clone(self) -> Choice:
         return self.__class__([choice.clone() for choice in self._choices])
@@ -4612,6 +4655,7 @@ class MultiCategorical(Categorical):
             will be squeezed. Defaults to ``True``.
         mask (torch.Tensor or None): mask some of the possible outcomes when a
             sample is taken. See :meth:`update_mask` for more information.
+            The mask stays boolean when the spec is cast to another dtype.
 
     Examples:
         >>> ts = MultiCategorical((3, 2, 3))
@@ -4734,7 +4778,7 @@ class MultiCategorical(Categorical):
             dest_device = torch.device(dest)
         if dest_device == self.device and dest_dtype == self.dtype:
             return self
-        mask = self.mask.to(dest) if self.mask is not None else None
+        mask = self.mask.to(dest_device) if self.mask is not None else None
         return self.__class__(
             nvec=self.nvec.to(dest),
             shape=None,
@@ -4893,10 +4937,32 @@ class MultiCategorical(Categorical):
             safe = _CHECK_SPEC_ENCODE
         if safe:
             self.assert_is_in(val)
+        if val.ndim < 1:
+            val = val.unsqueeze(0)
+        nvec = self.nvec
+        if nvec.ndim > 1:
+            widths = nvec.flatten(0, -2)[0]
+            if (nvec != widths).any():
+                if val.ndim != self.ndim:
+                    raise RuntimeError(
+                        "Cannot create a nested tensor with a stack dimension other than 0. "
+                        f"Got a value of shape {val.shape} for a spec of shape {self.shape}."
+                    )
+                rows = [
+                    spec.to_one_hot(_val, safe=False)
+                    for spec, _val in zip(self.unbind(0), val.unbind(0))
+                ]
+                if any(row.is_nested for row in rows):
+                    raise RuntimeError(
+                        "Cannot create a nested tensor with a stack dimension other than 0. "
+                        "The rows of nvec differ beyond the first dim."
+                    )
+                return torch.nested.nested_tensor(rows)
+            nvec = widths
         return torch.cat(
             [
                 torch.nn.functional.one_hot(val[..., i], n).bool()
-                for i, n in enumerate(self.nvec)
+                for i, n in enumerate(nvec.tolist())
             ],
             -1,
         ).to(self.device)
@@ -4931,17 +4997,12 @@ class MultiCategorical(Categorical):
                 f"The last {self.ndim} of the expanded shape {shape} must match the"
                 f"shape of the {self.__class__.__name__} spec in expand()."
             )
-        mask = (
-            self.mask.expand(*shape, self.mask.shape[-1])
-            if self.mask is not None
-            else None
-        )
         return self.__class__(
             nvec=self.nvec,
             shape=shape,
             device=self.device,
             dtype=self.dtype,
-            mask=mask,
+            mask=self.mask,
         )
 
     def _reshape(self, shape):
@@ -6587,6 +6648,10 @@ class StackedComposite(_LazyStackedMixin[Composite], Composite):
             for spec, v in zip(self._specs, torch.unbind(val, dim=self.dim)):
                 spec.assert_is_in(v)
         return {key: self[key].to_numpy(val) for key, val in val.items()}
+
+    def __contains__(self, key: NestedKey) -> bool:
+        key = unravel_key(key)
+        return key in self.keys(include_nested=isinstance(key, tuple))
 
     def __len__(self):
         return self.shape[0]

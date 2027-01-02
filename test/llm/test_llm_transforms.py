@@ -9,21 +9,24 @@ import argparse
 import importlib.util
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
-from tensordict import set_list_to_stack, TensorDict
+from tensordict import lazy_stack, set_list_to_stack, TensorDict
 from torch import nn
 
 from torchrl.data.llm import History
 from torchrl.envs.llm import ChatEnv
 from torchrl.envs.llm.transforms import (
+    BrowserTransform,
     ExecuteToolsInOrder,
     IncrementalTokenizer,
     JSONCallParser,
     KLRewardTransform,
     PolicyVersion,
     RetrieveLogProb,
+    SimpleToolTransform,
     Tokenizer,
     ToolCall,
     ToolRegistry,
@@ -34,6 +37,7 @@ from torchrl.envs.transforms import (
     Tokenizer as EnvTokenizer,
     TransformedEnv,
 )
+from torchrl.modules.llm.policies import ChatHistory
 from torchrl.testing.mocking_classes import CountingEnv
 
 _has_transformers = importlib.util.find_spec("transformers") is not None
@@ -110,6 +114,24 @@ class TestToolRegistry:
         registry = ToolRegistry()
         with pytest.raises(KeyError, match="Unknown tool: nonexistent"):
             registry.get("nonexistent")
+
+
+class TestBrowserTransform:
+    def test_no_current_event_loop(self):
+        # A worker thread has no current event loop (neither does the main thread
+        # on Python 3.14), so building and calling the transform must not need one.
+        def navigate_blocked_domain():
+            transform = BrowserTransform(allowed_domains=["example.com"])
+            return transform.tools["browser"](
+                action="navigate", url="https://pytorch.org"
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(navigate_blocked_domain).result()
+        assert result == {
+            "success": False,
+            "error": "Domain not allowed. Must be one of: ['example.com']",
+        }
 
 
 class TestXMLBlockParser:
@@ -605,6 +627,94 @@ class TestIncrementalTokenizer:
             f"Got: '{new_decoded}'"
         )
 
+    @pytest.mark.parametrize(
+        "order, stale",
+        [
+            ("appended", False),
+            ("tool_first", False),
+            ("nested", False),
+            ("appended", True),
+        ],
+    )
+    def test_step_tokens_include_tool_results(self, tokenizer, order, stale):
+        """tokens.prompt matches history.prompt after a tool adds its result (#4633)."""
+        tool = SimpleToolTransform(tools={"add": lambda a, b: a + b})
+        if order == "tool_first":
+            env = TransformedEnv(ChatEnv(batch_size=(1,), tokenizer=tokenizer), tool)
+            env.append_transform(IncrementalTokenizer(tokenizer))
+        elif order == "nested":
+            env = ChatEnv.with_tokenizer(tokenizer=tokenizer, batch_size=(1,))
+            env = TransformedEnv(env, tool, auto_unwrap=False)
+        else:
+            env = ChatEnv.with_tokenizer(tokenizer=tokenizer, batch_size=(1,))
+            env.append_transform(tool)
+        td = env.reset(TensorDict({"query": "What is 2 + 3?"}, batch_size=(1,)))
+
+        # What an LLM wrapper returns for one reply: history.full, and tokens.full
+        # made of the prompt tokens followed by the generated tokens. Stale
+        # tokens.full does not match history.full and must not be reused.
+        reply = '<tool>add\n{"a": 2, "b": 3}</tool>'
+        reply_tokens = torch.tensor(
+            tokenizer("Bye" if stale else reply, add_special_tokens=False)["input_ids"]
+        )
+        tokens_full = torch.cat([td["tokens", "prompt"][0], reply_tokens])
+        response = History(role="assistant", content=reply, batch_size=1).unsqueeze(0)
+        td.set(
+            ("history", "full"),
+            td["history"].prompt.extend(response, inplace=False, dim=-1),
+        )
+        td.set(("tokens", "full"), torch.nested.as_nested_tensor([tokens_full]))
+
+        next_td = env.step(td)["next"]
+        expected = next_td["history"].prompt.apply_chat_template(
+            tokenizer=tokenizer, add_generation_prompt=True
+        )[0]
+        assert "Tool add executed successfully" in expected
+        tokens = next_td["tokens", "prompt"][0]
+        assert tokenizer.decode(tokens) == expected
+        if stale:
+            retokenized = tokenizer(expected, add_special_tokens=False)["input_ids"]
+            assert tokens.tolist() == retokenized
+        else:
+            # The generated tokens are reused as is, not re-tokenized.
+            assert torch.equal(tokens[: tokens_full.numel()], tokens_full)
+
+    def test_2d_batch_raises(self, tokenizer):
+        """A 2-D batch raises instead of returning tokens that miss the tool result.
+
+        tokens.prompt is a nested tensor, which has a single ragged dimension, so it
+        cannot be written back for a 2-D batch. Reusing tokens.full instead would
+        hand the wrapper a prompt without the tool result or the generation prompt.
+        """
+        tool = SimpleToolTransform(tools={"add": lambda a, b: a + b})
+        env = ChatEnv.with_tokenizer(tokenizer=tokenizer, batch_size=(2, 2))
+        env.append_transform(tool)
+
+        # A step whose history already carries the message a tool added. The
+        # tokenizer runs before the tool here, so it has to refuse the batch before
+        # it reads tokens.full, whose ids are arbitrary for that reason.
+        reply = '<tool>add\n{"a": 2, "b": 3}</tool>'
+        chat = History(
+            role=["user", "assistant", "tool"],
+            content=["What is 2 + 3?", reply, "Tool add executed successfully: 5"],
+            batch_size=3,
+        )
+        history = lazy_stack([lazy_stack([chat, chat]), lazy_stack([chat, chat])])
+        tokens_full = torch.arange(24).reshape(2, 2, 6)
+        td = TensorDict({("tokens", "full"): tokens_full}, batch_size=(2, 2))
+        next_td = TensorDict(
+            {"history": ChatHistory(prompt=history, batch_size=(2, 2))},
+            batch_size=(2, 2),
+        )
+        with pytest.raises(ValueError, match="exactly one batch dimension"):
+            env.transform._step(td, next_td)
+
+        # Same on reset, so the two entry points agree.
+        with pytest.raises(ValueError, match="exactly one batch dimension"):
+            env.reset(
+                TensorDict({"query": [["a", "b"], ["c", "d"]]}, batch_size=(2, 2))
+            )
+
     def test_with_tokenizer_constructor_arg(self, tokenizer):
         """Test that ChatEnv(with_tokenizer=True) creates a TransformedEnv with IncrementalTokenizer."""
         env = ChatEnv(
@@ -880,6 +990,8 @@ class _MockLLMModule(nn.Module):
         self.pad_output = True
 
     def forward(self, tensordict: TensorDict) -> TensorDict:
+        if not self.pad_output and tensordict.ndim:
+            return lazy_stack([self(row) for row in tensordict])
         tokens = tensordict.get(("tokens", "full"))
         tensordict[("log_probs", "full")] = (
             tokens.to(dtype=self.weight.dtype) * self.weight
@@ -890,6 +1002,40 @@ class _MockLLMModule(nn.Module):
 class _DummyTokensParent:
     class base_env:
         input_mode = "tokens"
+
+
+class TestKLRewardTransformKeys:
+    def test_unpadded_assistant_masks(self):
+        model = _MockLLMModule()
+        model.pad_output = False
+        env = TransformedEnv(
+            ChatEnv(batch_size=(2,), input_mode="text"),
+            KLRewardTransform(model, add_to_reward=False),
+        )
+        td = lazy_stack(
+            [
+                TensorDict(
+                    {
+                        ("text", "full"): "response",
+                        ("tokens", "full"): torch.arange(1, length + 1),
+                        ("log_probs", "full"): torch.zeros(length),
+                        ("masks", "all_assistant_mask"): torch.arange(length) > 0,
+                        "next": TensorDict({}),
+                    }
+                )
+                for length in (2, 3)
+            ]
+        )
+        result = env.transform(td)
+        first, second = result.get(("next", "kl_penalty"), as_list=True)
+        torch.testing.assert_close(first.squeeze(-1), torch.tensor([0.0, -2.0]))
+        torch.testing.assert_close(second.squeeze(-1), torch.tensor([0.0, -2.0, -3.0]))
+
+    def test_kl_reward_transform_rejects_non_string_key(self):
+        # unravel_key turns ("reward", 1) into the empty key (); the transform
+        # must reject it rather than read and write the root.
+        with pytest.raises(ValueError, match="invalid in_keys"):
+            KLRewardTransform(_MockLLMModule(), in_keys=[("reward", 1)])
 
 
 class TestKLModuleDevice:

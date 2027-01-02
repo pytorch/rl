@@ -7,6 +7,7 @@ from __future__ import annotations
 import abc
 import collections
 import importlib
+import warnings
 
 import numpy as np
 import torch
@@ -102,12 +103,24 @@ class AdaptiveKLController(KLControllerBase):
         if model is not None:
             self.model.kl_coef = self.coef
 
-    def update(self, kl_values: list[float]):
+    def update(self, kl_values: list[float], *, input_type: str | None = None):
         """Update ``self.coef`` adaptively.
 
         Arguments:
-            kl_values (sequence of float): The current KL value between the newest policy and the initial
-                policy.
+            kl_values (sequence of float): the KL values observed since the last update.
+                Their interpretation depends on ``input_type``.
+
+        Keyword Arguments:
+            input_type (str, optional): how ``kl_values`` should be read.
+
+                - ``"sequence_kl"``: KL divergences between the newest policy and the
+                  initial policy, one per sampled sequence (summed over its tokens). The
+                  coefficient is updated with their mean, and ``len(kl_values)`` is used
+                  as the number of samples :math:`n_t` in the update rule.
+                - ``None`` (default, deprecated): legacy behavior. ``kl_values`` are
+                  KL penalty terms scaled by ``-self.coef``, and the KL is recovered as
+                  ``-mean(kl_values) / self.coef``. A ``FutureWarning`` is emitted; the
+                  default will change to ``"sequence_kl"`` in v0.17.
 
         """
         if kl_values is None:
@@ -116,9 +129,27 @@ class AdaptiveKLController(KLControllerBase):
                 f"Make sure these values are provided for the scheduler to be updated "
                 f"accordingly. "
             )
+        if input_type is None:
+            warnings.warn(
+                "Without input_type, AdaptiveKLController.update() treats kl_values as "
+                "scaled KL penalties. Starting in v0.17, it will treat each value as "
+                "the total unscaled KL for one sequence. To use that behavior now, "
+                "pass those sequence totals with input_type='sequence_kl'.",
+                category=FutureWarning,
+                stacklevel=2,
+            )
+        elif input_type != "sequence_kl":
+            raise ValueError(
+                f"Unknown input_type {input_type!r}. Expected 'sequence_kl' or None."
+            )
         n_steps = len(kl_values)
-        # renormalize kls
-        kl_value = -torch.as_tensor(kl_values).mean() / self.coef
+        if n_steps == 0:
+            return self.coef
+        if input_type == "sequence_kl":
+            kl_value = torch.as_tensor(kl_values, dtype=torch.float64).mean().item()
+        else:
+            # legacy behavior: recover the KL from the scaled penalty terms
+            kl_value = -torch.as_tensor(kl_values).mean() / self.coef
         proportional_error = np.clip(kl_value / self.target - 1, -0.2, 0.2)  # ϵₜ
         mult = 1 + proportional_error * n_steps / self.horizon
         self.coef *= mult  # βₜ₊₁
@@ -226,11 +257,13 @@ class RolloutFromModel:
         self.kl_scheduler = kl_scheduler
         if num_steps is not None:
             self._kl_queue = collections.deque(maxlen=num_steps)
+            self._sequence_kl_queue = collections.deque(maxlen=num_steps)
         else:
             # we create a list. Value appended to it will be detached scalars so very cheap to store,
             # even if the update is not called.
             # The scheduler update will take care of erasing these values.
             self._kl_queue = []
+            self._sequence_kl_queue = []
 
     @torch.no_grad()
     def rollout_from_data(self, batch):
@@ -314,7 +347,10 @@ class RolloutFromModel:
                 "reward_kl": reward_kl,
             },
         }
+        # Schedulers receive one mean-scaled KL penalty per batch, as before.
         self._kl_queue.append(reward_kl.detach().mean())
+        # AdaptiveKLController uses the unscaled KL of each sequence, summed over its tokens.
+        self._sequence_kl_queue.append(log_ratio.detach().sum(-1))
         return TensorDict(
             td, batch_size=done.shape[:2], device=generated.device
         ).refine_names(..., "time")
@@ -535,9 +571,19 @@ class RolloutFromModel:
         return generated, log_probs_gen, log_ratio
 
     def step_scheduler(self):
-        # recover true kl
-        self.kl_coef = self.kl_scheduler.update(self._kl_queue)
-        if isinstance(self._kl_queue, (list, collections.deque)):
-            # remove all values
-            while len(self._kl_queue):
-                self._kl_queue.remove(self._kl_queue[0])
+        if isinstance(self.kl_scheduler, AdaptiveKLController):
+            sequence_kl = (
+                torch.cat([kl.reshape(-1) for kl in self._sequence_kl_queue]).tolist()
+                if len(self._sequence_kl_queue)
+                else []
+            )
+            self.kl_coef = self.kl_scheduler.update(
+                sequence_kl, input_type="sequence_kl"
+            )
+        else:
+            self.kl_coef = self.kl_scheduler.update(self._kl_queue)
+        for queue in (self._kl_queue, self._sequence_kl_queue):
+            if isinstance(queue, (list, collections.deque)):
+                # remove all values
+                while len(queue):
+                    queue.remove(queue[0])

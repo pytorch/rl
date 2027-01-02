@@ -208,6 +208,20 @@ class TestMaxValueWriter:
         top_rank = torch.argmax(rank_key)
         assert (sample.get("obs") == obs[top_rank]).all()
 
+    def test_max_value_writer_extend_trajectories(self):
+        rb = TensorDictReplayBuffer(
+            storage=LazyTensorStorage(2),
+            writer=TensorDictMaxValueWriter(rank_key="key"),
+            batch_size=3,
+        )
+        key = torch.tensor([1.0, 4.0, 2.0, 3.0]).unsqueeze(-1).expand(4, 5)
+        obs = torch.arange(20).view(4, 5)
+        td = TensorDict({"key": key, "obs": obs}, batch_size=[4, 5])
+        index = rb.extend(td)
+        assert index.tolist() == [-1, 1, -1, 0]
+        assert (rb[:]["obs"] == obs[[3, 1]]).all()
+        assert rb.sample().shape == (3, 5)
+
 
 class TestMultiProc:
     @staticmethod
@@ -396,6 +410,44 @@ class TestMultiProc:
         # list storage cannot be shared
         with pytest.raises(RuntimeError, match="it has not been initialized yet"):
             self.exec_multiproc_rb(init=False)
+
+
+class TestRoundRobinExtend:
+    @pytest.mark.parametrize("tensordict", [False, True])
+    def test_contiguous_and_wrapping_writes(self, tensordict):
+        buffer_cls = TensorDictReplayBuffer if tensordict else ReplayBuffer
+        rb = buffer_cls(storage=LazyTensorStorage(5))
+        for obs in torch.arange(6).split(2):
+            data = TensorDict({("next", "obs"): obs}, [2]) if tensordict else obs
+            torch.testing.assert_close(rb.extend(data), obs % 5)
+        stored = rb[:]
+        if tensordict:
+            torch.testing.assert_close(stored["index"], torch.arange(5))
+            stored = stored["next", "obs"]
+        torch.testing.assert_close(stored, torch.tensor([5, 1, 2, 3, 4]))
+
+    def test_contiguous_write_respects_custom_storage(self):
+        class OffsetStorage(LazyTensorStorage):
+            def set(self, cursor, data, *, set_cursor=True):
+                super().set(cursor, data + 1, set_cursor=set_cursor)
+
+        rb = ReplayBuffer(storage=OffsetStorage(4))
+        data = torch.arange(4)
+        rb.extend(data)
+        torch.testing.assert_close(rb[:], data + 1)
+
+    def test_contiguous_write_rejects_dtype_change(self):
+        rb = TensorDictReplayBuffer(storage=LazyTensorStorage(4))
+        obs = torch.arange(2)
+        rb.extend(TensorDict({("next", "obs"): obs}, [2]))
+        with pytest.raises(RuntimeError, match="dtypes match"):
+            rb.extend(TensorDict({("next", "obs"): obs.float()}, [2]))
+
+    def test_contiguous_write_rejects_storage_view(self):
+        rb = ReplayBuffer(storage=LazyTensorStorage(4))
+        rb.extend(torch.arange(2))
+        with pytest.raises(RuntimeError, match="single memory location"):
+            rb.extend(rb[:])
 
 
 class TestWriterStateDict:

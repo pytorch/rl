@@ -13,9 +13,11 @@ import traceback
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import as_completed, FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from multiprocessing import Queue
+from multiprocessing.reduction import ForkingPickler
 from numbers import Integral
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from tensordict import (
@@ -25,13 +27,42 @@ from tensordict import (
     TensorDict,
     TensorDictBase,
 )
-from tensordict.tensorclass import NonTensorData, NonTensorStack
-from tensordict.utils import _zip_strict, expand_as_right, NestedKey
+from tensordict.tensorclass import MetaData, NonTensorData, NonTensorStack
+from tensordict.utils import NestedKey
 
-from torchrl._utils import logger as torchrl_logger, timeit
-from torchrl.data.tensor_specs import NonTensor
-from torchrl.envs._async_exchange import _receive_batch, _SharedSlotExchange
+from torchrl._utils import _replace_last, logger as torchrl_logger, timeit
+from torchrl.data.tensor_specs import Composite, NonTensor, TensorSpec
+from torchrl.envs._async_exchange import (
+    _receive_batch,
+    _SharedSlotExchange,
+    _stack_env_indices,
+)
 from torchrl.envs.common import _EnvPostInit, EnvBase
+from torchrl.envs.utils import _update_during_reset
+
+
+class _DynamicChildIndex(int):
+    """An integer route carrying the unpooled rank of a batch-unlocked child result."""
+
+    child_ndim: int
+
+
+def _is_integer_id(value) -> bool:
+    return type(value) is int or (
+        isinstance(value, Integral) and not isinstance(value, bool)
+    )
+
+
+def _child_route_id(route: MetaData | NonTensorData | NonTensorStack) -> int:
+    if isinstance(route, (NonTensorData, MetaData)):
+        return route.data
+    indices = map(_child_route_id, route.tensordicts)
+    index = next(indices, None)
+    if _is_integer_id(index) and all(
+        _is_integer_id(other) and other == index for other in indices
+    ):
+        return index
+    raise ValueError("All lanes of a child must have the same integer environment ID.")
 
 
 class _ValidatedCPUAffinity(tuple):
@@ -121,7 +152,11 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
             memory so retaining results does not retain one mapping per tensor.
             ``"shm"`` stores fixed-shape tensor data in shared slots and sends
             only readiness descriptors through queues; it requires identical,
-            fixed-shape, CPU, tensor-only schemas across workers. ``"auto"``
+            fixed-shape, CPU, tensor-only schemas across workers. Input
+            entries outside that schema (e.g. written by transforms wrapping
+            the pool or by a collector) stay in the parent process and are
+            merged back into the results, as the queue exchange does. Read a child's
+            pending result before sending it another request on either channel. ``"auto"``
             selects ``"shm"`` when the env schema supports it and falls back to
             ``"queue"`` otherwise (the resolution is reported by
             :attr:`resolved_exchange` and logged on fallback). Defaults to
@@ -129,7 +164,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
 
             .. warning::
                 The default will change from ``"queue"`` to ``"auto"`` in
-                v0.15 for the multiprocessing backend. A ``FutureWarning`` is
+                v0.16 for the multiprocessing backend. A ``FutureWarning`` is
                 emitted when the default is relied upon.
         worker_affinity (Sequence[Sequence[int]] or Callable[[int], Sequence[int]], optional):
             Optional Linux CPU placement for multiprocessing workers. This is
@@ -340,7 +375,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 warnings.warn(
                     "The default exchange of AsyncEnvPool with the "
                     "multiprocessing backend will change from 'queue' to "
-                    "'auto' in v0.15. Pass exchange='queue' to keep the "
+                    "'auto' in v0.16. Pass exchange='queue' to keep the "
                     "current behavior, or exchange='auto' to adopt the "
                     "future default now.",
                     FutureWarning,
@@ -384,7 +419,6 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         # Use spec shape as batch_size since it correctly includes both pool dimension
         # and child env batch dimensions (e.g., (4, 1) for 4 envs with batch_size=(1,))
         super().__init__(batch_size=input_spec.shape)
-        self._busy = set()
         self._lock = threading.Lock()
 
     @property
@@ -420,6 +454,10 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         )
 
     @property
+    def observation_spec(self) -> Composite:
+        return self.full_observation_spec
+
+    @property
     def full_reward_spec(self):
         child_specs = self._get_child_specs()
         return torch.stack(
@@ -443,9 +481,28 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         specs.set(self._env_idx_key, NonTensor(example_data=0, shape=specs.shape))
         return specs
 
-    # TODO: _make_single_env_spec (used by *_unbatched properties) takes spec[0],
-    # which assumes all child envs have identical specs. Should add validation
-    # that child specs match, and error if they differ.
+    def _make_single_env_spec(self, spec: TensorSpec) -> TensorSpec:
+        if not self.batch_dims:
+            return spec
+        if self.num_envs > 1 and spec.shape and spec.shape[0] == self.num_envs:
+            first_spec = spec[0]
+            for i in range(1, self.num_envs):
+                if spec[i] != first_spec:
+                    raise ValueError(
+                        f"Cannot compute a single unbatched spec because child environment {i} "
+                        f"has a specification that differs from child environment 0:\n"
+                        f"Child 0: {first_spec}\n"
+                        f"Child {i}: {spec[i]}"
+                    )
+        return super()._make_single_env_spec(spec)
+
+    @property
+    def _supports_set_state(self) -> bool:
+        """Whether all child environments support deterministic set_state resets."""
+        child_supports = getattr(self, "_child_supports_set_state", None)
+        if not child_supports:
+            return False
+        return all(child_supports)
 
     def _reset(
         self,
@@ -466,18 +523,15 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 tensordict = TensorDict(
                     batch_size=(self.num_envs,) + self.env_batch_sizes[0]
                 )
-        env_idx_nt = NonTensorStack(*range(tensordict.shape[0]))
-        while env_idx_nt.batch_dims < tensordict.batch_dims:
-            env_idx_nt = expand_as_right(env_idx_nt, tensordict)
-        tensordict[self._env_idx_key] = env_idx_nt
-        self._async_private_reset_send(tensordict)
+        self._set_env_index(tensordict)
+        self._async_private_reset_send(tensordict, reset_kwargs=kwargs)
         tensordict = self._async_private_reset_recv(min_get=self.num_envs)
         return tensordict
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
         if self._current_step > 0:
             raise RuntimeError("Some envs are still processing a step.")
-        tensordict.set(self._env_idx_key, torch.arange(tensordict.shape[0]))
+        self._set_env_index(tensordict)
         self._async_private_step_send(tensordict)
         tensordict = self._async_private_step_recv(min_get=self.num_envs)
         # Using pop instead of del to account for tensorclasses
@@ -489,7 +543,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
     ) -> tuple[TensorDictBase, TensorDictBase]:
         if self._current_step_reset > 0:
             raise RuntimeError("Some envs are still processing a step.")
-        tensordict.set(self._env_idx_key, torch.arange(tensordict.shape[0]))
+        self._set_env_index(tensordict)
         self.async_step_and_maybe_reset_send(tensordict)
         tensordict, tensordict_ = self.async_step_and_maybe_reset_recv(
             min_get=self.num_envs
@@ -499,7 +553,7 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
     def step(self, tensordict: TensorDictBase) -> TensorDictBase:
         if self._current_step > 0:
             raise RuntimeError("Some envs are still processing a step.")
-        tensordict.set(self._env_idx_key, torch.arange(tensordict.shape[0]))
+        self._set_env_index(tensordict)
         self.async_step_send(tensordict)
         tensordict = self.async_step_recv(min_get=self.num_envs)
         return tensordict
@@ -507,10 +561,38 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
     def reset(
         self,
         tensordict: TensorDictBase | None = None,
+        *,
+        set_state: bool = False,
         **kwargs,
     ) -> TensorDictBase:
+        """Resets the asynchronous environment pool.
+
+        Args:
+            tensordict (TensorDictBase, optional): tensordict to be used to contain the resulting new observation.
+
+        Keyword Args:
+            set_state (bool, optional): if ``True``, the environment is reset
+                deterministically to the state contained in ``tensordict``.
+                Defaults to ``False``.
+            **kwargs: additional keyword arguments to be forwarded to the sub-environments' reset methods.
+
+        Returns:
+            TensorDictBase: a tensordict carrying the stacked observations and reset information.
+        """
         if self._current_step > 0:
             raise RuntimeError("Some envs are still processing a step.")
+        if tensordict is not None:
+            self._assert_tensordict_shape(tensordict)
+
+        select_reset_only = kwargs.pop("select_reset_only", False)
+        set_state = self._resolve_set_state(set_state, select_reset_only)
+        if set_state is not None:
+            kwargs["set_state"] = set_state
+
+        orig_tensordict = tensordict
+        if select_reset_only and tensordict is not None:
+            tensordict = tensordict.select(*self.reset_keys, strict=False)
+
         if tensordict is None:
             if self._stack_func in ("lazy_stack", "maybe_dense"):
                 tensordict = LazyStackedTensorDict(
@@ -523,36 +605,45 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
                 tensordict = TensorDict(
                     batch_size=(self.num_envs,) + self.env_batch_sizes[0]
                 )
-        indices = NonTensorStack(*range(tensordict.shape[0]))
-        if indices.shape != tensordict.shape:
-            indices = expand_as_right(indices, tensordict)
-        tensordict[self._env_idx_key] = indices
-        self.async_reset_send(tensordict)
-        tensordict = self.async_reset_recv(min_get=self.num_envs)
-        return tensordict
+        self._set_env_index(tensordict)
+        self.async_reset_send(tensordict, reset_kwargs=kwargs)
+        tensordict_reset = self.async_reset_recv(min_get=self.num_envs)
+        if select_reset_only and orig_tensordict is not None:
+            return _update_during_reset(
+                tensordict_reset, orig_tensordict, self.reset_keys
+            )
+        return tensordict_reset
+
+    def _set_env_index(self, tensordict: TensorDictBase) -> None:
+        """Broadcast each child ID across its own batch."""
+        tensordict.set(
+            self._env_idx_key,
+            _stack_env_indices(range(tensordict.shape[0]), tensordict),
+        )
+
+    @classmethod
+    def _label_child_result(
+        cls, result: TensorDictBase, index: int, env: EnvBase
+    ) -> TensorDictBase:
+        if not env.batch_locked and not env.batch_size:
+            index = _DynamicChildIndex(index)
+            index.child_ndim = result.batch_dims
+        label = MetaData if isinstance(result, LazyStackedTensorDict) else NonTensorData
+        return result.set(cls._env_idx_key, label(index, device=result.device))
+
+    def _stack_queue_results(self, results) -> TensorDictBase:
+        batch = self._stack_func(results)
+        if len(results) == 1 and not isinstance(batch, LazyStackedTensorDict):
+            # A captured singleton can inherit the child's dimension names.
+            index = results[0].get(self._env_idx_key).data
+            batch.set(self._env_idx_key, _stack_env_indices([index], batch))
+        return batch
 
     def _sort_results(self, results, *other_results):
-        # Extract env indices from results. When child envs have a batch dimension
-        # (e.g., batch_size=(1,)), r[self._env_idx_key] may be a 1D sequence
-        # instead of a scalar, so we need to handle both cases.
-        idx = []
-        for r in results:
-            env_idx = r[self._env_idx_key]
-            # Handle sequence types (NonTensorStack, etc.) by taking first element
-            while hasattr(env_idx, "__len__") and not isinstance(env_idx, (str, bytes)):
-                if len(env_idx) == 1:
-                    env_idx = env_idx[0]
-                else:
-                    break
-            idx.append(int(env_idx))
-        argsort = torch.argsort(torch.tensor(idx)).tolist()
-        results = [results[i] for i in argsort]
-        if other_results:
-            other_results = [
-                [other_results[i] for i in argsort] for other_results in other_results
-            ]
-            return results, *other_results, idx
-        return results, idx
+        idx = [r.get(self._env_idx_key).data for r in results]
+        order = sorted(range(len(idx)), key=idx.__getitem__)
+        groups = [[group[i] for i in order] for group in (results, *other_results)]
+        return (*groups, [idx[i] for i in order])
 
     def _set_seed(self, seed: int | None) -> None:
         raise NotImplementedError
@@ -562,43 +653,78 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         raise NotImplementedError
 
     def _maybe_make_tensordict(self, tensordict, env_index, make_if_none):
+        per_env = isinstance(env_index, Integral)
         if env_index is None:
-            env_idx = tensordict.view(-1)[self._env_idx_key]
+            single_child = tensordict.batch_dims == self.batch_dims - 1
+            if single_child:
+                tensordict = tensordict.unsqueeze(0)
+            routes = tensordict.get(self._env_idx_key)
+            if isinstance(routes, (MetaData, NonTensorData)):
+                env_idx = routes.data
+                if (
+                    isinstance(env_idx, _DynamicChildIndex)
+                    and tensordict.batch_dims > env_idx.child_ndim
+                ):
+                    env_idx = [int(env_idx)]
+            elif isinstance(routes, NonTensorStack):
+                env_idx = [_child_route_id(route) for route in routes.unbind(0)]
+            else:
+                env_idx = routes
             if isinstance(env_idx, torch.Tensor):
+                if env_idx.ndim > 1:
+                    lanes = env_idx.flatten(1)
+                    if not lanes.size(1) or not torch.equal(
+                        lanes, lanes[:, :1].expand_as(lanes)
+                    ):
+                        raise ValueError(
+                            "All lanes of a child must have the same environment ID."
+                        )
+                    env_idx = lanes[:, 0]
                 env_idx = env_idx.tolist()
-            if isinstance(env_idx, int):
-                # If we squeezed a td with shape (1,) and got a NonTensorStack -> NonTensorData, then
-                #  unsqueezed the NonTensorData, we'd still have a NonTensorData with shape (1,)
-                #  This will give us an integer now, but we don't want to unsqueeze the full td because then
-                #  we'd have a td with shape (1, 1)
-                if tensordict.shape != (1, *self.env_batch_sizes[env_idx]):
+            if isinstance(env_idx, Integral):
+                if (
+                    not single_child
+                    and self.batch_dims == 1
+                    and env_idx not in self._batch_locked_envs
+                    and self.resolved_exchange == "queue"
+                ):
                     tensordict = tensordict.unsqueeze(0)
                 env_idx = [env_idx]
-        elif isinstance(env_index, int):
+        elif per_env:
             if make_if_none and tensordict is None:
                 tensordict = TensorDict(
-                    batch_size=self.env_batch_sizes[env_index], device=self.device
+                    batch_size=self.batch_size[1:], device=self.device
                 )
-            # Always add a leading dim so that unbind(0) works in send methods
-            if self.stack in ("lazy_stack", "maybe_dense"):
-                tensordict = tensordict.unsqueeze(0)
-            else:
-                tensordict = lazy_stack([tensordict])
-            tensordict[self._env_idx_key] = NonTensorStack(env_index)
+            tensordict = tensordict.unsqueeze(0)
             env_idx = [env_index]
         else:
             if make_if_none and tensordict is None:
-                if self.stack in ("lazy_stack", "maybe_dense"):
-                    tensordict = lazy_stack(
-                        [TensorDict(device=self.device) for _ in env_index]
-                    )
-                else:
-                    tensordict = TensorDict(
-                        batch_size=(len(env_index),), device=self.device
-                    )
-            tensordict[self._env_idx_key] = NonTensorStack(*env_index)
+                tensordict = TensorDict(
+                    batch_size=(len(env_index), *self.batch_size[1:]),
+                    device=self.device,
+                )
             env_idx = env_index
-        return tensordict, env_idx
+        if len(env_idx) != tensordict.shape[0]:
+            raise ValueError(
+                "Expected one environment ID per row of the submitted batch."
+            )
+        num_envs = self.num_envs
+        if any(not _is_integer_id(idx) or not 0 <= idx < num_envs for idx in env_idx):
+            raise ValueError(f"Environment IDs must be integers in [0, {num_envs}).")
+        if len(set(env_idx)) != len(env_idx):
+            raise ValueError("Each child may appear only once in a submission.")
+        child_shape = self.batch_size[1:]
+        if tensordict.batch_size[1:] != child_shape and (
+            child_shape
+            or self.resolved_exchange == "shm"
+            or self._batch_locked_envs.intersection(env_idx)
+        ):
+            raise ValueError(
+                f"Expected child batch shape {child_shape}, got {tensordict.batch_size[1:]}."
+            )
+        if self._env_idx_key in tensordict.keys():
+            tensordict = tensordict.exclude(self._env_idx_key)
+        return tensordict, env_idx, per_env
 
     @abc.abstractmethod
     def async_step_send(
@@ -677,7 +803,21 @@ class AsyncEnvPool(EnvBase, metaclass=_AsyncEnvMeta):
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
+        """Dispatches reset commands to child environment workers.
+
+        Args:
+            tensordict (TensorDictBase, optional): tensordict containing reset data.
+            env_index (int or list of int, optional): environment indices to reset.
+
+        Keyword Args:
+            reset_kwargs (dict[str, Any], optional): keyword arguments to forward
+                to child environment resets.
+            **kwargs: additional keyword arguments to forward to child environment resets.
+        """
         raise NotImplementedError
 
     @abc.abstractmethod
@@ -766,7 +906,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     communication. A worker can host multiple environments in dedicated threads.
 
     Supports per-env ``recv`` via ``env_index`` for thread-safe concurrent access
-    from multiple collector threads.
+    from multiple collector threads. Aggregate receivers on the same result
+    queue take turns. Their timeouts include time waiting for another reader.
 
     .. note:: This class and its subclasses should work when nested in with :class:`~torchrl.envs.TransformedEnv` and
         batched environments, but users won't currently be able to use the async features of the base environment when
@@ -809,9 +950,14 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         self.output_queue = [
             Queue(maxsize=len(env_indices)) for env_indices in self._worker_env_indices
         ]
-        self._current_reset = 0
-        self._current_step = 0
-        self._current_step_reset = 0
+        self._busy = {}
+        self._result_queues = {
+            "reset": self.reset_queue,
+            "step": self.step_queue,
+            "step_and_maybe_reset": self.step_reset_queue,
+        }
+        self._pending = {op: set() for op in self._result_queues}
+        self._read_locks = {op: threading.Lock() for op in self._result_queues}
         self._slot_exchange = None
 
         self.threads = []
@@ -872,43 +1018,31 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 self.threads.append(thread)
                 thread.start()
             if self._worker_affinity is not None:
-                try:
-                    for i in range(self.num_workers):
-                        status, payload = _receive_batch(
-                            self.output_queue[i],
-                            1,
-                            1,
-                            None,
-                            check_worker_errors=self._check_worker_errors,
-                        )[0]
-                        if status != "affinity_ready":
-                            raise RuntimeError(
-                                f"AsyncEnvPool worker {i} failed to set its CPU "
-                                f"affinity: {payload}"
-                            )
-                except Exception:
-                    for thread in self.threads:
-                        if thread.is_alive():
-                            thread.terminate()
-                    for thread in self.threads:
-                        thread.join()
-                    raise
+                self._wait_for_worker_affinity()
             # Get specs from each worker and cache them for _get_child_specs()
             for worker_index, env_indices in enumerate(self._worker_env_indices):
                 self.input_queue[worker_index].put(
                     ("get_specs", [(env_index, None) for env_index in env_indices])
                 )
             self._child_specs = [None] * self.num_envs
+            self._batch_locked_envs = set()
+            self._child_supports_set_state = [False] * self.num_envs
             for worker_index, env_indices in enumerate(self._worker_env_indices):
                 for _ in env_indices:
-                    env_index, spec = _receive_batch(
+                    res = _receive_batch(
                         self.output_queue[worker_index],
                         1,
                         1,
                         None,
                         check_worker_errors=self._check_worker_errors,
                     )[0]
+                    env_index, spec, *capabilities = res
+                    supports_set_state = capabilities[0] if capabilities else False
+                    batch_locked = capabilities[1] if len(capabilities) > 1 else True
                     self._child_specs[env_index] = spec
+                    self._child_supports_set_state[env_index] = supports_set_state
+                    if batch_locked:
+                        self._batch_locked_envs.add(env_index)
             # Batch sizes are already available from the worker specs. Caching them
             # here avoids a later round trip over the input queues used for steps,
             # which may block behind in-flight env work.
@@ -916,8 +1050,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 torch.Size(spec.shape) for spec in self._child_specs
             ]
             specs = torch.stack(list(self._child_specs))
-            output_spec = specs["output_spec"]
-            input_spec = specs["input_spec"]
+            output_spec = specs["output_spec"].clone()
+            input_spec = specs["input_spec"].clone()
             if self.exchange in ("shm", "auto"):
                 for worker_index, env_indices in enumerate(self._worker_env_indices):
                     self.input_queue[worker_index].put(
@@ -979,6 +1113,27 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 process.join()
             raise
 
+    def _wait_for_worker_affinity(self) -> None:
+        pending = set(range(self.num_workers))
+        while pending:
+            for i in tuple(pending):
+                exited = self.threads[i].exitcode is not None
+                try:
+                    status, payload = self.output_queue[i].get(timeout=0.1)
+                except queue.Empty:
+                    self._check_worker_errors(pending_affinity=pending)
+                    if exited:
+                        raise RuntimeError(
+                            "AsyncEnvPool worker process exited unexpectedly."
+                        ) from None
+                    continue
+                if status != "affinity_ready":
+                    raise RuntimeError(
+                        f"AsyncEnvPool worker {i} failed to set its CPU "
+                        f"affinity: {payload}"
+                    )
+                pending.remove(i)
+
     def _get_child_specs(self) -> list:
         """Returns the cached specs from each child environment process."""
         return self._child_specs
@@ -995,16 +1150,79 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         *,
         per_env: bool,
         record_action: bool,
+        keep_extra_inputs: bool,
+        reset_kwargs: dict[str, Any] | None = None,
     ) -> None:
+        if reset_kwargs:
+            ForkingPickler.dumps(reset_kwargs)
+        reserve = not per_env or self._slot_exchange is not None
+        unsent = set(env_idx)
+        owner = object()
+        if reserve:
+            with self._lock:
+                if not unsent.isdisjoint(self._busy):
+                    raise RuntimeError(
+                        f"Environments are busy: {unsent.intersection(self._busy)}"
+                    )
+                self._busy.update(dict.fromkeys(env_idx, owner))
+
+        op = msg.lstrip("_")
         requests = [[] for _ in range(self.num_workers)]
-        for env_index, local_td in _zip_strict(env_idx, local_tds):
-            data = self._prepare_worker_data(
-                env_index, local_td, record_action=record_action
-            )
-            requests[self._env_to_worker[env_index]].append((env_index, data))
-        for worker_index, worker_requests in enumerate(requests):
-            if worker_requests:
-                self.input_queue[worker_index].put((msg, worker_requests, per_env))
+        try:
+            for env_index, local_td in zip(env_idx, local_tds, strict=True):
+                data = self._prepare_worker_data(
+                    env_index,
+                    local_td,
+                    record_action=record_action,
+                    keep_extra_inputs=keep_extra_inputs,
+                )
+                request = (
+                    (env_index, data, reset_kwargs)
+                    if reset_kwargs
+                    else (env_index, data)
+                )
+                requests[self._env_to_worker[env_index]].append(request)
+            for worker_index, group in enumerate(requests):
+                if not group:
+                    continue
+                self.input_queue[worker_index].put((msg, group, per_env))
+                unsent.difference_update(request[0] for request in group)
+                if not per_env:
+                    with self._lock:
+                        # A receiver can read and resubmit this child before put returns.
+                        self._pending[op].update(
+                            request[0]
+                            for request in group
+                            if self._busy.get(request[0]) is owner
+                        )
+        except BaseException:
+            if reserve:
+                with self._lock:
+                    for index in unsent:
+                        if self._busy.get(index) is owner:
+                            del self._busy[index]
+            raise
+
+    @property
+    def _current_step(self):
+        with self._lock:
+            return len(self._pending["step"])
+
+    @property
+    def _current_step_reset(self):
+        with self._lock:
+            return len(self._pending["step_and_maybe_reset"])
+
+    @contextmanager
+    def _reading_results(self, indices, op=None):
+        try:
+            yield
+        finally:
+            with self._lock:
+                for index in indices:
+                    del self._busy[index]
+                    if op is not None:
+                        self._pending[op].discard(index)
 
     def _prepare_worker_data(
         self,
@@ -1012,25 +1230,34 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         tensordict: TensorDictBase,
         *,
         record_action: bool,
+        keep_extra_inputs: bool,
     ):
         if self._slot_exchange is None:
             return tensordict
         return self._slot_exchange.write_input(
-            env_index, tensordict, record_action=record_action
+            env_index,
+            tensordict,
+            record_action=record_action,
+            keep_extra_inputs=keep_extra_inputs,
         )
 
-    def _check_worker_errors(self) -> None:
+    def _check_worker_errors(self, *, pending_affinity: set[int] | None = None) -> None:
         if self._worker_error is None:
+            failed = False
+            if self._worker_liveness_timer.elapsed() >= 0.1:
+                self._worker_liveness_timer.start()
+                failed = any(
+                    process.exitcode is not None
+                    and (pending_affinity is None or i not in pending_affinity)
+                    for i, process in enumerate(self.threads)
+                )
             try:
                 env_index, error = self._error_queue.get_nowait()
             except queue.Empty:
-                if self._worker_liveness_timer.elapsed() >= 0.1:
-                    self._worker_liveness_timer.start()
-                    failed = [p for p in self.threads if p.exitcode is not None]
-                    if failed:
-                        self._worker_error = (
-                            "AsyncEnvPool worker process exited unexpectedly."
-                        )
+                if failed:
+                    self._worker_error = (
+                        "AsyncEnvPool worker process exited unexpectedly."
+                    )
             else:
                 self._worker_error = (
                     f"AsyncEnvPool environment {env_index} failed:\n{error}"
@@ -1065,7 +1292,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         )
 
     def _stack_queue_results(self, results) -> TensorDictBase:
-        result = self._stack_func(results)
+        result = super()._stack_queue_results(results)
         if isinstance(result, LazyStackedTensorDict):
             # A lazy stack retains the individual TensorDicts reconstructed by
             # multiprocessing.Queue, and therefore one shared-memory mapping
@@ -1077,15 +1304,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
     def async_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, int)
-
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         self._send_worker_batches(
             "step",
@@ -1093,9 +1314,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             tensordict.unbind(0),
             per_env=_per_env,
             record_action=True,
+            keep_extra_inputs=True,
         )
-        if not _per_env:
-            self._current_step = self._current_step + len(env_idx)
 
     def async_step_recv(
         self,
@@ -1106,53 +1326,82 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> TensorDictBase:
         if env_index is not None:
-            if self._slot_exchange is None:
-                return _receive_batch(
-                    self._per_env_step_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0].clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_step_queues[env_index],
-                track_action=True,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_step_queues[env_index], track_action=True
             )
-            return self._slot_exchange.read_one(descriptor)
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_step:
-            raise RuntimeError(
-                f"Cannot await {min_get} step when only {self._current_step} are being stepped."
-            )
-        r = self._receive_items(
-            self.step_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=True,
+        return self._recv_batch("step", min_get, max_get, timeout)
+
+    def _recv_one(self, result_queue, *, track_action, pair=False):
+        exchange = self._slot_exchange
+        if exchange is None:
+            result = _receive_batch(
+                result_queue, 1, 1, None, check_worker_errors=self._check_worker_errors
+            )[0]
+            if pair:
+                return result[0].clone(), result[1].clone()
+            return result.clone()
+        descriptor = exchange.receive_one(
+            result_queue,
+            track_action=track_action,
+            check_worker_errors=self._check_worker_errors,
         )
-        self._current_step = self._current_step - len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func)
-            self._busy.difference_update(idx)
-            return result
-        r, idx = self._sort_results(r)
-        self._busy.difference_update(idx)
-        return self._stack_queue_results(r)
+        with self._reading_results((descriptor[0],)):
+            return (
+                exchange.read_pair_one(descriptor)
+                if pair
+                else exchange.read_one(descriptor)
+            )
+
+    def _recv_batch(self, op, min_get, max_get, timeout, *, slot_key=None):
+        if timeout is not None and timeout < 0:
+            raise ValueError(f"timeout must be non-negative, got {timeout}.")
+        timer = None if timeout is None else timeit("async_env_reader_deadline").start()
+        reader = self._read_locks[op]
+        if not reader.acquire(timeout=-1 if timeout is None else timeout):
+            raise TimeoutError(f"async recv timed out waiting for the {op} reader.")
+        try:
+            min_get = self.min_get if min_get is None else min_get
+            with self._lock:
+                available = len(self._pending[op])
+            if min_get > available:
+                raise RuntimeError(
+                    f"Cannot await {min_get} {op} when only {available} are pending."
+                )
+            items = self._receive_items(
+                self._result_queues[op],
+                min_get,
+                max_get,
+                None if timer is None else max(0.0, timeout - timer.elapsed()),
+                track_action=op != "reset",
+            )
+            pair = op == "step_and_maybe_reset"
+            exchange = self._slot_exchange
+            if exchange is not None:
+                indices = [item[0] for item in items]
+            else:
+                roots = (item[0] for item in items) if pair else items
+                indices = [row.get(self._env_idx_key).data for row in roots]
+            with self._reading_results(indices, op):
+                if exchange is not None:
+                    if pair:
+                        return exchange.read_pair(items, self._stack_func)
+                    return exchange.read(items, self._stack_func, slot_key=slot_key)
+                if pair:
+                    results, next_results, _ = self._sort_results(*zip(*items))
+                    return self._stack_queue_results(
+                        results
+                    ), self._stack_queue_results(next_results)
+                results, _ = self._sort_results(items)
+                return self._stack_queue_results(results)
+        finally:
+            reader.release()
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-
-        if self._busy.intersection(env_idx):
-            raise RuntimeError(
-                f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-            )
-        self._busy.update(env_idx)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         self._send_worker_batches(
             "_step",
@@ -1160,31 +1409,38 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
             tensordict.unbind(0),
             per_env=False,
             record_action=True,
+            keep_extra_inputs=False,
         )
-        self._current_step = self._current_step + len(env_idx)
 
-    _async_private_step_recv = async_step_recv
+    def _async_private_step_recv(
+        self,
+        min_get: int = 1,
+        *,
+        max_get: int | None = None,
+        timeout: float | None = None,
+    ) -> TensorDictBase:
+        """Receives the outputs of private ``_step`` calls.
+
+        Workers publish a ``_step`` output under the ``"next"`` entry of their
+        shared result slot, which is where the exchange schema stores the step
+        outputs (reward included).
+        """
+        return self._recv_batch("step", min_get, max_get, timeout, slot_key="next")
 
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, int)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
-        if not _per_env:
-            self._current_step_reset = self._current_step_reset + len(env_idx)
         self._send_worker_batches(
             "step_and_maybe_reset",
             env_idx,
             tensordict.unbind(0),
             per_env=_per_env,
             record_action=True,
+            keep_extra_inputs=True,
         )
 
     def async_step_and_maybe_reset_recv(
@@ -1196,67 +1452,32 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> tuple[TensorDictBase, TensorDictBase]:
         if env_index is not None:
-            if self._slot_exchange is None:
-                result, next_result = _receive_batch(
-                    self._per_env_step_reset_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0]
-                return result.clone(), next_result.clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_step_reset_queues[env_index],
-                track_action=True,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_step_reset_queues[env_index], track_action=True, pair=True
             )
-            return self._slot_exchange.read_pair_one(descriptor)
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_step_reset:
-            raise RuntimeError(
-                f"Cannot await {min_get} step_and_maybe_reset when only {self._current_step_reset} are being stepped."
-            )
-        r = self._receive_items(
-            self.step_reset_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=True,
-        )
-        self._current_step_reset = self._current_step_reset - len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            result = self._slot_exchange.read_pair(r, self._stack_func)
-            self._busy.difference_update(idx)
-            return result
-        r, r_ = zip(*r)
-        r, r_, idx = self._sort_results(r, r_)
-        self._busy.difference_update(idx)
-        return self._stack_queue_results(r), self._stack_queue_results(r_)
+        return self._recv_batch("step_and_maybe_reset", min_get, max_get, timeout)
 
     def async_reset_send(
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
-        _per_env = isinstance(env_index, int)
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
-        if not _per_env:
-            if self._busy.intersection(env_idx):
-                raise RuntimeError(
-                    f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-                )
-            self._busy.update(env_idx)
-        if not _per_env:
-            self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "reset",
             env_idx,
             tensordict.unbind(0),
             per_env=_per_env,
             record_action=False,
+            keep_extra_inputs=True,
+            reset_kwargs=merged_kwargs,
         )
 
     def async_reset_recv(
@@ -1268,62 +1489,32 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
         timeout: float | None = None,
     ) -> TensorDictBase:
         if env_index is not None:
-            if self._slot_exchange is None:
-                return _receive_batch(
-                    self._per_env_reset_queues[env_index],
-                    1,
-                    1,
-                    None,
-                    check_worker_errors=self._check_worker_errors,
-                )[0].clone()
-            descriptor = self._slot_exchange.receive_one(
-                self._per_env_reset_queues[env_index],
-                track_action=False,
-                check_worker_errors=self._check_worker_errors,
+            return self._recv_one(
+                self._per_env_reset_queues[env_index], track_action=False
             )
-            return self._slot_exchange.read_one(descriptor)
-        if min_get is None:
-            min_get = self.min_get
-        if min_get > self._current_reset:
-            raise RuntimeError(
-                f"Cannot await {min_get} reset when only {self._current_reset} are being reset."
-            )
-        r = self._receive_items(
-            self.reset_queue,
-            min_get,
-            max_get,
-            timeout,
-            track_action=False,
-        )
-        self._current_reset = self._current_reset - len(r)
-        if self._slot_exchange is not None:
-            idx = [item[0] for item in r]
-            result = self._slot_exchange.read(r, self._stack_func)
-            self._busy.difference_update(idx)
-            return result
-        r, idx = self._sort_results(r)
-        self._busy.difference_update(idx)
-        return self._stack_queue_results(r)
+        return self._recv_batch("reset", min_get, max_get, timeout)
 
     def _async_private_reset_send(
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
-        if self._busy.intersection(env_idx):
-            raise RuntimeError(
-                f"Some envs are still processing a step: envs that are busy: {self._busy}, queried: {env_idx}."
-            )
-        self._busy.update(env_idx)
-        self._current_reset = self._current_reset + len(env_idx)
         self._send_worker_batches(
             "_reset",
             env_idx,
             tensordict.unbind(0),
             per_env=False,
             record_action=False,
+            keep_extra_inputs=False,
+            reset_kwargs=merged_kwargs,
         )
 
     _async_private_reset_recv = async_reset_recv
@@ -1345,11 +1536,26 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 except queue.Empty:
                     break
                 except (EOFError, OSError):
-                    # The item has already been removed from the queue, but
-                    # rebuilding a discarded tensor can fail once its worker's
-                    # resource sharer has exited. Keep draining the remaining
-                    # items so other workers can finish flushing their queues.
-                    continue
+                    if not self._is_readable(result_queue):
+                        break
+
+    @staticmethod
+    def _is_readable(result_queue) -> bool:
+        """Whether ``result_queue`` can still be polled after a failed ``get``.
+
+        A ``get`` that fails while draining either removed an item whose
+        tensors could not be rebuilt (its worker's resource sharer has exited),
+        in which case the queue stays readable and draining continues so other
+        workers can flush their queues, or it hit a closed pipe. The latter
+        happens when the garbage collector finalizes the queue connections
+        before :meth:`AsyncEnvPool.__del__` runs: every subsequent ``get``
+        fails without consuming anything, so draining must stop.
+        """
+        try:
+            result_queue.empty()
+        except OSError:
+            return False
+        return True
 
     def shutdown(self):
         deadline = timeit("async_env_shutdown_deadline").start()
@@ -1476,8 +1682,30 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                         next_slots.unbind(0),
                     )
                 ]
-            for env_index, data in requests:
-                local_input_queues[env_index].put((msg, data, per_env))
+            for request in requests:
+                if len(request) == 3:
+                    env_index, data, kwargs = request
+                else:
+                    env_index, data = request
+                    kwargs = {}
+                local_input_queues[env_index].put((msg, data, per_env, kwargs))
+
+    @staticmethod
+    def _exchange_template(env: EnvBase) -> TensorDictBase:
+        """Returns the schema of the shared-memory exchange slots for ``env``.
+
+        This is the env's fake tensordict plus one boolean entry per reset key
+        (e.g. ``"_reset"``), shaped like the matching done entry, so that the
+        partial-reset masks written by transforms wrapping the pool reach the
+        child env's reset.
+        """
+        template = env.fake_tensordict()
+        for done_key, *_ in env.done_keys_groups:
+            template.set(
+                _replace_last(done_key, "_reset"),
+                torch.zeros_like(template.get(done_key)),
+            )
+        return template
 
     @classmethod
     def _env_exec(
@@ -1513,11 +1741,15 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
 
             while True:
                 msg_data = input_queue.get()
-                if len(msg_data) == 3:
+                if len(msg_data) == 4:
+                    msg, data, per_env, kwargs = msg_data
+                elif len(msg_data) == 3:
                     msg, data, per_env = msg_data
+                    kwargs = {}
                 else:
                     msg, data = msg_data
                     per_env = False
+                    kwargs = {}
                 if grouped_input and msg != "shutdown":
                     if msg == "init_shm":
                         input_slots, result_slots, next_slots, clock = data
@@ -1528,21 +1760,32 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                             clock,
                         )
                     else:
-                        _, data = data[0]
+                        req = data[0]
+                        if len(req) == 3:
+                            _, data, kwargs = req
+                        else:
+                            _, data = req
                 if msg == "get_specs":
-                    output_queue.put((i, env.specs))
+                    output_queue.put(
+                        (
+                            i,
+                            env.specs,
+                            getattr(env, "_supports_set_state", False),
+                            env.batch_locked,
+                        )
+                    )
                 elif msg == "get_fake_tensordict":
-                    output_queue.put((i, env.fake_tensordict()))
+                    output_queue.put((i, cls._exchange_template(env)))
                 elif msg == "init_shm":
                     shared_slots = data
                     output_queue.put(True)
                 elif msg == "reset":
                     if shared_slots is not None:
                         data = shared_slots[0].select(*data, strict=True)
-                    data = env.reset(data)
+                    data = env.reset(data, **kwargs)
                     target = per_env_reset_queue if per_env else reset_queue
                     if shared_slots is None:
-                        data.set(cls._env_idx_key, NonTensorData(data=i))
+                        cls._label_child_result(data, i, env)
                         target.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1552,9 +1795,9 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                 elif msg == "_reset":
                     if shared_slots is not None:
                         data = shared_slots[0].select(*data, strict=True)
-                    data = env._reset(data)
+                    data = env._reset(data, **kwargs)
                     if shared_slots is None:
-                        data.set(cls._env_idx_key, NonTensorData(data=i))
+                        cls._label_child_result(data, i, env)
                         reset_queue.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1567,8 +1810,8 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     data, data_ = env.step_and_maybe_reset(data)
                     target = per_env_step_reset_queue if per_env else step_reset_queue
                     if shared_slots is None:
-                        data.set(cls._env_idx_key, NonTensorData(data=i))
-                        data_.set(cls._env_idx_key, NonTensorData(data=i))
+                        cls._label_child_result(data, i, env)
+                        cls._label_child_result(data_, i, env)
                         target.put((data, data_))
                     else:
                         (
@@ -1589,7 +1832,7 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                     data = env.step(data)
                     target = per_env_step_queue if per_env else step_queue
                     if shared_slots is None:
-                        data.set(cls._env_idx_key, NonTensorData(data=i))
+                        cls._label_child_result(data, i, env)
                         target.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
@@ -1601,11 +1844,11 @@ class ProcessorAsyncEnvPool(AsyncEnvPool):
                         data = shared_slots[0].select(*data, strict=True)
                     data = env._step(data)
                     if shared_slots is None:
-                        data.set(cls._env_idx_key, NonTensorData(data=i))
+                        cls._label_child_result(data, i, env)
                         step_queue.put(data)
                     else:
                         keys, ready_s = _SharedSlotExchange.publish(
-                            shared_slots[1], data, shared_slots[3]
+                            shared_slots[1].get("next"), data, shared_slots[3]
                         )
                         step_queue.put((i, keys, ready_s))
                 elif msg == "shutdown":
@@ -1654,6 +1897,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
                 self.env_makers, self.create_env_kwargs
             )
         ]
+        self._child_supports_set_state = [
+            getattr(env, "_supports_set_state", False) for env in self.envs
+        ]
         self._reset_futures = []
         self._private_reset_futures = []
         self._step_futures = []
@@ -1665,9 +1911,13 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         self._per_env_reset_futures: dict[int, object] = {}
         self._current_step = 0
         self._current_step_reset = 0
+        self._busy = set()
         self._current_reset = 0
 
         # get specs
+        self._batch_locked_envs = {
+            i for i, env in enumerate(self.envs) if env.batch_locked
+        }
         specs = torch.stack([env.specs for env in self.envs])
         return specs["output_spec"].clone(), specs["input_spec"].clone()
 
@@ -1686,29 +1936,46 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     @classmethod
     def _step_func(cls, env_td: tuple[EnvBase, TensorDictBase, int]):
         env, td, idx = env_td
-        return env.step(td).set(cls._env_idx_key, NonTensorData(data=idx))
+        return cls._label_child_result(env.step(td), idx, env)
 
     @classmethod
     def _private_step_func(cls, env_td: tuple[EnvBase, TensorDictBase, int]):
         env, td, idx = env_td
-        return env._step(td).set(cls._env_idx_key, NonTensorData(data=idx))
+        return cls._label_child_result(env._step(td), idx, env)
 
     @classmethod
-    def _reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
-        env, td, idx = env_td
-        return env.reset(td).set(cls._env_idx_key, NonTensorData(data=idx))
+    def _reset_func(
+        cls,
+        env_td: tuple[EnvBase, TensorDictBase, int]
+        | tuple[EnvBase, TensorDictBase, int, dict],
+    ):
+        if len(env_td) == 4:
+            env, td, idx, kwargs = env_td
+        else:
+            env, td, idx = env_td
+            kwargs = {}
+        return cls._label_child_result(env.reset(td, **kwargs), idx, env)
 
     @classmethod
-    def _private_reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
-        env, td, idx = env_td
-        return env._reset(td).set(cls._env_idx_key, NonTensorData(data=idx))
+    def _private_reset_func(
+        cls,
+        env_td: tuple[EnvBase, TensorDictBase, int]
+        | tuple[EnvBase, TensorDictBase, int, dict],
+    ):
+        if len(env_td) == 4:
+            env, td, idx, kwargs = env_td
+        else:
+            env, td, idx = env_td
+            kwargs = {}
+        return cls._label_child_result(env._reset(td, **kwargs), idx, env)
 
     @classmethod
     def _step_and_maybe_reset_func(cls, env_td: tuple[EnvBase, TensorDictBase]):
         env, td, idx = env_td
         td, td_ = env.step_and_maybe_reset(td)
-        idx = NonTensorData(data=idx)
-        return td.set(cls._env_idx_key, idx), td_.set(cls._env_idx_key, idx)
+        return cls._label_child_result(td, idx, env), cls._label_child_result(
+            td_, idx, env
+        )
 
     @staticmethod
     def _receive_futures(futures, min_get, max_get, timeout):
@@ -1771,8 +2038,9 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
     def async_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, int)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1819,12 +2087,14 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def _async_private_step_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
@@ -1862,13 +2132,14 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def async_step_and_maybe_reset_send(
         self, tensordict: TensorDictBase, env_index: int | list[int] | None = None
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, False)
-        _per_env = isinstance(env_index, int)
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, False
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1916,15 +2187,20 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         results, results_ = zip(*results)
         results, results_, idx = self._sort_results(results, results_)
         self._busy.difference_update(idx)
-        return self._stack_func(results), self._stack_func(results_)
+        return self._stack_queue_results(results), self._stack_queue_results(results_)
 
     def async_reset_send(
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
-        _per_env = isinstance(env_index, int)
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
+        tensordict, env_idx, _per_env = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if not _per_env:
             if self._busy.intersection(env_idx):
@@ -1936,7 +2212,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tds = tensordict.unbind(0)
         envs = [self.envs[idx] for idx in env_idx]
         futures = [
-            self._pool.submit(self._reset_func, (env, td, idx))
+            self._pool.submit(self._reset_func, (env, td, idx, merged_kwargs))
             for env, td, idx in zip(envs, tds, env_idx)
         ]
         if _per_env:
@@ -1971,14 +2247,20 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def _async_private_reset_send(
         self,
         tensordict: TensorDictBase | None = None,
         env_index: int | list[int] | None = None,
+        *,
+        reset_kwargs: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
-        tensordict, env_idx = self._maybe_make_tensordict(tensordict, env_index, True)
+        merged_kwargs = {**kwargs, **reset_kwargs} if reset_kwargs else kwargs
+        tensordict, env_idx, _ = self._maybe_make_tensordict(
+            tensordict, env_index, True
+        )
 
         if self._busy.intersection(env_idx):
             raise RuntimeError(
@@ -1989,7 +2271,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         tds = tensordict.unbind(0)
         envs = [self.envs[idx] for idx in env_idx]
         futures = [
-            self._pool.submit(self._private_reset_func, (env, td, idx))
+            self._pool.submit(self._private_reset_func, (env, td, idx, merged_kwargs))
             for env, td, idx in zip(envs, tds, env_idx)
         ]
         self._current_reset = self._current_reset + len(futures)
@@ -2016,7 +2298,7 @@ class ThreadingAsyncEnvPool(AsyncEnvPool):
         ]
         results, idx = self._sort_results(results)
         self._busy.difference_update(idx)
-        return self._stack_func(results)
+        return self._stack_queue_results(results)
 
     def shutdown(self):
         self._pool.shutdown()

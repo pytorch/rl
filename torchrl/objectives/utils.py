@@ -332,6 +332,14 @@ class _context_manager:
 TensorLike = TypeVar("TensorLike", Tensor, TensorDict)
 
 
+def _mse_loss(v1: Tensor, v2: Tensor) -> Tensor:
+    # Older MSE backward kernels require both operands in the promoted dtype.
+    if v1.dtype != v2.dtype:
+        dtype = torch.promote_types(v1.dtype, v2.dtype)
+        v1, v2 = v1.to(dtype), v2.to(dtype)
+    return F.mse_loss(v1, v2, reduction="none")
+
+
 def distance_loss(
     v1: TensorLike,
     v2: TensorLike,
@@ -358,7 +366,9 @@ def distance_loss(
         )
 
     if loss_function == "l2":
-        return F.mse_loss(v1, v2, reduction="none")
+        if isinstance(v1, TensorDictBase):
+            return v1.apply(_mse_loss, v2)
+        return _mse_loss(v1, v2)
 
     if loss_function == "l1":
         return F.l1_loss(v1, v2, reduction="none")
@@ -367,6 +377,49 @@ def distance_loss(
         return F.smooth_l1_loss(v1, v2, reduction="none")
 
     raise NotImplementedError(f"Unknown loss {loss_function}.")
+
+
+def _select_action_value(
+    action_space: str,
+    action: Tensor,
+    action_value: Tensor,
+    keepdim: bool = False,
+) -> Tensor:
+    """Select the Q-value of the taken action for any discrete action encoding.
+
+    Centralises the repeated ``if action_space == "categorical": ... else: ...``
+    blocks that appear in :class:`~torchrl.objectives.DQNLoss`,
+    :class:`~torchrl.objectives.DiscreteSACLoss`, and
+    :class:`~torchrl.objectives.QMixerLoss`.
+
+    Args:
+        action_space (str): one of ``"categorical"``, ``"one_hot"``,
+            ``"mult_one_hot"`` or ``"binary"``.  Determines how the action
+            tensor is interpreted.
+        action (Tensor): the taken action.  For ``"categorical"`` this is an
+            integer index tensor of shape ``(*batch,)`` or ``(*batch, 1)``;
+            for all other encodings it is a float mask of shape
+            ``(*batch, n_actions)``.
+        action_value (Tensor): Q-value tensor of shape ``(*batch, n_actions)``
+            (or ``(*vmap_batch, *batch, n_actions)`` for vmapped losses).
+        keepdim (bool, optional): if ``True``, retain a trailing size-1
+            dimension in the output, matching the behaviour expected by
+            Double-DQN and QMixer callers.  Default is ``False``.
+
+    Returns:
+        Tensor: the selected Q-value(s) of shape ``(*batch,)`` when
+        ``keepdim=False``, or ``(*batch, 1)`` when ``keepdim=True``.
+    """
+    if action_space == "categorical":
+        if action.ndim != action_value.ndim:
+            # unsqueeze the action if it lacks a trailing singleton dim
+            action = action.unsqueeze(-1)
+        out = torch.gather(action_value, -1, index=action)
+        if not keepdim:
+            out = out.squeeze(-1)
+        return out
+    action = action.to(torch.float)
+    return (action_value * action).sum(-1, keepdim=keepdim)
 
 
 class TargetNetUpdater:
@@ -619,30 +672,33 @@ class HardUpdate(TargetNetUpdater):
             updated.
 
     Keyword Args:
-        value_network_update_interval (scalar): how often the target network should be updated.
-            default: 1000
+        value_network_update_interval (int, optional): number of :meth:`step`
+            calls between two copies. The target parameters are copied on every
+            ``value_network_update_interval``-th call, so ``1`` copies them on
+            every call. Defaults to ``1000``.
     """
 
     def __init__(
         self,
         loss_module: LossModule,
         *,
-        value_network_update_interval: float = 1000,
+        value_network_update_interval: int = 1000,
     ):
         super().__init__(loss_module)
         self.value_network_update_interval = value_network_update_interval
         self.counter = 0
 
+    @property
+    def _copy_due(self) -> bool:
+        return self.counter + 1 >= self.value_network_update_interval
+
     def _step(self, p_source: Tensor, p_target: Tensor) -> None:
-        if self.counter == self.value_network_update_interval:
+        if self._copy_due:
             p_target.data.copy_(p_source.data)
 
     def step(self) -> None:
         super().step()
-        if self.counter == self.value_network_update_interval:
-            self.counter = 0
-        else:
-            self.counter += 1
+        self.counter = 0 if self._copy_due else self.counter + 1
 
 
 class KLAdaptiveLR:
@@ -1029,7 +1085,10 @@ def _reduce(
                     )
                 mask = mask.to(dtype=weights.dtype)
                 masked_weight = weights * mask
-                result = (tensor * masked_weight).sum() / masked_weight.sum()
+                normalizer = masked_weight.sum().clamp_min(
+                    torch.finfo(masked_weight.dtype).tiny
+                )
+                result = (tensor * masked_weight).sum() / normalizer
             else:
                 if tensor.shape != weights.shape:
                     raise ValueError(
@@ -1067,6 +1126,15 @@ def _reduce(
     return result
 
 
+def _match_value_dtype(
+    value: torch.Tensor | TensorDictBase, reference: torch.Tensor | TensorDictBase
+) -> torch.Tensor | TensorDictBase:
+    """Match each critic head independently when the heads have different dtypes."""
+    if isinstance(reference, TensorDictBase):
+        return value.apply(lambda x, ref: x.to(dtype=ref.dtype), reference)
+    return value.to(dtype=reference.dtype)
+
+
 def _clip_value_loss(
     old_state_value: torch.Tensor | TensorDict,
     state_value: torch.Tensor | TensorDict,
@@ -1084,7 +1152,7 @@ def _clip_value_loss(
     pre_clipped = state_value - old_state_value
     clipped = pre_clipped.clamp(-clip_value, clip_value)
     with torch.no_grad():
-        clip_fraction = (pre_clipped != clipped).to(state_value.dtype).mean()
+        clip_fraction = _match_value_dtype(pre_clipped != clipped, state_value).mean()
     state_value_clipped = old_state_value + clipped
     loss_value_clipped = distance_loss(
         target_return,

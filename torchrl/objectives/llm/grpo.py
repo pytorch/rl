@@ -18,14 +18,15 @@ from typing import Literal, TypeVar
 
 import torch
 from tensordict import (
+    is_leaf_nontensor,
     is_tensor_collection,
     lazy_stack,
+    LazyStackedTensorDict,
     NestedKey,
     TensorClass,
     TensorDict,
     TensorDictBase,
 )
-from tensordict.base import _is_leaf_nontensor
 from tensordict.nn import (
     CompositeDistribution,
     ProbabilisticTensorDictModule,
@@ -89,6 +90,16 @@ _MCADVANTAGE_STATS = (
 
 def _make_mcadvantage_queue(candidate_group_size: int) -> deque:
     return deque(maxlen=candidate_group_size)
+
+
+def _group_mean_std(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    # Reduce the values shifted by a member of the group. A group of identical
+    # values then has a mean equal to that value and an exactly zero std, so
+    # its advantage is zero. Reducing the raw values leaves a float rounding
+    # residue in ``values - mean`` that the std normalization amplifies.
+    shift = values.amin()
+    shifted = values - shift
+    return shifted.mean() + shift, shifted.std()
 
 
 def _get_ray():
@@ -155,6 +166,10 @@ class DAPOLossOutput(LLMLossOutput):
 
 class CISPOLossOutput(LLMLossOutput):
     """CISPO Loss Output."""
+
+
+class GSPOLossOutput(LLMLossOutput):
+    """GSPO Loss Output."""
 
 
 class MCAdvantageSelector:
@@ -399,6 +414,7 @@ class GRPOLoss(LossModule):
             (see table and description; enables per-token trust region).
         aggregation (str, optional): loss aggregation strategy for the policy objective.
             - "token_mean": global masked token mean (weights long sequences more). Default.
+              With ``reduction="sum"``, returns the masked token sum instead.
             - "prompt_mean": per-sample masked mean over tokens, then mean across samples (equal sample weight).
             - "none": return per-token loss (mask applied, no aggregation). Useful for downstream custom reductions.
         entropy_bonus (bool, optional): if ``True``, an entropy bonus will be added to the
@@ -433,9 +449,14 @@ class GRPOLoss(LossModule):
             - "rlhf": Use assistant masking (assistant tokens only, suitable for multi-turn)
             - "generic": Use attention masking (all valid tokens)
             Defaults to "sft" since we can't guarantee assistant masks are available.
+        ref_log_prob_padding_side (Literal["left", "right"], optional): side on which to pad the
+            reference log-probability tensor when it is retrieved from the input tensordict as a
+            ragged sequence. Defaults to ``"left"``.
+        ref_log_prob_padding_value (float, optional): fill value used when padding the reference
+            log-probability tensor. Defaults to ``0.0``.
 
-            .. note:: Parameters and buffers from the policy / critic will not be cast to that device to ensure that
-                the storages match the ones that are passed to other components, such as data collectors.
+    .. note:: Parameters and buffers from the policy / critic will not be cast to that device to ensure that
+        the storages match the ones that are passed to other components, such as data collectors.
 
     .. note:: For non-symmetric clipping thresholds, see the `DAPO <https://arxiv.org/html/2503.14476>`_ paper.
 
@@ -503,6 +524,8 @@ class GRPOLoss(LossModule):
         kl_to_inference_coeff: float | None = None,
         device: torch.device | None = None,
         masking_strategy: Literal["sft", "rlhf", "generic"] = "sft",
+        ref_log_prob_padding_side: Literal["left", "right"] = "left",
+        ref_log_prob_padding_value: float = 0.0,
         **kwargs,
     ):
         super().__init__()
@@ -530,6 +553,8 @@ class GRPOLoss(LossModule):
         self.register_buffer("clip_epsilon_high", torch.tensor(eps_high, device=device))
 
         self.masking_strategy = masking_strategy
+        self.ref_log_prob_padding_side = ref_log_prob_padding_side
+        self.ref_log_prob_padding_value = ref_log_prob_padding_value
         # Defaults for keys
         self.set_keys(sample_log_prob=("log_probs", "full"), action=("tokens", "full"))
         # KL coefficients
@@ -736,17 +761,11 @@ class GRPOLoss(LossModule):
                     key, self._aggregate_loss_value(val, mask, tensordict=tensordict)
                 )
         if self.kl_to_ref_coeff is not None and self.kl_to_ref_coeff > 0:
-            # FIXME: parameterize this
             loss_kl, kl_penalty = self._kl_to_ref(
                 tensordict,
+                key=self.tensor_keys.ref_log_probs,
                 mask=mask,
                 dist=dist,
-                ref_log_prob=tensordict.get(
-                    self.tensor_keys.ref_log_probs,
-                    as_padded_tensor=True,
-                    padding_side="left",
-                    padding_value=0.0,
-                ),
             )
             td_out["loss_kl_to_ref"] = loss_kl
             td_out["kl_to_ref"] = kl_penalty.detach()
@@ -787,7 +806,8 @@ class GRPOLoss(LossModule):
         """Aggregate a per-token loss tensor using the configured strategy.
 
         Supports:
-            - token_mean: masked mean across all tokens (default)
+            - token_mean: masked mean across all tokens (default), or masked sum
+              when reduction="sum"
             - prompt_mean: per-sample masked mean over tokens, then mean across batch
             - none: return per-token loss with masked-out tokens set to 0
 
@@ -806,10 +826,10 @@ class GRPOLoss(LossModule):
             sample_mean = token_sum / token_count
             return sample_mean.mean(dim=0, keepdim=False)
 
-        # token_mean (global masked mean)
+        # token_mean (global masked token reduction)
         mask_exp = expand_as_right(mask, value)
         return self._reduce_loss(
-            value, tensordict=tensordict, reduction="mean", mask=mask_exp
+            value, tensordict=tensordict, reduction=self.reduction, mask=mask_exp
         ).squeeze(-1)
 
     def _get_entropy(
@@ -873,24 +893,33 @@ class GRPOLoss(LossModule):
     ):
         if coeff is None:
             coeff = self.kl_to_ref_coeff
-        # TODO: customize this
+        # Fetch cur_log_prob first so its shape can be used as a reference when
+        # deciding whether to squeeze ref_log_prob below.
+        cur_log_prob = tensordict.get("_cur_log_prob")
         if ref_log_prob is None:
             ref_log_prob = tensordict.get(
                 key,
                 as_padded_tensor=True,
-                padding_side="left",
-                padding_value=0.0,
+                padding_side=self.ref_log_prob_padding_side,
+                padding_value=self.ref_log_prob_padding_value,
             )
             if ref_log_prob is None:
                 raise KeyError(
                     f"Couldn't find the ref log-prob {key} in the input data ({tensordict.keys(True)=})."
                 )
-            ref_log_prob = ref_log_prob.squeeze(-1)
-        cur_log_prob = tensordict.get("_cur_log_prob")
-        # TODO: remove this
-        if cur_log_prob.shape != ref_log_prob.shape:
+            # Squeeze only when the stored tensor carries an extra trailing feature
+            # dimension (e.g. [B, T, 1] -> [B, T]).  An unconditional squeeze(-1)
+            # collapses the time axis when T == 1, turning [B, 1] -> [B] and causing
+            # expand_as_right to crash downstream.
+            if ref_log_prob.ndim == cur_log_prob.ndim + 1:
+                ref_log_prob = ref_log_prob.squeeze(-1)
+        if ref_log_prob.shape != cur_log_prob.shape:
             raise ValueError(
-                f"cur_log_prob and ref_log_prob must have the same shape, got {cur_log_prob.shape=} and {ref_log_prob.shape=}"
+                f"ref_log_prob and cur_log_prob must have the same shape, "
+                f"got {ref_log_prob.shape} and {cur_log_prob.shape}. "
+                "Check that the reference log-probabilities were stored with shape "
+                "[B, T] or [B, T, 1] and that the padding configuration matches "
+                "the one used during data collection."
             )
         if mask is not None:
             ref_log_prob = torch.where(
@@ -979,47 +1008,6 @@ class DAPO(GRPOLoss):
 
     output_type: type[LLMLossOutput] = DAPOLossOutput
 
-    def __init__(
-        self,
-        tensordict: TensorDictBase,
-        key: NestedKey = ("next", "ref_log_prob"),
-        ref_log_prob: torch.Tensor | None = None,
-        coeff: float | None = None,
-        mask: torch.Tensor | None = None,
-        dist: d.Distribution | None = None,
-    ):
-        if coeff is None:
-            coeff = self.kl_to_ref_coeff
-        # TODO: customize this
-        if ref_log_prob is None:
-            ref_log_prob = tensordict.get(
-                key,
-                as_padded_tensor=True,
-                padding_side="left",
-                padding_value=0.0,
-            )
-            if ref_log_prob is None:
-                raise KeyError(
-                    f"Couldn't find the ref log-prob {key} in the input data ({tensordict.keys(True)=})."
-                )
-            ref_log_prob = ref_log_prob.squeeze(-1)
-        cur_log_prob = tensordict.get("_cur_log_prob")
-        # TODO: remove this
-        if cur_log_prob.shape != ref_log_prob.shape:
-            raise ValueError(
-                f"cur_log_prob and ref_log_prob must have the same shape, got {cur_log_prob.shape=} and {ref_log_prob.shape=}"
-            )
-        if mask is not None:
-            ref_log_prob = torch.where(
-                expand_as_right(mask, ref_log_prob), ref_log_prob, 0.0
-            )
-            cur_log_prob = torch.where(
-                expand_as_right(mask, cur_log_prob), cur_log_prob, 0.0
-            )
-        diff = ref_log_prob - cur_log_prob
-        kl_penalty = (diff.expm1() - diff).mean()
-        return coeff * kl_penalty, kl_penalty
-
 
 class CISPOLoss(GRPOLoss):
     """CISPO (Clipped Importance Sampling Policy Optimization).
@@ -1043,6 +1031,93 @@ class CISPOLoss(GRPOLoss):
         ratio = log_weight_clip.exp()
         gain = ratio * advantage
         return -gain, clip_fraction
+
+
+class GSPOLoss(GRPOLoss):
+    """GSPO (Group Sequence Policy Optimization).
+
+    Inherits the GRPO pipeline but uses one importance ratio per sequence, the
+    geometric mean of the token ratios::
+
+        s_i = exp(mean_t(log pi_theta(y_i,t) - log pi_old(y_i,t)))
+        loss = -min(s_i * advantage, clip(s_i, [1 - eps_low, 1 + eps_high]) * advantage)
+
+    A sequence is one batch row: all of its valid tokens under ``masking_strategy``,
+    across turns for ``"rlhf"``. Each token's log-weight is the GSPO-token form
+    ``sg[log s_i] + log pi_theta(y_i,t) - sg[log pi_theta(y_i,t)]``, so its value is
+    ``log s_i`` and its gradient flows through that token's log-probability. With
+    ``aggregation="prompt_mean"`` and an advantage that is constant over each
+    sequence, this gives the sequence-level GSPO objective of the paper.
+
+    Takes the same arguments as :class:`GRPOLoss`, except ``kl_mask_threshold``,
+    with the paper's defaults for ``clip_epsilon`` and ``aggregation``.
+
+    ``ESS`` counts each sequence ratio once per valid token, and ``clip_fraction``
+    averages over all token slots, padding included.
+
+    See the `GSPO <https://arxiv.org/abs/2507.18071>`_ paper.
+
+    Args:
+        actor_network (LLMWrapperBase, optional): the LLM actor network.
+            Defaults to ``None``.
+
+    Keyword Args:
+        clip_epsilon (float | tuple[float, float], optional): clipping threshold(s)
+            for the sequence ratio: ``[1 - x, 1 + x]`` for a float ``x``, and
+            ``[1 - eps_low, 1 + eps_high]`` for a tuple ``(eps_low, eps_high)``. Defaults to ``(3e-4, 4e-4)``, as in the paper:
+            the sequence ratio is a geometric mean over tokens and stays much
+            closer to 1 than token ratios, so GRPO's 0.2 would rarely clip.
+        aggregation (str, optional): loss aggregation strategy, as in
+            :class:`GRPOLoss`. Defaults to ``"prompt_mean"``, the per-sequence mean
+            that gives each sequence equal weight, as in the paper; ``None`` also
+            selects ``"prompt_mean"``.
+        **kwargs: the other keyword arguments of :class:`GRPOLoss`.
+
+    Examples:
+        >>> loss_fn = GSPOLoss(actor_network)  # doctest: +SKIP
+        >>> loss = loss_fn(data)  # doctest: +SKIP
+    """
+
+    output_type: type[LLMLossOutput] = GSPOLossOutput
+
+    def __init__(
+        self,
+        actor_network: LLMWrapperBase | None = None,
+        *,
+        clip_epsilon: float | tuple[float, float] = (3e-4, 4e-4),
+        aggregation: Literal["token_mean", "prompt_mean", "none"]
+        | None = "prompt_mean",
+        kl_mask_threshold: float | None = None,
+        **kwargs,
+    ) -> None:
+        if kl_mask_threshold is not None:
+            # The KL mask is applied after the sequence ratio is computed.
+            raise ValueError(
+                "GSPOLoss does not support kl_mask_threshold, got "
+                f"{kl_mask_threshold=}."
+            )
+        super().__init__(
+            actor_network,
+            clip_epsilon=clip_epsilon,
+            aggregation=aggregation or "prompt_mean",
+            **kwargs,
+        )
+
+    def _log_weight(
+        self, tensordict: TensorDictBase, adv_shape: torch.Size
+    ) -> tuple[torch.Tensor, d.Distribution, torch.Tensor, torch.Tensor]:
+        log_weight, dist, kl_approx, mask = super()._log_weight(tensordict, adv_shape)
+        cur_log_prob = tensordict.get("_cur_log_prob")
+        num_tokens = mask.sum(-1, keepdim=True).clamp_min(1)
+        # Sum in at least float32: a long fp16 sequence can overflow the sum.
+        sum_dtype = torch.promote_types(log_weight.dtype, torch.float32)
+        seq_log_weight = (
+            log_weight.squeeze(-1).to(sum_dtype).sum(-1, keepdim=True) / num_tokens
+        ).to(log_weight.dtype)
+        # Parenthesized so the zero-valued term cannot round the sequence log-ratio.
+        log_weight = seq_log_weight.detach() + (cur_log_prob - cur_log_prob.detach())
+        log_weight = torch.where(mask, log_weight, torch.zeros_like(log_weight))
+        return log_weight.unsqueeze(-1), dist, kl_approx, mask
 
 
 class MCAdvantage(Transform):
@@ -1391,8 +1466,8 @@ class MCAdvantage(Transform):
         # contiguous() can silently turn stacked NonTensorData entries (e.g.
         # string prompts) into empty TensorDicts. Keep the lazy input whenever
         # materialization would lose entries.
-        lazy_keys = set(tensordict.keys(True, True, is_leaf=_is_leaf_nontensor))
-        concrete_keys = set(out.keys(True, True, is_leaf=_is_leaf_nontensor))
+        lazy_keys = set(tensordict.keys(True, True, is_leaf=is_leaf_nontensor))
+        concrete_keys = set(out.keys(True, True, is_leaf=is_leaf_nontensor))
         if lazy_keys - concrete_keys:
             torchrl_logger.debug(
                 "MCAdvantage: keeping lazy tensordict; contiguous() dropped "
@@ -1531,12 +1606,17 @@ class MCAdvantage(Transform):
             self.completed_groups += 1
             # Cat is the most robust way to combine the trajs
             tds = self._cat_tensordicts(trajs, -1)
-            # Collect rewards. Same-length trajectories concatenate into a
-            # regular strided tensor rather than a nested one.
-            reward = tds.get(self.rewards_key, as_nested_tensor=True)
+            # Collect rewards. Ragged trajectories concatenate into a lazy
+            # stack, whose rewards come out as a nested tensor. Same-length
+            # trajectories concatenate into a regular TensorDict, whose
+            # rewards must stay a regular tensor: from tensordict 0.17,
+            # as_nested_tensor=True returns a nested tensor there too.
+            if isinstance(tds, LazyStackedTensorDict):
+                reward = tds.get(self.rewards_key, as_nested_tensor=True)
+            else:
+                reward = tds.get(self.rewards_key)
             reward_values = reward.values() if reward.is_nested else reward
-            reward_mean = reward_values.mean()
-            reward_scale = reward_values.std()
+            reward_mean, reward_scale = _group_mean_std(reward_values)
             advantage = (reward - reward_mean) / reward_scale.clamp_min(1e-6)
             if self.verbose:
                 torchrl_logger.info(f"Advantage: {reward_mean=} {reward_scale=}")
@@ -1609,7 +1689,8 @@ class MCAdvantage(Transform):
                         f"Dropping group: mean return {mean_return} outside ({low}, {high})."
                     )
                 return None
-        advantage = (returns - returns.mean()) / returns.std().clamp_min(1e-6)
+        returns_mean, returns_scale = _group_mean_std(returns)
+        advantage = (returns - returns_mean) / returns_scale.clamp_min(1e-6)
         if self.verbose:
             torchrl_logger.info(f"Group returns: {returns=} {advantage=}")
         for traj, reward, adv in zip(trajs, rewards, advantage.unbind(0)):

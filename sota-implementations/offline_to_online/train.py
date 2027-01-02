@@ -29,7 +29,14 @@ from torch import nn
 from torchrl.collectors import Collector
 from torchrl.data import OfflineToOnlineReplayBuffer
 from torchrl.data.datasets.utils import load_dataset
-from torchrl.envs import DoubleToFloat, GymEnv, TransformedEnv
+from torchrl.envs import (
+    Compose,
+    DoubleToFloat,
+    GymEnv,
+    RewardSum,
+    SelectTransform,
+    TransformedEnv,
+)
 from torchrl.modules import MLP, ProbabilisticActor, TanhNormal, ValueOperator
 from torchrl.objectives import SACLoss, SoftUpdate
 from torchrl.trainers.algorithms.offline_to_online import OfflineToOnlineTrainer
@@ -105,8 +112,14 @@ def main():
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
 
-    # Online environment.
-    env = TransformedEnv(GymEnv(args.env, device=device), DoubleToFloat())
+    # Online environment. RewardSum writes the "reward_sum" episode return that
+    # the trainer logs as r_total.
+    env = TransformedEnv(
+        GymEnv(args.env, device=device),
+        Compose(
+            DoubleToFloat(), RewardSum(in_keys=["reward"], out_keys=["reward_sum"])
+        ),
+    )
     env.set_seed(args.seed)
 
     # SAC agent.
@@ -116,9 +129,24 @@ def main():
     target_net_updater = SoftUpdate(loss, tau=args.tau)
     optimizer = torch.optim.Adam(loss.parameters(), lr=args.lr)
 
-    # Immutable offline dataset (DoubleToFloat to match the online float32 stream)
-    # paired with a growing online buffer.
+    # Immutable offline dataset paired with a growing online buffer. Keep only
+    # the transition fields SAC reads: the datasets also store fields that the
+    # online rollouts lack (e.g. "info", or Minari's "episode"), and the mixed
+    # batch can only concatenate matching keys. DoubleToFloat matches the
+    # online float32 stream.
     offline = load_dataset(args.dataset, batch_size=args.batch_size)
+    offline.append_transform(
+        SelectTransform(
+            "observation",
+            "action",
+            ("next", "observation"),
+            ("next", "reward"),
+            ("next", "done"),
+            ("next", "terminated"),
+            keep_rewards=False,
+            keep_dones=False,
+        )
+    )
     offline.append_transform(DoubleToFloat())
     replay_buffer = OfflineToOnlineReplayBuffer(
         offline_dataset=offline,
