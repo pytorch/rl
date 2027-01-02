@@ -16,6 +16,7 @@ import torch
 from tensordict import lazy_stack, set_list_to_stack, TensorDict
 from torch import nn
 
+from torchrl.data import Composite, NonTensor
 from torchrl.data.llm import History
 from torchrl.envs.llm import ChatEnv
 from torchrl.envs.llm.transforms import (
@@ -888,6 +889,38 @@ class TestIncrementalTokenizer:
 
 
 class TestTokenizer:
+    @pytest.mark.parametrize("tokenizer_cls", [Tokenizer, EnvTokenizer])
+    @pytest.mark.parametrize("section", ["full_action_spec", "full_state_spec"])
+    def test_nested_token_input(self, tokenizer_cls, section):
+        class DummyTokenizer:
+            vocab_size = 100
+
+            def decode(self, ids, **kwargs):
+                return bytes(ids.tolist()).decode()
+
+        text_key = ("agent", "text")
+        token_key = ("agent", "tokens")
+        transform = tokenizer_cls(
+            in_keys_inv=[text_key],
+            out_keys_inv=[token_key],
+            tokenizer=DummyTokenizer(),
+            max_length=2,
+        )
+        spec = Composite(full_state_spec=Composite(), full_action_spec=Composite())
+        spec[section][text_key] = NonTensor(example_data="")
+        spec[section]["agent", "other"] = NonTensor(example_data="")
+        transformed = transform.transform_input_spec(spec)[section]
+        assert text_key not in transformed.keys(True, True)
+        assert ("agent", "other") in transformed.keys(True, True)
+        assert transformed[token_key].shape == (2,)
+
+        td = TensorDict({token_key: torch.tensor([65, 66])}, batch_size=[])
+        assert transformed[token_key].is_in(td[token_key])
+        assert transform.inv(td)[text_key] == "AB"
+        empty = Composite(full_state_spec=Composite(), full_action_spec=Composite())
+        with pytest.raises(KeyError, match="text"):
+            transform.transform_input_spec(empty)
+
     @pytest.mark.parametrize("tokenizer_cls", [Tokenizer, EnvTokenizer])
     @pytest.mark.filterwarnings("error::DeprecationWarning")
     def test_device_follows_env_to(self, tokenizer_cls):
