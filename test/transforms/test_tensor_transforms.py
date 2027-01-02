@@ -20,6 +20,7 @@ from torchrl.data import (
     LazyTensorStorage,
     ReplayBuffer,
     TensorDictReplayBuffer,
+    Unbounded,
 )
 from torchrl.envs import (
     CatTensors,
@@ -30,6 +31,7 @@ from torchrl.envs import (
     SerialEnv,
     SqueezeTransform,
     Stack,
+    StepCounter,
     TransformedEnv,
     UnityMLAgentsEnv,
     UnsqueezeTransform,
@@ -740,6 +742,34 @@ class TestCatTensors(TransformBase):
 
     def test_transform_inverse(self):
         raise pytest.skip("No inverse for CatTensors")
+
+    @pytest.mark.parametrize(
+        "dtypes", [[torch.int64, torch.float32], [torch.float32, torch.float64]]
+    )
+    def test_mixed_dtypes_spec(self, dtypes):
+        spec = Composite(
+            a=Unbounded((1,), dtype=dtypes[0]), b=Unbounded((2,), dtype=dtypes[1])
+        )
+        ct = CatTensors(in_keys=["a", "b"], out_key="out")
+        assert ct(spec.rand())["out"].dtype == dtypes[1]
+        assert ct.transform_observation_spec(spec)["out"].dtype == dtypes[1]
+
+    def test_mixed_dtypes_serial_env(self):
+        def make_env():
+            return TransformedEnv(
+                ContinuousActionVecMockEnv(),
+                Compose(
+                    StepCounter(),
+                    CatTensors(["observation"], "state", del_keys=False),
+                    CatTensors(["state", "step_count"], "out", del_keys=False),
+                ),
+            )
+
+        rollout = SerialEnv(2, make_env).rollout(3)
+        torch.testing.assert_close(rollout["out"][..., :-1], rollout["state"])
+        torch.testing.assert_close(
+            rollout["out"][..., -1:], rollout["step_count"].float()
+        )
 
 
 @pytest.mark.skipif(not _has_tv, reason="no torchvision")
