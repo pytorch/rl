@@ -99,7 +99,7 @@ def _group_mean_std(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     # residue in ``values - mean`` that the std normalization amplifies.
     shift = values.amin()
     shifted = values - shift
-    return shifted.mean() + shift, shifted.std()
+    return shifted.mean() + shift, shifted.std(unbiased=shifted.numel() > 1)
 
 
 def _get_ray():

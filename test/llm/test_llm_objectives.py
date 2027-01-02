@@ -167,6 +167,18 @@ class TestMCAdvantage:
         assert out is not None
         assert (out["advantage"] == 0).all()
 
+    def test_mc_advantage_singleton(self):
+        adv_t = MCAdvantage(grpo_size=1, prompt_key="group_id")
+        out = adv_t.inv(_make_group_traj(0, [0.7]))
+        assert out["advantage"].shape == out["next", "reward"].shape
+        assert (out["advantage"] == 0).all()
+
+    def test_mc_advantage_single_trajectory_multiple_steps(self):
+        adv_t = MCAdvantage(grpo_size=1, prompt_key="group_id")
+        out = adv_t.inv(_make_group_traj(0, [1.0, 3.0]))
+        expected = torch.tensor([[-1.0], [1.0]]) / 2**0.5
+        torch.testing.assert_close(out["advantage"], expected)
+
     def test_mc_advantage_same_length_trajectories(self):
         # Same-length trajectories concatenate into a regular TensorDict, whose
         # rewards must be read as a regular tensor. get(as_nested_tensor=True)
