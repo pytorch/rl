@@ -2783,6 +2783,21 @@ class TestConditionalSkip(TransformBase):
             base_env.close()
             del base_env
 
+    @pytest.mark.parametrize("skip", [True, False])
+    def test_bool_cond_batched_env(self, skip):
+        # Non-regression test: a cond returning a python bool used to raise with
+        # a non-empty batch size.
+        env = TransformedEnv(
+            SerialEnv(2, lambda: CountingEnv(max_steps=100)),
+            ConditionalSkip(lambda td: skip),
+        )
+        policy = lambda td: td.set("action", torch.ones((2, 1)))
+        r = env.rollout(4, policy)
+        # The count only moves when the steps are executed
+        expected = torch.zeros(4) if skip else torch.arange(1.0, 5.0)
+        for obs in r["next", "observation"]:
+            assert obs.flatten().tolist() == expected.tolist()
+
     def test_transform_no_env(self):
         t = ConditionalSkip(lambda td: torch.arange(td.numel()).view(td.shape) % 2 == 0)
         assert not t._inv_call(TensorDict())["_step"]
