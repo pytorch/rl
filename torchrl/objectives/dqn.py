@@ -594,6 +594,9 @@ class DistributionalDQNLoss(LossModule):
                 raise RuntimeError("Tz has some non-finite elements")
             # Compute L2 projection of Tz onto fixed support z
             b = (Tz - Vmin) / delta_z  # b = (Tz - Vmin) / Δz
+            # Division can round a clipped return past the last atom. Bound
+            # the coordinate used for both indices and interpolation weights.
+            b.clamp_(0, atoms - 1)
             low, up = b.floor().to(torch.int64), b.ceil().to(torch.int64)
             # Fix disappearing probability mass when l = b = u (b is int)
             low[(up > 0) & (low == up)] -= 1
