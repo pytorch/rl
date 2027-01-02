@@ -94,7 +94,7 @@ collect a trajectory:
 
  .. code-block:: none
 
-    Collected 110 steps, total reward: 110
+    Collected 108 steps, total reward: 108
 
 
 
@@ -621,11 +621,11 @@ synchronously - it waits for a batch to be ready before returning:
 
  .. code-block:: none
 
-    Collected batch: torch.Size([200]), reward: -6.90
-    Collected batch: torch.Size([200]), reward: -5.77
-    Collected batch: torch.Size([200]), reward: -6.87
-    Collected batch: torch.Size([200]), reward: -7.02
-    Collected batch: torch.Size([200]), reward: -5.35
+    Collected batch: torch.Size([200]), reward: -5.47
+    Collected batch: torch.Size([200]), reward: -7.08
+    Collected batch: torch.Size([200]), reward: -7.55
+    Collected batch: torch.Size([200]), reward: -6.77
+    Collected batch: torch.Size([200]), reward: -6.86
 
 
 
@@ -705,7 +705,7 @@ variants), use :class:`~torchrl.data.PrioritizedReplayBuffer`:
 
  .. code-block:: none
 
-    Prioritized sample indices: tensor([69, 38, 55, 25, 80]) ...
+    Prioritized sample indices: tensor([74, 72, 96, 14, 98]) ...
 
 
 
@@ -869,10 +869,10 @@ training loop. We'll train a simple DQN agent on CartPole:
 
  .. code-block:: none
 
-    Step 0: loss=0.985
-    Step 5: loss=0.681
-    Step 10: loss=0.406
-    Step 15: loss=0.250
+    Step 0: loss=0.951
+    Step 5: loss=0.688
+    Step 10: loss=0.433
+    Step 15: loss=0.286
 
 
 
@@ -921,7 +921,7 @@ folder contains production-ready implementations of:
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 5.892 seconds)
+   **Total running time of the script:** (0 minutes 5.385 seconds)
 
 
 .. _sphx_glr_download_tutorials_torchrl_demo.py:
