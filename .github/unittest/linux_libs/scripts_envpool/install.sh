@@ -41,6 +41,8 @@ else
     fi
 fi
 
+python -m pip install "pyvers>=0.2.3" "hoptorch>=0.1.4"
+
 # smoke test
 python -c "import functorch"
 
