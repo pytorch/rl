@@ -2,8 +2,7 @@
 
 set -e
 
-eval "$(./conda/bin/conda shell.bash hook)"
-conda activate ./env
+source ./env/bin/activate
 
 apt-get update && apt-get install -y git wget cmake
 
@@ -12,12 +11,6 @@ export LAZY_LEGACY_OP=False
 python -m torch.utils.collect_env
 # Avoid error: "fatal: unsafe repository"
 git config --global --add safe.directory '*'
-
-root_dir="$(git rev-parse --show-toplevel)"
-env_dir="${root_dir}/env"
-lib_dir="${env_dir}/lib"
-
-conda deactivate && conda activate ./env
 
 # this workflow only tests the libs
 python -c "import pyspiel"
