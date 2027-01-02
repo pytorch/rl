@@ -46,7 +46,7 @@ on:
         type: string
         # release/2.14 lacks OSDC support. This SHA pins only the CI scripts.
         # TorchRL still builds against the published PyTorch 2.14.1 wheels.
-        default: '9d80cbd28e66e45e1a00cadb4196cf0c1c5c12aa'
+        default: 'e3d344d886a7281f6a919115d332df2a080da8ad'
       skip_sanity_checks:
         description: 'Skip sanity checks'
         required: false
