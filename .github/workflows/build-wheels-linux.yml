@@ -84,7 +84,9 @@ jobs:
       os: linux
       runner-fleet: osdc
       test-infra-repository: pytorch/test-infra
-      test-infra-ref: ${{ inputs.test-infra-ref || 'main' }}
+      test-infra-ref: >-
+        ${{ inputs.channel == 'release' && inputs.test-infra-ref == 'release/2.14' &&
+            '9d80cbd28e66e45e1a00cadb4196cf0c1c5c12aa' || inputs.test-infra-ref || 'main' }}
       channel: ${{ inputs.channel || '' }}
       use-only-dl-pytorch-org: ${{ inputs.channel == 'release' && 'true' || 'false' }}
       python-versions: ${{ inputs.python-versions || '["3.11", "3.12", "3.13", "3.14", "3.15"]' }}
@@ -94,33 +96,8 @@ jobs:
       with-cuda: ${{ inputs.with-cuda || (github.event_name == 'workflow_dispatch' && (inputs.build-cuda && 'enable' || 'disable')) || 'enable' }}
       with-rocm: ${{ inputs.with-rocm || (github.event_name == 'workflow_dispatch' && (inputs.build-rocm && 'enable' || 'disable')) || 'disable' }}
       with-cpu: ${{ inputs.with-cpu || (github.event_name == 'workflow_dispatch' && (inputs.build-cpu && 'enable' || 'disable')) || 'enable' }}
-
-  py310-cuda-runners:
-    needs: generate-matrix
-    if: >-
-      inputs.channel == 'release' && inputs.test-infra-ref == 'release/2.14' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' ||
-       startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-latest
-    permissions: {}
-    outputs:
-      matrix: ${{ steps.runners.outputs.matrix }}
-    steps:
-      - id: runners
-        env:
-          MATRIX: ${{ needs.generate-matrix.outputs.matrix }}
-        run: |
-          matrix=$(jq -ce '
-            (.include[] | select(
-              .python_version == "3.10" and .gpu_arch_type == "cuda" and
-              .validation_runner == "linux.g5.4xlarge.nvidia.gpu"
-            ) | .validation_runner) = "mt-rel-l-x86aavx2-11-41-a10g"
-          ' <<< "$MATRIX")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: [generate-matrix, py310-cuda-runners]
-    if: ${{ !cancelled() && !failure() }}
+    needs: generate-matrix
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +113,7 @@ jobs:
       ref: ""
       test-infra-repository: pytorch/test-infra
       test-infra-ref: ${{ inputs.test-infra-ref || 'main' }}
-      build-matrix: ${{ needs.py310-cuda-runners.outputs.matrix || needs.generate-matrix.outputs.matrix }}
+      build-matrix: ${{ needs.generate-matrix.outputs.matrix }}
       package-name: ${{ matrix.package-name }}
       smoke-test-script: ${{ matrix.smoke-test-script }}
       trigger-event: ${{ github.event_name }}
