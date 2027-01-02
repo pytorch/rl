@@ -18,7 +18,7 @@ if ! command -v uv >/dev/null; then
 fi
 
 export UV_NO_CONFIG=1
-uv venv --clear --python "$PYTHON_VERSION" "$env_dir"
+uv venv --managed-python --clear --python "$PYTHON_VERSION" "$env_dir"
 source "$env_dir/bin/activate"
 uv pip install pip setuptools wheel setuptools_scm ninja
 uv pip install -r "$this_dir/requirements.txt"
