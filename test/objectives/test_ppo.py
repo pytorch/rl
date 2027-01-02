@@ -81,6 +81,15 @@ class _NormalWithoutEntropy(d.Normal):
     entropy = d.Distribution.entropy
 
 
+class _BernoulliWithoutEntropy(d.Bernoulli):
+    entropy = d.Distribution.entropy
+
+    def sample(self, sample_shape=()):
+        # Match the exact probabilities at p = 1/4 without sampling noise
+        samples = self.probs.new_tensor([0, 0, 0, 1])
+        return samples.reshape(sample_shape + self.batch_shape)
+
+
 class _NormalWithNonfiniteEntropy(d.Normal):
     """Normal with an unusable analytic entropy implementation."""
 
@@ -2390,6 +2399,27 @@ class TestObjectiveEntropy:
         entropy = loss._get_entropy(dist, adv_shape=loc.shape)
         assert torch.isfinite(entropy).all()
         assert entropy.shape == loc.shape + (1,)
+
+    def test_ppo_entropy_gradient_without_rsample(self):
+        actor = ProbMod(
+            in_keys=["probs"],
+            out_keys=["action"],
+            distribution_class=_BernoulliWithoutEntropy,
+            default_interaction_type=InteractionType.MODE,
+            return_log_prob=True,
+        )
+        loss = PPOLoss(actor, entropy_coeff=1.0, samples_mc_entropy=4, functional=False)
+        probs = torch.tensor([0.25], requires_grad=True)
+        data = TensorDict(probs=probs, advantage=torch.zeros(1, 1), batch_size=[1])
+        with torch.no_grad():
+            actor(data)
+
+        result = loss(data)
+        expected = d.Bernoulli(probs=probs).entropy().mean()
+        torch.testing.assert_close(result["loss_entropy"], -expected)
+        # The derivative of negative Bernoulli entropy is log(p / (1 - p))
+        (gradient,) = autograd.grad(result["loss_entropy"], probs)
+        torch.testing.assert_close(gradient, torch.logit(probs))
 
     @pytest.mark.parametrize("compiled", [False, True])
     def test_ppo_entropy_mc_when_analytic_is_nonfinite(self, compiled):

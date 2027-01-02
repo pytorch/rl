@@ -31,6 +31,7 @@ from torch import distributions as d
 from torchrl._utils import _standardize
 from torchrl.modules.distributions.utils import (
     _entropy_with_fallback,
+    _mc_entropy,
     _warn_mc_entropy,
     _warn_mc_kl,
     composite_entropy,
@@ -773,17 +774,18 @@ class PPOLoss(LossModule):
             else:
                 if not is_dynamo_compiling():
                     _warn_mc_entropy(dist)
+                reparameterize = getattr(dist, "has_rsample", False)
                 with set_composite_lp_aggregate(False):
                     _, log_prob = sample_and_log_prob(
                         dist,
                         (self.samples_mc_entropy,),
-                        reparameterize=getattr(dist, "has_rsample", False),
+                        reparameterize=reparameterize,
                     )
                     if isinstance(self.tensor_keys.sample_log_prob, NestedKey):
                         log_prob = log_prob.get(self.tensor_keys.sample_log_prob)
                     else:
                         log_prob = log_prob.select(*self.tensor_keys.sample_log_prob)
-                entropy = -log_prob.mean(0)
+                entropy = _mc_entropy(log_prob, reparameterized=reparameterize)
         else:
             entropy = _entropy_with_fallback(dist, self.samples_mc_entropy)
         if is_composite:

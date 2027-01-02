@@ -257,6 +257,18 @@ def _warn_mc_kl(p: d.Distribution, q: d.Distribution) -> None:
     )
 
 
+def _mc_entropy(
+    log_prob: torch.Tensor | TensorDictBase, *, reparameterized: bool
+) -> torch.Tensor | TensorDictBase:
+    if not reparameterized:
+        # Keep the sampled entropy value and use the score function gradient
+        # -log p(a) * grad log p(a) for actions drawn without a gradient path
+        weight = log_prob.detach()
+        score = log_prob - weight
+        log_prob = weight * (1 + score)
+    return -log_prob.mean(0)
+
+
 def _uses_normal_entropy(dist: d.Distribution) -> bool:
     """Recognize the standard Normal entropy through unmodified wrappers."""
     while isinstance(dist, Independent) and type(dist).entropy is Independent.entropy:
@@ -289,7 +301,7 @@ def _entropy_with_fallback(
     _, log_prob = sample_and_log_prob(
         dist, (samples_mc,), reparameterize=dist.has_rsample
     )
-    sampled = -log_prob.mean(0)
+    sampled = _mc_entropy(log_prob, reparameterized=dist.has_rsample)
     if analytic and compiling:
         return torch.where(entropy.isfinite(), entropy, sampled)
     return sampled
